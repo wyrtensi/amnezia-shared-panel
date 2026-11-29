@@ -70,8 +70,10 @@ type Manager struct {
 	httpCheck  func(ctx context.Context, req types.HttpCheckRequest) types.HttpCheckResponse
 	now        func() time.Time
 
-	stateMu  sync.Mutex
-	switchMu sync.Mutex
+	stateMu            sync.Mutex
+	switchMu           sync.Mutex
+	lastAppliedRuleset string
+	counterOffsets     map[string]nft.CounterStats
 }
 
 // ManagerConfig configures a Manager.
@@ -259,6 +261,8 @@ func (m *Manager) Teardown() error {
 	var errs []string
 	if err := m.nftApplier.Teardown(); err != nil {
 		errs = append(errs, err.Error())
+	} else {
+		m.lastAppliedRuleset = ""
 	}
 	if err := m.routeMgr.Teardown(m.bridgeName); err != nil {
 		errs = append(errs, err.Error())
@@ -375,8 +379,19 @@ func (m *Manager) applyLocked(state types.DesiredState, persist bool, flushPeers
 		}); err != nil {
 			return types.ApplyStateResponse{}, err
 		}
-		if err := m.nftApplier.Apply(plan.Ruleset); err != nil {
-			return types.ApplyStateResponse{}, err
+		needNftApply := !snap.NftTablePresent || m.lastAppliedRuleset == "" || m.lastAppliedRuleset != plan.Ruleset
+		if needNftApply {
+			var preApplyCounters map[string]nft.CounterStats
+			if snap.NftTablePresent {
+				if c, cErr := m.nftApplier.ReadExitCounters(); cErr == nil {
+					preApplyCounters = c
+				}
+			}
+			if err := m.nftApplier.Apply(plan.Ruleset); err != nil {
+				return types.ApplyStateResponse{}, err
+			}
+			m.foldCounterOffsetsLocked(preApplyCounters)
+			m.lastAppliedRuleset = plan.Ruleset
 		}
 		effectiveFlush := flushPeers
 		if len(effectiveFlush) == 0 && !snap.NftTablePresent && len(plan.ActiveExits) > 0 {
@@ -415,6 +430,7 @@ func (m *Manager) buildReportLocked(state types.DesiredState) (types.HostNetwork
 	exits := make([]types.ExitStatus, 0, len(plan.EvaluatedExits))
 	for _, ev := range plan.EvaluatedExits {
 		c := counters[ev.Desired.IPv4]
+		offset := m.counterOffsets[ev.Desired.IPv4]
 		gw := ""
 		if ev.ResolvedGateway.IsValid() {
 			gw = ev.ResolvedGateway.String()
@@ -425,8 +441,8 @@ func (m *Manager) buildReportLocked(state types.DesiredState) (types.HostNetwork
 			Detail:              types.ClipDetail(ev.Detail, 180),
 			ObservedSubnetCIDR:  ev.ObservedCIDR,
 			DetectedGatewayIPv4: gw,
-			TxBytes:             c.Bytes,
-			TxPackets:           c.Packets,
+			TxBytes:             offset.Bytes + c.Bytes,
+			TxPackets:           offset.Packets + c.Packets,
 		})
 	}
 
@@ -502,6 +518,22 @@ func compactReportToBudget(report *types.HostNetworkReport, budget int) {
 			return
 		}
 		report.IPv4Addresses = report.IPv4Addresses[:len(report.IPv4Addresses)-1]
+	}
+}
+
+func (m *Manager) foldCounterOffsetsLocked(counters map[string]nft.CounterStats) {
+	if len(counters) == 0 {
+		return
+	}
+	if m.counterOffsets == nil {
+		m.counterOffsets = make(map[string]nft.CounterStats, len(counters))
+	}
+	for ip, stats := range counters {
+		prev := m.counterOffsets[ip]
+		m.counterOffsets[ip] = nft.CounterStats{
+			Bytes:   prev.Bytes + stats.Bytes,
+			Packets: prev.Packets + stats.Packets,
+		}
 	}
 }
 

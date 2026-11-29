@@ -427,3 +427,108 @@ func TestTeardownEndpointAndEmptyRoutedExitsDegraded(t *testing.T) {
 		t.Fatalf("expected 200 and teardown=1, got code=%d teardown=%d body=%s", rec.Code, applier.teardown, rec.Body.String())
 	}
 }
+
+type resettingStubApplier struct {
+	stubApplier
+}
+
+func (a *resettingStubApplier) Apply(ruleset string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.applies++
+	a.lastRule = ruleset
+	a.netStub.nftPresent = true
+	// Mirror real Linux `delete table ip amnezia_egress`: kernel counters reset to zero on table reload.
+	a.counters = map[string]nft.CounterStats{}
+	return nil
+}
+
+func TestReconcileSkipsUnchangedNftApplyAndPreservesCountersOnReload(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("AWG3_EGRESS_MODE=routed\n"), 0o600)
+
+	netStub := &stubNetClient{nftPresent: false}
+	applier := &resettingStubApplier{
+		stubApplier: stubApplier{
+			netStub:  netStub,
+			counters: map[string]nft.CounterStats{},
+		},
+	}
+	routeMgr := &stubRouteMgr{}
+
+	mgr := NewManager(ManagerConfig{
+		Version:    "1.2.0-test",
+		BridgeName: "br-awg-egress",
+		NodeDir:    dir,
+		Store:      store.New(filepath.Join(dir, "state.json")),
+		NetClient:  netStub,
+		NftApplier: applier,
+		RouteMgr:   routeMgr,
+	})
+
+	_, err := mgr.ApplyState(types.DesiredState{
+		SchemaVersion: 1,
+		Exits: []types.DesiredExit{
+			{ID: "e1", IPv4: "198.51.100.10", DNSPrimary: "1.1.1.1", Enabled: true},
+		},
+		Peers: []types.DesiredPeer{
+			{TunnelIPv4: "10.90.0.2", ExitIP: "198.51.100.10", Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applier.applies != 1 {
+		t.Fatalf("expected initial applies=1, got %d", applier.applies)
+	}
+
+	// Simulate live traffic accumulating in kernel nftables.
+	applier.counters["198.51.100.10"] = nft.CounterStats{Bytes: 1000, Packets: 10}
+
+	// Periodic Reconcile with unchanged ruleset must NOT reload nftables or zero counters.
+	resp, err := mgr.Reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applier.applies != 1 {
+		t.Fatalf("expected unchanged Reconcile to skip nft Apply (applies=1), got %d", applier.applies)
+	}
+	if resp.Report.Exits[0].TxBytes != 1000 || resp.Report.Exits[0].TxPackets != 10 {
+		t.Fatalf("expected preserved counters 1000/10, got %+v", resp.Report.Exits[0])
+	}
+
+	// Genuine ruleset change (adding a peer) must reload nftables AND preserve accumulated counters.
+	resp, err = mgr.UpsertPeer(types.DesiredPeer{
+		TunnelIPv4: "10.90.0.3",
+		ExitIP:     "198.51.100.10",
+		Enabled:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applier.applies != 2 {
+		t.Fatalf("expected ruleset change to trigger nft Apply (applies=2), got %d", applier.applies)
+	}
+	if resp.Report.Exits[0].TxBytes != 1000 || resp.Report.Exits[0].TxPackets != 10 {
+		t.Fatalf("expected counters 1000/10 immediately after reload, got %+v", resp.Report.Exits[0])
+	}
+
+	// Subsequent traffic adds monotonically on top of folded offset.
+	applier.counters["198.51.100.10"] = nft.CounterStats{Bytes: 250, Packets: 3}
+	rep, err := mgr.Report()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Exits[0].TxBytes != 1250 || rep.Exits[0].TxPackets != 13 {
+		t.Fatalf("expected monotonic counters 1250/13, got %+v", rep.Exits[0])
+	}
+
+	// If kernel table disappears externally, Reconcile must re-apply it.
+	netStub.nftPresent = false
+	if _, err := mgr.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if applier.applies != 3 {
+		t.Fatalf("expected Reconcile to restore missing nft table (applies=3), got %d", applier.applies)
+	}
+}
