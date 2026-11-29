@@ -13,7 +13,7 @@
 set -euo pipefail
 
 WYTUNNEL_REPO="${WYTUNNEL_REPO:-wyrtensi/wytunnel}"
-WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.1.0}"
+WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.1.1}"
 WYTUNNEL_SHA256="${WYTUNNEL_SHA256:-}"
 WYTUNNEL_BIN="${WYTUNNEL_BIN:-/usr/local/bin/wytunnel_server}"
 WYTUNNEL_OPT_DIR="${WYTUNNEL_OPT_DIR:-/opt/amnezia-wytunnel}"
@@ -80,7 +80,7 @@ Options:
   --wan-if <iface>            Override detected WAN interface
   --keep-frpc                 Do not stop/disable amnezia-frpc@<route-id>.service
   --repo <owner/repo>         GitHub repository for releases (default: wyrtensi/wytunnel)
-  --version <tag>             WyTunnel release tag (default: v0.1.0)
+  --version <tag>             WyTunnel release tag (default: v0.1.1)
   --sha256 <hex>              Expected SHA-256 of release tarball (else fetched from SHA256SUMS)
   --binary-dir <dir>          Install wytunnel_server from local directory
   --remove                    Stop, disable, and clean up this route

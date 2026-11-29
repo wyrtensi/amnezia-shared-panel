@@ -89,7 +89,7 @@ export const BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC = 25;
 export const WYTUNNEL_HANDSHAKE_MAX_BYTES = 600;
 export const WYTUNNEL_HANDSHAKE_DEFAULT_WS_PATH = "/ws";
 export const WYTUNNEL_DEFAULT_REPO = "wyrtensi/wytunnel";
-export const WYTUNNEL_FALLBACK_TAG = "v0.1.0";
+export const WYTUNNEL_FALLBACK_TAG = "v0.1.1";
 
 const WYTUNNEL_RELEASE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const WYTUNNEL_RELEASE_VERSION_RE = /^v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)$/;

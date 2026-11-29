@@ -541,7 +541,7 @@ export class BridgeTransportController {
       const wtRelease = this.options.wytunnelRelease
         ? await this.options.wytunnelRelease()
         : null;
-      const version = wtRelease?.tag ?? "v0.1.0";
+      const version = wtRelease?.tag ?? "v0.1.1";
       const repo = wtRelease?.repository;
       const udpPoolStart = ctx.bridge.udpPortStart || BRIDGE_DEFAULT_UDP_PORT_START;
       const transportPort =
