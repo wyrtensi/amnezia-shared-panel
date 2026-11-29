@@ -30,9 +30,22 @@ func NewExecApplier() *ExecApplier {
 	return &ExecApplier{}
 }
 
+// wrapAtomicTransaction prepends an idempotent table reset so both `nft --check`
+// and `nft -f` validate and apply the replacement maps/chains cleanly even when
+// `amnezia_egress` already exists with different peer_exit_v4/peer_dns_v4 values.
+func wrapAtomicTransaction(ruleset string) string {
+	var tx strings.Builder
+	tx.WriteString("table ip amnezia_egress {}\n")
+	tx.WriteString("delete table ip amnezia_egress\n")
+	tx.WriteString("table ip6 amnezia_egress_v6 {}\n")
+	tx.WriteString("delete table ip6 amnezia_egress_v6\n")
+	tx.WriteString(ruleset)
+	return tx.String()
+}
+
 func (e *ExecApplier) Check(ruleset string) error {
 	cmd := exec.Command("nft", "--check", "-f", "-")
-	cmd.Stdin = strings.NewReader(ruleset)
+	cmd.Stdin = strings.NewReader(wrapAtomicTransaction(ruleset))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -46,17 +59,8 @@ func (e *ExecApplier) Apply(ruleset string) error {
 		return err
 	}
 
-	// Idempotent atomic reset: ensure both tables exist before deleting them in the
-	// same transaction as creating the replacement ruleset.
-	var tx strings.Builder
-	tx.WriteString("table ip amnezia_egress {}\n")
-	tx.WriteString("delete table ip amnezia_egress\n")
-	tx.WriteString("table ip6 amnezia_egress_v6 {}\n")
-	tx.WriteString("delete table ip6 amnezia_egress_v6\n")
-	tx.WriteString(ruleset)
-
 	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(tx.String())
+	cmd.Stdin = strings.NewReader(wrapAtomicTransaction(ruleset))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
