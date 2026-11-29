@@ -446,7 +446,19 @@ NEW_FW="${TMP_BACKUP}/fw.sh"
 cat >"$NEW_FW" <<'FWEOF'
 #!/usr/bin/env bash
 set -euo pipefail
-ACTION="${1:?up|down}"
+ACTION="${1:?up|down|meta}"
+if [ "$ACTION" = "meta" ]; then
+  ROUTE_ID="${2:?}"
+  RUN_DIR="${3:?}"
+  REMOTE_PORT="${4:?}"
+  TRANSPORT_PORT="${5:?}"
+  mkdir -p "$RUN_DIR"
+  tmp="$(mktemp "${RUN_DIR}/.client-${ROUTE_ID}.meta.json.XXXXXX")"
+  printf '{"remotePort":%s,"transportPort":%s,"startedAt":"%s"}\n' "$REMOTE_PORT" "$TRANSPORT_PORT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "${RUN_DIR}/client-${ROUTE_ID}.meta.json"
+  exit 0
+fi
 ROLE="${2:?bridge}"
 ROUTE_ID="${3:?}"
 TUN_IF="${4:?}"
@@ -487,7 +499,7 @@ EnvironmentFile=${ETC_DIR}/%i.env
 RuntimeDirectory=amnezia-wytunnel
 RuntimeDirectoryPreserve=yes
 ExecStartPre=${FW_HELPER} up bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF}
-ExecStartPre=/bin/sh -c 'tmp="\$(mktemp ${RUN_DIR}/.client-%i.meta.json.XXXXXX)"; printf "{\"remotePort\":%s,\"transportPort\":%s,\"startedAt\":\"%s\"}\n" "\${REMOTE_PORT}" "\${TRANSPORT_PORT}" "\$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" >"\$\$tmp" && chmod 0644 "\$\$tmp" && mv -f "\$\$tmp" ${RUN_DIR}/client-%i.meta.json'
+ExecStartPre=${FW_HELPER} meta %i ${RUN_DIR} \${REMOTE_PORT} \${TRANSPORT_PORT}
 ExecStart=${WYTUNNEL_BIN} --local 0.0.0.0:\${REMOTE_PORT} --remote \${NODE_IP}:\${TRANSPORT_PORT} --tun \${TUN_NAME} --tun-local \${TUN_LOCAL} --tun-peer \${TUN_PEER} --ipv4-only --metrics-listen ${RUN_DIR}/client-%i.sock \$EXTRA_ARGS
 ExecStopPost=-${FW_HELPER} down bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF}
 ExecStopPost=-/bin/rm -f ${RUN_DIR}/client-%i.sock ${RUN_DIR}/client-%i.meta.json

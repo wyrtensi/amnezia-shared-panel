@@ -108,11 +108,14 @@ test("install-wytunnel-bridge.sh supports tls_client_hello, http_ws_upgrade, and
   );
 });
 
-test("install-wytunnel-bridge.sh escapes systemd $$tmp and passes $EXTRA_ARGS unbraced for word-splitting", () => {
+test("install-wytunnel-bridge.sh uses fw helper for meta.json without systemd %s expansion and passes $EXTRA_ARGS unbraced", () => {
   const src = readFileSync(bridgeScript, "utf8");
   assert.match(src, /ExecStart=.* \\\$EXTRA_ARGS$/m);
   assert.doesNotMatch(src, /ExecStart=.*\\\$\{EXTRA_ARGS\}/m);
-  assert.match(src, /ExecStartPre=\/bin\/sh -c '.*"\\\$\\\$tmp"/m);
+  const unitBlock = src.slice(src.indexOf('NEW_UNIT="${TMP_BACKUP}/unit.new"'), src.indexOf('NEW_ENV="${TMP_BACKUP}/env.new"'));
+  assert.match(unitBlock, /ExecStartPre=\$\{FW_HELPER\} meta %i \$\{RUN_DIR\} \\\$\{REMOTE_PORT\} \\\$\{TRANSPORT_PORT\}/);
+  assert.doesNotMatch(unitBlock, /%s/);
+  assert.doesNotMatch(unitBlock, /\/bin\/sh -c/);
 });
 
 test("install-wytunnel-bridge.sh --download-only --dry-run validates version/repo without route arguments", () => {
