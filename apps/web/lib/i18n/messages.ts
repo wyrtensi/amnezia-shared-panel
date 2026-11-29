@@ -2112,6 +2112,14 @@ const ru = {
     "Агент моста не подключён: сначала выполните bridge-enroll.",
   "bridge.err.BRIDGE_UPDATE_NOT_OFFERED":
     "Панель не предлагает этот образ. Обновите страницу.",
+  "bridge.err.BRIDGE_TRANSPORT_UNSUPPORTED":
+    "Агент моста не поддерживает удалённое управление транспортом (transport.v1). Обновите bridge-agent и infra/bridge на мосте.",
+  "bridge.err.BRIDGE_TRANSPORT_FAILED":
+    "Не удалось применить транспорт на хосте моста.",
+  "bridge.err.NODE_TRANSPORT_UNSUPPORTED":
+    "Агент ноды не поддерживает удалённое переключение транспорта. Обновите infra/node и установите unit amnezia-node-transport.path.",
+  "bridge.err.NODE_TRANSPORT_FAILED":
+    "Не удалось применить транспорт на хосте VPN-ноды.",
   "bridge.err.BRIDGE_JOBS_DISABLED":
     "Фоновые проверки мостов отключены в этой панели.",
   "bridge.err.BRIDGE_CONFIG_UNSUPPORTED":
@@ -2411,6 +2419,16 @@ const ru = {
   "bridge.transport.desc":
     "Выберите транспорт между мостом и нодой. WyTunnel использует FakeTCP с постоянным пулом туннелей и незаметной авто-ротацией; неактивный frpc на ноде можно отключить, чтобы он не тратил RAM и CPU.",
   "bridge.transport.saved": "Настройки транспорта сохранены",
+  "bridge.transport.saveOnly": "Только сохранить",
+  "bridge.transport.saveAndApply": "Сохранить и применить",
+  "bridge.transport.applying": "Применение...",
+  "bridge.transport.applied": "Транспорт {transport} перенял подключения ({ip})",
+  "bridge.transport.applyFailed": "Не удалось применить транспорт",
+  "bridge.transport.rolledBack": "Подключение на мосте не поднялось — frpc автоматически возвращён.",
+  "bridge.transport.applyNow": "Применить",
+  "bridge.transport.stopNow": "Выкл",
+  "bridge.transport.stopConfirm": "Остановить туннель этого маршрута на ноде и мосте? Трафик через мост прекратится до повторного включения.",
+  "bridge.transport.stopped": "Туннель маршрута остановлен на ноде и мосте",
   "bridge.transport.frpDesc": "Классический TCP-туннель через frpc/frps.",
   "bridge.transport.wytunnelDesc":
     "FakeTCP на Rust (~3 МБ RAM) с пулом туннелей, 0 ms failover и бесшовной авто-ротацией.",
@@ -2446,6 +2464,11 @@ const ru = {
   "bridge.wytunnel.handshakeCustomRequired":
     "Укажите Base64-пакет для режима «Свой пакет»",
   "bridge.wytunnel.ebpf": "eBPF NIC offload (в прямом режиме)",
+  "bridge.wytunnel.nodeTargetIp": "Целевой IPv4 ноды для моста (необязательно)",
+  "bridge.wytunnel.nodeTargetIpPlaceholder": "Авто (публичный IP ноды)",
+  "bridge.wytunnel.nodeTargetIpHint":
+    "Задайте IPv4 ноды для подключения моста (полезно на мульти-IP серверах, если основной IP недоступен со стороны моста).",
+  "bridge.manualCommandsFallback": "Команды для ручного запуска (резервный вариант)",
   "bridge.wytunnel.advanced": "Дополнительные параметры WyTunnel",
   "bridge.wytunnel.tunnels": "Туннели",
   "bridge.wytunnel.rtt": "RTT пула",
@@ -2471,6 +2494,8 @@ const ru = {
   "bridge.frps.disabledHint":
     "frps отключён в настройках моста. Чтобы освободить память и CPU на хосте моста, выполните команду ниже:",
   "bridge.frps.enableCmdHint": "Чтобы запустить frps на хосте моста, выполните команду:",
+  "bridge.frps.applyHost": "Применить frps на хосте",
+  "bridge.frps.applySuccess": "Состояние frps на мосте обновлено",
   "bridge.route.wytunnel": "WyTunnel",
 
   // Topology online counters
@@ -4553,6 +4578,14 @@ const en = {
     "The bridge agent is not enrolled: run bridge-enroll first.",
   "bridge.err.BRIDGE_UPDATE_NOT_OFFERED":
     "The panel does not offer that image. Reload the page.",
+  "bridge.err.BRIDGE_TRANSPORT_UNSUPPORTED":
+    "The bridge agent does not support remote transport control (transport.v1). Update bridge-agent and infra/bridge on the bridge host.",
+  "bridge.err.BRIDGE_TRANSPORT_FAILED":
+    "Failed to apply transport configuration on the bridge host.",
+  "bridge.err.NODE_TRANSPORT_UNSUPPORTED":
+    "The node agent does not support remote transport control. Sync infra/node and install amnezia-node-transport.path on the node host.",
+  "bridge.err.NODE_TRANSPORT_FAILED":
+    "Failed to apply transport configuration on the VPN node host.",
   "bridge.err.BRIDGE_JOBS_DISABLED":
     "Bridge background checks are disabled on this panel.",
   "bridge.err.BRIDGE_CONFIG_UNSUPPORTED":
@@ -4852,6 +4885,16 @@ const en = {
   "bridge.transport.desc":
     "Choose the transport between bridge and node. WyTunnel uses FakeTCP with a persistent multi-tunnel pool and seamless auto-rotation; inactive frpc can be stopped so it consumes 0 RAM/CPU.",
   "bridge.transport.saved": "Transport settings saved",
+  "bridge.transport.saveOnly": "Save only",
+  "bridge.transport.saveAndApply": "Save & Apply",
+  "bridge.transport.applying": "Applying...",
+  "bridge.transport.applied": "Transport {transport} took over traffic ({ip})",
+  "bridge.transport.applyFailed": "Failed to apply transport live",
+  "bridge.transport.rolledBack": "Bridge cutover failed — frpc was restored automatically.",
+  "bridge.transport.applyNow": "Apply",
+  "bridge.transport.stopNow": "Stop",
+  "bridge.transport.stopConfirm": "Stop this route tunnel on both the node and bridge? Bridge traffic will stop until re-applied.",
+  "bridge.transport.stopped": "Route tunnel stopped on node and bridge",
   "bridge.transport.frpDesc": "Classic TCP tunnel over frpc/frps.",
   "bridge.transport.wytunnelDesc":
     "Rust FakeTCP (~3 MB RAM) with persistent tunnel pool, 0 ms failover, and seamless auto-rotation.",
@@ -4887,6 +4930,11 @@ const en = {
   "bridge.wytunnel.handshakeCustomRequired":
     "Provide a Base64 payload for Custom packet mode",
   "bridge.wytunnel.ebpf": "eBPF NIC offload (direct mode)",
+  "bridge.wytunnel.nodeTargetIp": "Target node IPv4 for bridge (optional)",
+  "bridge.wytunnel.nodeTargetIpPlaceholder": "Auto (node public IP)",
+  "bridge.wytunnel.nodeTargetIpHint":
+    "Override which node IPv4 the bridge connects to (useful on multi-IP nodes where the primary IP is filtered from the bridge).",
+  "bridge.manualCommandsFallback": "Manual host commands (fallback)",
   "bridge.wytunnel.advanced": "Advanced WyTunnel options",
   "bridge.wytunnel.tunnels": "Tunnels",
   "bridge.wytunnel.rtt": "Pool RTT",
@@ -4912,6 +4960,8 @@ const en = {
   "bridge.frps.disabledHint":
     "frps is disabled for this bridge. Run the command below on the bridge host to stop it and free RAM/CPU:",
   "bridge.frps.enableCmdHint": "Run this command on the bridge host to start frps:",
+  "bridge.frps.applyHost": "Apply frps on host",
+  "bridge.frps.applySuccess": "Bridge frps state updated on host",
   "bridge.route.wytunnel": "WyTunnel",
 
   // Topology online counters

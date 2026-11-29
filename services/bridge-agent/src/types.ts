@@ -6,6 +6,8 @@ export const STATUS_CAPABILITY = "status.v1";
 export const UPDATE_CAPABILITY = "update.v1";
 /** Reported when local WyTunnel socket observation is wired. */
 export const WYTUNNEL_CAPABILITY = "wytunnel.v1";
+/** Reported when the bridge transport control spool is mounted & usable. */
+export const TRANSPORT_CAPABILITY = "transport.v1";
 
 /** Fixed enum: the panel keys behavior off these, never off the message text. */
 export const ERROR_CODES = [

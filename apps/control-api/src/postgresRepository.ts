@@ -74,6 +74,9 @@ import type {
   ProbeCapabilityInput,
   VerifyBridgeRouteRequest,
   VerifyBridgeRouteResult,
+  ApplyBridgeFrpsResult,
+  ApplyBridgeRouteTransportRequest,
+  ApplyBridgeRouteTransportResult,
   UpdateBridgeRequest,
   UpdateBridgeRouteTransportRequest,
   UpdateNodeIpv6RejectStubRequest,
@@ -879,6 +882,17 @@ export class PostgresControlRepository implements ControlRepository {
     routeId: string,
     request: UpdateBridgeRouteTransportRequest,
   ): Promise<NodeBridgeRoute> => this.bridges.updateRouteTransport(actor, routeId, request);
+  applyBridgeRouteTransport = (
+    actor: Actor,
+    routeId: string,
+    request: ApplyBridgeRouteTransportRequest,
+  ): Promise<ApplyBridgeRouteTransportResult> =>
+    this.bridges.applyRouteTransport(actor, routeId, request);
+  applyBridgeFrps = (
+    actor: Actor,
+    bridgeId: string,
+    enabled: boolean,
+  ): Promise<ApplyBridgeFrpsResult> => this.bridges.applyFrps(actor, bridgeId, enabled);
   findBridgeRouteTarget = (routeId: string): Promise<BridgeRouteTarget | null> =>
     this.bridges.findRouteTarget(routeId);
   verifyBridgeRoute = (

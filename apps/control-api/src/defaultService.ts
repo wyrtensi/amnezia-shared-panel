@@ -670,6 +670,10 @@ export const createDefaultControlApiService = ({
     repository.releaseBridgeRoute(actor, routeId),
   updateBridgeRouteTransport: (actor, routeId, request) =>
     repository.updateBridgeRouteTransport(actor, routeId, request),
+  applyBridgeRouteTransport: (actor, routeId, request) =>
+    repository.applyBridgeRouteTransport(actor, routeId, request),
+  applyBridgeFrps: (actor, bridgeId, enabled) =>
+    repository.applyBridgeFrps(actor, bridgeId, enabled),
   listInfrastructure: (actor) => repository.listInfrastructure(actor),
   getBridgeRouteTestConfig: async (actor, routeId, keyId) => {
     const route = await repository.findBridgeRouteTarget(routeId);

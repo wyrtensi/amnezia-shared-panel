@@ -17,6 +17,9 @@ import type {
   NodeBridgeRoutes,
   PrepareBridgeRouteRequest,
   PrepareBridgeRouteResult,
+  ApplyBridgeFrpsResult,
+  ApplyBridgeRouteTransportRequest,
+  ApplyBridgeRouteTransportResult,
   ReleaseBridgeRouteResult,
   UpdateBridgeRequest,
   UpdateBridgeRouteTransportRequest,
@@ -348,6 +351,16 @@ export interface ControlRepository {
     routeId: string,
     request: UpdateBridgeRouteTransportRequest,
   ) => Promise<NodeBridgeRoute>;
+  applyBridgeRouteTransport: (
+    actor: Actor,
+    routeId: string,
+    request: ApplyBridgeRouteTransportRequest,
+  ) => Promise<ApplyBridgeRouteTransportResult>;
+  applyBridgeFrps: (
+    actor: Actor,
+    bridgeId: string,
+    enabled: boolean,
+  ) => Promise<ApplyBridgeFrpsResult>;
   listInfrastructure: (actor: Actor) => Promise<InfrastructureItem[]>;
   /** A held route with its bridge's public address; null when unknown. */
   findBridgeRouteTarget: (routeId: string) => Promise<BridgeRouteTarget | null>;

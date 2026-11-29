@@ -3,6 +3,7 @@ import {
   BRIDGE_API_VERSION,
   MAX_ERRORS,
   STATUS_CAPABILITY,
+  TRANSPORT_CAPABILITY,
   UPDATE_CAPABILITY,
   WYTUNNEL_CAPABILITY,
   type AppliedPorts,
@@ -23,6 +24,8 @@ export type AgentContext = {
   frps: FrpsClientOptions | null;
   /** Present when updates are configured. */
   update?: { approvedRepository: string; spool: UpdateSpool } | null;
+  /** Present when the host transport spool is mounted/usable. */
+  transport?: UpdateSpool | null;
   now?: () => Date;
   sampleHostMetrics?: () => Promise<HostMetrics>;
   sampleFrpsTls?: () => Promise<FrpsTlsStatus>;
@@ -37,6 +40,7 @@ export const identity = (ctx: AgentContext): IdentityResponse => ({
   capabilities: [
     STATUS_CAPABILITY,
     ...(ctx.update ? [UPDATE_CAPABILITY] : []),
+    ...(ctx.transport ? [TRANSPORT_CAPABILITY] : []),
     ...(ctx.sampleWytunnel && (ctx.hasWytunnelRunDir ? ctx.hasWytunnelRunDir() : true)
       ? [WYTUNNEL_CAPABILITY]
       : []),

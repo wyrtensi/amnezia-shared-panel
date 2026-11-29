@@ -242,6 +242,24 @@ const createRepository = (): ControlRepository => ({
     }),
   ),
   updateBridgeRouteTransport: vi.fn(() => Promise.resolve(bridgeRouteFixture)),
+  applyBridgeRouteTransport: vi.fn(() =>
+    Promise.resolve({
+      ok: true,
+      routeId: bridgeRouteFixture.id,
+      transport: "wytunnel" as const,
+      mode: "apply" as const,
+      nodeTargetIp: "203.0.113.10",
+      steps: [],
+    }),
+  ),
+  applyBridgeFrps: vi.fn(() =>
+    Promise.resolve({
+      ok: true,
+      bridgeId: bridgeFixture.id,
+      frpsEnabled: true,
+      message: "ok",
+    }),
+  ),
   listInfrastructure: vi.fn(() => Promise.resolve([])),
   findBridgeRouteTarget: vi.fn(() => Promise.resolve(null)),
   verifyBridgeRoute: vi.fn(() => Promise.reject(new Error("not stubbed"))),

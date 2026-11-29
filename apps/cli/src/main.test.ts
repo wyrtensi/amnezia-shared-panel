@@ -2314,6 +2314,78 @@ describe("bridge commands", () => {
     });
   });
 
+  it("bridge-route-transport --apply, bridge-route-apply, and bridge-frps execute live transport control endpoints", async () => {
+    const applyOk = {
+      ok: true,
+      routeId: ROUTE,
+      transport: "wytunnel",
+      mode: "apply",
+      nodeTargetIp: "45.10.20.40",
+      steps: [
+        { target: "node", action: "stage_wytunnel", ok: true, message: "staged", durationMs: 12 },
+        { target: "bridge", action: "apply_wytunnel", ok: true, message: "active", durationMs: 18 },
+      ],
+    };
+    const calls = stubFetch([
+      {
+        body: {
+          id: ROUTE,
+          bridgeId: BRIDGE,
+          publicUdpPort: 41004,
+          state: "active",
+          transport: "wytunnel",
+          transportPort: 14104,
+          transportConfig: { nodeTargetIp: "45.10.20.40" },
+          registration: { status: "online" },
+        },
+      },
+      { body: applyOk },
+      { body: { ...applyOk, mode: "stop", steps: [] } },
+      { body: { ok: true, bridgeId: BRIDGE, frpsEnabled: false, message: "frps stopped" } },
+    ]);
+
+    const applyOut = await run([
+      "bridge-route-transport",
+      ROUTE,
+      "--transport=wytunnel",
+      "--node-target-ip=45.10.20.40",
+      "--apply",
+      "--confirm",
+    ]);
+    expect(applyOut).toContain("transport apply (wytunnel)");
+    expect(applyOut).toContain("[ok] bridge:apply_wytunnel");
+
+    const stopOut = await run(["bridge-route-apply", ROUTE, "--stop", "--json"]);
+    expect(JSON.parse(stopOut)).toMatchObject({ ok: true, mode: "stop" });
+
+    const frpsOut = await run(["bridge-frps", BRIDGE, "--off", "--json"]);
+    expect(JSON.parse(frpsOut)).toEqual({
+      ok: true,
+      bridgeId: BRIDGE,
+      frpsEnabled: false,
+      message: "frps stopped",
+    });
+
+    expect(calls[0]!.url).toContain(`/api/admin/vpn-bridge-routes/${ROUTE}/transport`);
+    expect(JSON.parse(calls[0]!.init?.body as string)).toEqual({
+      transport: "wytunnel",
+      transportConfig: { nodeTargetIp: "45.10.20.40" },
+    });
+    expect(calls[1]!.url).toContain(`/api/admin/vpn-bridge-routes/${ROUTE}/transport/apply`);
+    expect(JSON.parse(calls[1]!.init?.body as string)).toEqual({
+      mode: "apply",
+      nodeTargetIp: "45.10.20.40",
+    });
+    expect(calls[2]!.url).toContain(`/api/admin/vpn-bridge-routes/${ROUTE}/transport/apply`);
+    expect(JSON.parse(calls[2]!.init?.body as string)).toEqual({ mode: "stop" });
+    expect(calls[3]!.url).toContain(`/api/admin/vpn-bridges/${BRIDGE}/frps/apply`);
+    expect(JSON.parse(calls[3]!.init?.body as string)).toEqual({ enabled: false });
+
+    stubFetch([{ body: { ...applyOk, ok: false, rolledBack: true } }]);
+    await expect(run(["bridge-route-apply", ROUTE])).rejects.toThrow(/transport apply failed/);
+    await expect(run(["bridge-frps", BRIDGE])).rejects.toThrow(/Usage: bridge-frps/);
+  });
+
   it("wytunnel-release prints cached release or refreshes when --refresh is passed", async () => {
     const calls = stubFetch([
       {

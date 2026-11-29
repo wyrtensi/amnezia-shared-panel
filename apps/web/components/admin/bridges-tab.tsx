@@ -2,7 +2,19 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { ArrowDownUp, Cable, Cpu, Gauge, Pencil, Plus, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
+import {
+  ArrowDownUp,
+  Cable,
+  Cpu,
+  Gauge,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import {
   BRIDGE_DEFAULT_CONTROL_TCP_PORT,
@@ -55,7 +67,14 @@ import {
 } from "@/components/admin/bridge-transport-dialog";
 import { useAdminData } from "@/components/admin/admin-data";
 import type { BridgeInfra } from "@/components/admin/use-bridge-infra";
-import { createBridge, deleteBridge, renameBridge, type Requester } from "@/lib/bridge-api";
+import {
+  applyBridgeFrps,
+  applyRouteTransport,
+  createBridge,
+  deleteBridge,
+  renameBridge,
+  type Requester,
+} from "@/lib/bridge-api";
 import {
   BRIDGES_ANCHOR,
   bridgeCardAnchor,
@@ -113,6 +132,8 @@ export function BridgeCardView({
   reachabilityBusy,
   onOpenNode,
   onEditRouteTransport,
+  applyingRouteId,
+  onApplyRouteTransport,
   latestWytunnelVersion,
   embedded,
 }: {
@@ -126,6 +147,8 @@ export function BridgeCardView({
   reachabilityBusy?: boolean;
   onOpenNode?: (nodeId: string) => void;
   onEditRouteTransport?: (target: EditableRouteTransportTarget) => void;
+  applyingRouteId?: string | null;
+  onApplyRouteTransport?: (routeId: string, mode: "apply" | "stop") => void;
   latestWytunnelVersion?: string | null;
   /** Render card body directly without outer Card wrapper (for dialogs). */
   embedded?: boolean;
@@ -311,6 +334,38 @@ export function BridgeCardView({
                       <SlidersHorizontal className="size-3" />
                       {t("bridge.transport.configure")}
                     </Button>
+                  ) : null}
+                  {onApplyRouteTransport ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant={route.registration.status !== "online" ? "secondary" : "ghost"}
+                        size="sm"
+                        className="h-6 gap-1 px-1.5 text-[11px]"
+                        disabled={applyingRouteId === route.id}
+                        onClick={() => onApplyRouteTransport(route.id, "apply")}
+                      >
+                        <Play className="size-3" />
+                        {applyingRouteId === route.id
+                          ? t("bridge.transport.applying")
+                          : t("bridge.transport.applyNow")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+                        disabled={applyingRouteId === route.id}
+                        onClick={() => {
+                          if (window.confirm(t("bridge.transport.stopConfirm"))) {
+                            onApplyRouteTransport(route.id, "stop");
+                          }
+                        }}
+                      >
+                        <Square className="size-3" />
+                        {t("bridge.transport.stopNow")}
+                      </Button>
+                    </>
                   ) : null}
                   <Link
                     href={nodeRouteEditorHref(route.nodeId)}
@@ -550,6 +605,43 @@ function EvidenceTime({ at, lang }: { at: string | null; lang: Lang }) {
   ) : null;
 }
 
+async function runApplyRouteTransport(
+  request: Requester,
+  routeId: string,
+  mode: "apply" | "stop",
+  t: Translate,
+  setBusyId: (id: string | null) => void,
+  reload: () => Promise<void>,
+): Promise<void> {
+  setBusyId(routeId);
+  try {
+    const res = await applyRouteTransport(request, routeId, { mode });
+    await reload();
+    if (res.ok) {
+      toast.success(
+        mode === "stop"
+          ? t("bridge.transport.stopped")
+          : t("bridge.transport.applied", {
+              transport: t(`bridge.transport.${res.transport}`),
+              ip: res.nodeTargetIp,
+            }),
+      );
+    } else {
+      const failed = res.steps.find((s) => !s.ok);
+      const detail = res.rolledBack
+        ? t("bridge.transport.rolledBack")
+        : failed
+          ? `${failed.target}:${failed.action} — ${failed.message}`
+          : t("bridge.transport.applyFailed");
+      toast.error(detail);
+    }
+  } catch (cause) {
+    toast.error(describeBridgeError(cause, t).message);
+  } finally {
+    setBusyId(null);
+  }
+}
+
 export function BridgesSection({ infra, reachabilityBusy, onSetReachability }: {
   infra: BridgeInfra;
   reachabilityBusy: boolean;
@@ -563,6 +655,7 @@ export function BridgesSection({ infra, reachabilityBusy, onSetReachability }: {
   const [updating, setUpdating] = React.useState<Bridge | null>(null);
   const [editingRouteTransport, setEditingRouteTransport] =
     React.useState<EditableRouteTransportTarget | null>(null);
+  const [applyingRouteId, setApplyingRouteId] = React.useState<string | null>(null);
   const [refreshingWt, setRefreshingWt] = React.useState(false);
 
   const handleRefreshWytunnel = async () => {
@@ -634,6 +727,17 @@ export function BridgesSection({ infra, reachabilityBusy, onSetReachability }: {
               onDelete={() => setDeleting(bridge)}
               onUpdateAgent={() => setUpdating(bridge)}
               onEditRouteTransport={setEditingRouteTransport}
+              applyingRouteId={applyingRouteId}
+              onApplyRouteTransport={(routeId, mode) =>
+                void runApplyRouteTransport(
+                  request,
+                  routeId,
+                  mode,
+                  t,
+                  setApplyingRouteId,
+                  infra.reload,
+                )
+              }
               reachabilityBusy={reachabilityBusy}
               onToggleReachability={(enabled) => void onSetReachability(bridge.id, enabled)}
             />
@@ -704,6 +808,7 @@ export function BridgeDetailDialog({
   const [updating, setUpdating] = React.useState(false);
   const [editingRouteTransport, setEditingRouteTransport] =
     React.useState<EditableRouteTransportTarget | null>(null);
+  const [applyingRouteId, setApplyingRouteId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!bridge) {
@@ -711,6 +816,7 @@ export function BridgeDetailDialog({
       setDeleting(false);
       setUpdating(false);
       setEditingRouteTransport(null);
+      setApplyingRouteId(null);
     }
   }, [bridge]);
 
@@ -766,6 +872,10 @@ export function BridgeDetailDialog({
             onDelete={() => setDeleting(true)}
             onUpdateAgent={() => setUpdating(true)}
             onEditRouteTransport={setEditingRouteTransport}
+            applyingRouteId={applyingRouteId}
+            onApplyRouteTransport={(routeId, mode) =>
+              void runApplyRouteTransport(request, routeId, mode, t, setApplyingRouteId, onDone)
+            }
             onOpenNode={onOpenNode}
             reachabilityBusy={reachabilityBusy}
             onToggleReachability={
@@ -1028,6 +1138,7 @@ function RenameBridgeDialog({
     React.useState<BridgeRouteTransport>("frp_tcp");
   const [frpsEnabled, setFrpsEnabled] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
+  const [applyingFrps, setApplyingFrps] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -1035,8 +1146,28 @@ function RenameBridgeDialog({
     setPanelDomain(bridge?.panelDnsHostname ?? bridge?.panelDns?.hostname ?? "");
     setDefaultTransport(bridge?.defaultTransport ?? "frp_tcp");
     setFrpsEnabled(bridge?.frpsEnabled ?? true);
+    setApplyingFrps(false);
     setError(null);
   }, [bridge?.id]);
+
+  const applyFrpsHost = async () => {
+    if (!bridge) return;
+    setApplyingFrps(true);
+    setError(null);
+    try {
+      const res = await applyBridgeFrps(request, bridge.id, frpsEnabled);
+      if (res.ok) {
+        toast.success(t("bridge.frps.applySuccess"));
+        await onDone();
+      } else {
+        setError(res.message);
+      }
+    } catch (cause) {
+      setError(describeBridgeError(cause, t).message);
+    } finally {
+      setApplyingFrps(false);
+    }
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1128,25 +1259,38 @@ function RenameBridgeDialog({
                 }}
               />
             </div>
-            {!frpsEnabled ? (
-              <div className="space-y-1 border-t border-border/60 pt-2">
-                <p className="text-muted-foreground">{t("bridge.frps.disabledHint")}</p>
+            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-7 gap-1.5 text-xs"
+                disabled={busy || applyingFrps}
+                onClick={() => void applyFrpsHost()}
+              >
+                <Play className="size-3" />
+                {applyingFrps ? t("bridge.transport.applying") : t("bridge.frps.applyHost")}
+              </Button>
+            </div>
+            <details className="rounded border border-border/60 bg-card/60 px-2 py-1">
+              <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground">
+                {t("bridge.manualCommandsFallback")}
+              </summary>
+              <div className="mt-1.5 space-y-1">
+                <p className="text-muted-foreground">
+                  {frpsEnabled ? t("bridge.frps.enableCmdHint") : t("bridge.frps.disabledHint")}
+                </p>
                 <CommandBlock
-                  label={t("bridge.wytunnel.disableFrpsCmd")}
-                  command="sudo bash /opt/amnezia-bridge/scripts/toggle-frps.sh --disable"
+                  label={frpsEnabled ? t("bridge.frps.enabledLabel") : t("bridge.wytunnel.disableFrpsCmd")}
+                  command={
+                    frpsEnabled
+                      ? "sudo bash /opt/amnezia-bridge/scripts/toggle-frps.sh --enable"
+                      : "sudo bash /opt/amnezia-bridge/scripts/toggle-frps.sh --disable"
+                  }
                   hideLabel
                 />
               </div>
-            ) : bridge && !bridge.frpsEnabled ? (
-              <div className="space-y-1 border-t border-border/60 pt-2">
-                <p className="text-muted-foreground">{t("bridge.frps.enableCmdHint")}</p>
-                <CommandBlock
-                  label={t("bridge.frps.enabledLabel")}
-                  command="sudo bash /opt/amnezia-bridge/scripts/toggle-frps.sh --enable"
-                  hideLabel
-                />
-              </div>
-            ) : null}
+            </details>
           </div>
           {error ? (
             <Callout tone="danger" className="text-xs">

@@ -27,6 +27,8 @@ import {
   createBridgeRequestSchema,
   updateBridgeRequestSchema,
   updateBridgeRouteTransportRequestSchema,
+  applyBridgeFrpsRequestSchema,
+  applyBridgeRouteTransportRequestSchema,
   prepareBridgeRouteRequestSchema,
   BRIDGE_REGISTRATION_MARKER_HEADER,
   bridgeTestConfigQuerySchema,
@@ -739,6 +741,12 @@ export const buildApp = async ({
     const { id } = idParamsSchema.parse(request.params);
     return service.updateBridge(admin, id, updateBridgeRequestSchema.parse(request.body));
   });
+  app.post("/api/admin/vpn-bridges/:id/frps/apply", async (request) => {
+    const admin = adminFor(request);
+    const { id } = idParamsSchema.parse(request.params);
+    const body = applyBridgeFrpsRequestSchema.parse(request.body);
+    return service.applyBridgeFrps(admin, id, body.enabled);
+  });
   // Bridge-agent update. Static last segment, so neither route reaches the
   // generic `:resource/:id/:action` handler below.
   app.get("/api/admin/vpn-bridges/rollback-preflight", async (request) =>
@@ -811,6 +819,15 @@ export const buildApp = async ({
       admin,
       id,
       updateBridgeRouteTransportRequestSchema.parse(request.body),
+    );
+  });
+  app.post("/api/admin/vpn-bridge-routes/:id/transport/apply", async (request) => {
+    const admin = adminFor(request);
+    const { id } = idParamsSchema.parse(request.params);
+    return service.applyBridgeRouteTransport(
+      admin,
+      id,
+      applyBridgeRouteTransportRequestSchema.parse(request.body ?? {}),
     );
   });
   // Candidate validation. Static last segments, so neither reaches the

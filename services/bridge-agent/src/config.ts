@@ -13,6 +13,7 @@ export const DEFAULT_DASHBOARD_ENV_FILE = "/etc/amnezia-bridge/frp/dashboard.env
 export const DEFAULT_FRPS_TIMEOUT_MS = 3000;
 export const DEFAULT_FRPS_MAX_BYTES = 1024 * 1024;
 export const DEFAULT_UPDATE_SPOOL_DIR = "/var/lib/amnezia-bridge/update";
+export const DEFAULT_TRANSPORT_SPOOL_DIR = "/var/lib/amnezia-bridge/transport";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -36,6 +37,8 @@ export type Config = {
   applied: AppliedPorts;
   /** Null when no approved repository is configured: no `update.v1`, no `/v1/update`. */
   update: { approvedRepository: string; spool: UpdateSpool } | null;
+  /** Null when the host transport spool is not mounted/usable: no `transport.v1`, no `/v1/transport`. */
+  transport: UpdateSpool | null;
 };
 
 /** True for an IP literal in 127.0.0.0/8 or `::1`. Host names are not accepted: they resolve elsewhere. */
@@ -159,6 +162,26 @@ export const loadUpdateConfig = (env: NodeJS.ProcessEnv): Config["update"] => {
   return { approvedRepository, spool };
 };
 
+/**
+ * Transport control spool (optional): usable only when <spool>/requests is
+ * writable and <spool>/results is readable; returns null on legacy hosts.
+ */
+export const loadTransportConfig = (env: NodeJS.ProcessEnv): Config["transport"] => {
+  const explicit = env.BRIDGE_TRANSPORT_SPOOL_DIR?.trim();
+  const spoolDir = explicit || DEFAULT_TRANSPORT_SPOOL_DIR;
+  if (!isAbsolute(spoolDir)) {
+    throw new Error("BRIDGE_TRANSPORT_SPOOL_DIR must be an absolute path");
+  }
+  const spool = spoolOf(spoolDir);
+  try {
+    accessSync(spool.requestsDir, constants.W_OK | constants.X_OK);
+    accessSync(spool.resultsDir, constants.R_OK | constants.X_OK);
+    return spool;
+  } catch {
+    return null;
+  }
+};
+
 /** Throws a secret-free Error describing the first invalid setting. */
 export const loadConfig = (env: NodeJS.ProcessEnv): Config => {
   const bridgeId = env.BRIDGE_ID?.trim() ?? "";
@@ -215,5 +238,6 @@ export const loadConfig = (env: NodeJS.ProcessEnv): Config => {
     },
     applied,
     update: loadUpdateConfig(env),
+    transport: loadTransportConfig(env),
   };
 };

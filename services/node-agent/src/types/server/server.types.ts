@@ -182,3 +182,47 @@ export type CapacityStatus = {
   updatedAt: string | null;
   message: string | null;
 };
+
+export type NodeTransportAction =
+  | "stage_wytunnel"
+  | "stop_frpc"
+  | "start_frpc"
+  | "stop_wytunnel"
+  | "stop_all";
+
+export type NodeTransportState =
+  | "idle"
+  | "requested"
+  | "running"
+  | "succeeded"
+  | "failed";
+
+export type NodeTransportRequestPayload = {
+  action: NodeTransportAction;
+  routeId: string;
+  bridgeIp?: string;
+  nodePrimaryIp?: string;
+  remotePort?: number;
+  transportPort?: number;
+  udpPoolStart?: number;
+  poolMode?: boolean;
+  keepaliveSec?: number;
+  handshakeMode?: "none" | "tls_client_hello" | "http_ws_upgrade" | "custom";
+  handshakeSni?: string;
+  handshakePath?: string;
+  handshakePacketData?: string;
+  fec?: { k: number; m: number } | null;
+  ebpfEnabled?: boolean;
+  version?: string;
+  repo?: string;
+  removeWytunnel?: boolean;
+};
+
+export type NodeTransportStatus = {
+  id: string | null;
+  action: NodeTransportAction | null;
+  state: NodeTransportState;
+  log: string;
+  updatedAt: string | null;
+  message: string | null;
+};

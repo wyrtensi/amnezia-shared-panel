@@ -10,6 +10,12 @@ import {
   updateRequestSchema,
   UUID,
 } from "./update.js";
+import {
+  MAX_TRANSPORT_RECORD_BYTES,
+  readTransport,
+  submitTransport,
+  transportRequestSchema,
+} from "./transport.js";
 
 export type ServerOptions = {
   apiToken: string;
@@ -43,13 +49,13 @@ const sendError = (res: ServerResponse, statusCode: number, code: string, header
 
 class BodyError extends Error {}
 
-/** Reads at most MAX_UPDATE_RECORD_BYTES; a larger or unparsable body is a 400, never a partial read. */
-const readJsonBody = async (req: IncomingMessage): Promise<unknown> => {
+/** Reads at most `limitBytes`; a larger or unparsable body is a 400, never a partial read. */
+const readJsonBody = async (req: IncomingMessage, limitBytes: number = MAX_UPDATE_RECORD_BYTES): Promise<unknown> => {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_UPDATE_RECORD_BYTES) throw new BodyError("body too large");
+    if (size > limitBytes) throw new BodyError("body too large");
     chunks.push(chunk as Buffer);
   }
   try {
@@ -107,6 +113,36 @@ export const createServer = (options: ServerOptions): Server => {
     return send(res, outcome.created ? 202 : 200, outcome.status);
   };
 
+  const handleTransport = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
+    const transport = options.context.transport;
+    if (!transport) return sendError(res, 404, "NOT_FOUND");
+    if (req.method === "GET") {
+      const operationId = url.searchParams.get("operationId") ?? "";
+      if (!UUID.test(operationId)) return sendError(res, 400, "INVALID_REQUEST");
+      const known = readTransport(transport, operationId);
+      return known ? send(res, 200, known) : sendError(res, 404, "UNKNOWN_OPERATION");
+    }
+    if (req.method !== "POST") return sendError(res, 405, "METHOD_NOT_ALLOWED", { allow: "GET, POST" });
+
+    let body: unknown;
+    try {
+      body = await readJsonBody(req, MAX_TRANSPORT_RECORD_BYTES);
+    } catch (error) {
+      if (error instanceof BodyError) return sendError(res, 400, "INVALID_REQUEST");
+      throw error;
+    }
+    const parsed = transportRequestSchema.safeParse(body);
+    if (!parsed.success) return sendError(res, 400, "INVALID_REQUEST");
+    const request = parsed.data;
+    const outcome = submitTransport(transport, request, now());
+    if (outcome.kind === "conflict") return sendError(res, 409, "OPERATION_CONFLICT");
+    if (outcome.kind === "busy") return sendError(res, 409, "TRANSPORT_IN_PROGRESS");
+    if (outcome.created) {
+      log(`transport ${request.operationId}: recorded (${request.action})`);
+    }
+    return send(res, outcome.created ? 202 : 200, outcome.status);
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname;
@@ -124,6 +160,7 @@ export const createServer = (options: ServerOptions): Server => {
       return send(res, 200, path === "/v1/identity" ? identity(options.context) : await status(options.context));
     }
     if (path === "/v1/update") return handleUpdate(req, res, url);
+    if (path === "/v1/transport") return handleTransport(req, res, url);
     return sendError(res, 404, "NOT_FOUND");
   };
 

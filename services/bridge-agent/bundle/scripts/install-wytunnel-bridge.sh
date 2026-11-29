@@ -44,6 +44,7 @@ BINARY_DIR=""
 DRY_RUN=0
 REMOVE=0
 DISABLE_FRPS=0
+DOWNLOAD_ONLY=0
 
 TMP_WORK=""
 cleanup() {
@@ -80,6 +81,7 @@ Options:
   --version <tag>                 WyTunnel release tag (default: v0.1.0)
   --sha256 <hex>                  Expected SHA-256 of release tarball (else fetched from SHA256SUMS)
   --binary-dir <dir>              Install wytunnel_client from local directory
+  --download-only                 Stage & verify wytunnel_client binary without touching units
   --disable-frps                  Stop & disable inactive amnezia-frps.service via toggle-frps.sh
   --remove                        Stop, disable, and clean up this route
   --dry-run                       Print planned actions without mutating host
@@ -115,6 +117,7 @@ while [ "$#" -gt 0 ]; do
     --version) need_val "$@"; WYTUNNEL_VERSION="$2"; shift 2 ;;
     --sha256) need_val "$@"; WYTUNNEL_SHA256="$2"; shift 2 ;;
     --binary-dir) need_val "$@"; BINARY_DIR="$2"; shift 2 ;;
+    --download-only) DOWNLOAD_ONLY=1; shift ;;
     --disable-frps) DISABLE_FRPS=1; shift ;;
     --remove) REMOVE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -134,11 +137,29 @@ is_port() {
   [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
-if [[ ! "$ROUTE_ID" =~ $UUID_RE ]]; then
+if [ "$DOWNLOAD_ONLY" -eq 0 ] && [[ ! "$ROUTE_ID" =~ $UUID_RE ]]; then
   echo "Error: --route-id must be a lowercase UUID" >&2
   exit 2
 fi
 
+if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
+  if [[ ! "$WYTUNNEL_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    echo "Error: --repo must be '<owner>/<repo>'" >&2
+    exit 2
+  fi
+  if [[ ! "$WYTUNNEL_VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Error: --version contains unsupported characters" >&2
+    exit 2
+  fi
+  if [ -n "$WYTUNNEL_SHA256" ] && [[ ! "$WYTUNNEL_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo "Error: --sha256 must be a 64-character hex digest" >&2
+    exit 2
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] stage wytunnel_client version=${WYTUNNEL_VERSION} repo=${WYTUNNEL_REPO}"
+    exit 0
+  fi
+else
 if [ "$REMOVE" -eq 1 ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] systemctl disable --now amnezia-wytunnel-client@${ROUTE_ID}.service"
@@ -302,6 +323,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 EOF
   exit 0
 fi
+fi
 
 atomic_write() {
   local dest="$1" mode="$2" tmp
@@ -404,6 +426,11 @@ mkdir -p "$ETC_DIR" "$RUN_DIR" "$(dirname "$FW_HELPER")" "$SYSTEMD_DIR" "$TMPFIL
 chmod 0755 "$RUN_DIR"
 
 printf 'd %s 0755 root root -\n' "$RUN_DIR" | atomic_write "${TMPFILES_DIR}/amnezia-wytunnel.conf" 0644
+
+if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
+  echo "WyTunnel bridge client ${WYTUNNEL_VERSION} staged."
+  exit 0
+fi
 
 SERVICE_NAME="amnezia-wytunnel-client@${ROUTE_ID}.service"
 ENV_FILE="${ETC_DIR}/${ROUTE_ID}.env"
@@ -519,6 +546,16 @@ rollback_bridge_route() {
 }
 
 if [ "$CONFIG_CHANGED" -eq 1 ] || [ "$BINARY_CHANGED" -eq 1 ] || ! systemctl is-active --quiet "$SERVICE_NAME"; then
+  # Wait briefly for a stopping listener (e.g. frps releasing REMOTE_PORT after stop_frpc)
+  if command -v ss >/dev/null 2>&1; then
+    for _ in $(seq 1 25); do
+      holders="$(ss -Hulnp "sport = :${REMOTE_PORT}" 2>/dev/null || true)"
+      if [ -z "$holders" ] || printf '%s' "$holders" | grep -Fq 'wytunnel_client'; then
+        break
+      fi
+      sleep 0.2
+    done
+  fi
   systemctl daemon-reload
   systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || systemctl enable "$SERVICE_NAME"
   systemctl restart "$SERVICE_NAME"

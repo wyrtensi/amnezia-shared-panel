@@ -257,6 +257,11 @@ export const wytunnelTransportConfigBaseSchema = z.object({
     .optional(),
   /** Enable eBPF `clsact` NIC offload when running direct mode (userspace mux in pool mode). */
   ebpfEnabled: z.boolean().default(true),
+  /**
+   * Optional node public IPv4 override for bridge -> node TCP connections
+   * (useful on multi-IP nodes when the node's primary IP is filtered).
+   */
+  nodeTargetIp: publicIpv4Schema.nullable().optional(),
 });
 
 export const wytunnelTransportConfigSchema = wytunnelTransportConfigBaseSchema.superRefine(
@@ -808,6 +813,50 @@ export type UpdateBridgeRouteTransportRequest = z.infer<
   typeof updateBridgeRouteTransportRequestSchema
 >;
 
+export const applyBridgeRouteTransportModeSchema = z.enum(["apply", "stop"]);
+export type ApplyBridgeRouteTransportMode = z.infer<typeof applyBridgeRouteTransportModeSchema>;
+
+export const applyBridgeRouteTransportRequestSchema = z.object({
+  mode: applyBridgeRouteTransportModeSchema.default("apply"),
+  nodeTargetIp: publicIpv4Schema.nullable().optional(),
+});
+export type ApplyBridgeRouteTransportRequest = z.infer<
+  typeof applyBridgeRouteTransportRequestSchema
+>;
+
+export const applyBridgeRouteTransportStepSchema = z.object({
+  target: z.enum(["node", "bridge"]),
+  action: z.string().min(1).max(64),
+  ok: z.boolean(),
+  message: z.string().max(500),
+  durationMs: z.int().nonnegative(),
+});
+export type ApplyBridgeRouteTransportStep = z.infer<typeof applyBridgeRouteTransportStepSchema>;
+
+export const applyBridgeRouteTransportResultSchema = z.object({
+  ok: z.boolean(),
+  routeId: z.uuid(),
+  transport: bridgeRouteTransportSchema,
+  mode: applyBridgeRouteTransportModeSchema,
+  nodeTargetIp: z.string().max(64),
+  rolledBack: z.boolean().optional(),
+  steps: z.array(applyBridgeRouteTransportStepSchema),
+});
+export type ApplyBridgeRouteTransportResult = z.infer<typeof applyBridgeRouteTransportResultSchema>;
+
+export const applyBridgeFrpsRequestSchema = z.object({
+  enabled: z.boolean(),
+});
+export type ApplyBridgeFrpsRequest = z.infer<typeof applyBridgeFrpsRequestSchema>;
+
+export const applyBridgeFrpsResultSchema = z.object({
+  ok: z.boolean(),
+  bridgeId: z.uuid(),
+  frpsEnabled: z.boolean(),
+  message: z.string().max(500),
+});
+export type ApplyBridgeFrpsResult = z.infer<typeof applyBridgeFrpsResultSchema>;
+
 /** A route as the node's route editor shows it: plus its bridge's public settings. */
 export const nodeBridgeRouteSchema = bridgeRouteSchema.extend({
   bridgeName: z.string(),
@@ -978,6 +1027,10 @@ export const BRIDGE_ERROR_CODES = [
   "BRIDGE_UPDATE_IN_PROGRESS",
   "BRIDGE_UPDATE_NOT_ENROLLED",
   "BRIDGE_UPDATE_NOT_OFFERED",
+  "BRIDGE_TRANSPORT_UNSUPPORTED",
+  "BRIDGE_TRANSPORT_FAILED",
+  "NODE_TRANSPORT_UNSUPPORTED",
+  "NODE_TRANSPORT_FAILED",
 ] as const;
 export const bridgeErrorCodeSchema = z.enum(BRIDGE_ERROR_CODES);
 

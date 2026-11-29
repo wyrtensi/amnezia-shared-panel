@@ -114,3 +114,12 @@ test("install-wytunnel-bridge.sh escapes systemd $$tmp and passes $EXTRA_ARGS un
   assert.doesNotMatch(src, /ExecStart=.*\\\$\{EXTRA_ARGS\}/m);
   assert.match(src, /ExecStartPre=\/bin\/sh -c '.*"\\\$\\\$tmp"/m);
 });
+
+test("install-wytunnel-bridge.sh --download-only --dry-run validates version/repo without route arguments", () => {
+  const out = execFileSync(
+    "bash",
+    [bridgeScript, "--download-only", "--version", "v0.1.0", "--repo", "wyrtensi/wytunnel", "--dry-run"],
+    { encoding: "utf8" },
+  );
+  assert.match(out, /\[dry-run\] stage wytunnel_client version=v0\.1\.0 repo=wyrtensi\/wytunnel/);
+});

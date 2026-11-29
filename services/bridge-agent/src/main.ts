@@ -29,6 +29,7 @@ const main = (): void => {
       applied: config.applied,
       frps: config.frps,
       update: config.update,
+      transport: config.transport,
       sampleHostMetrics: createHostMetricsSampler(config.tokenFile),
       sampleFrpsTls: config.frps
         ? createFrpsTlsSampler(FRPS_TRUST_DIRECTORY, config.applied.controlTcpPort)

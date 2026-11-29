@@ -238,6 +238,24 @@ createNode: vi.fn(() => Promise.resolve({ id: "node-1" })),
     }),
   ),
   updateBridgeRouteTransport: vi.fn(() => Promise.resolve(bridgeRouteFixture)),
+  applyBridgeRouteTransport: vi.fn(() =>
+    Promise.resolve({
+      ok: true,
+      routeId: bridgeRouteFixture.id,
+      transport: "wytunnel" as const,
+      mode: "apply" as const,
+      nodeTargetIp: "203.0.113.10",
+      steps: [],
+    }),
+  ),
+  applyBridgeFrps: vi.fn(() =>
+    Promise.resolve({
+      ok: true,
+      bridgeId: bridgeFixture.id,
+      frpsEnabled: true,
+      message: "ok",
+    }),
+  ),
   listInfrastructure: vi.fn(() => Promise.resolve([])),
   getBridgeRouteTestConfig: vi.fn(() =>
     Promise.resolve({
@@ -2321,6 +2339,16 @@ describe("bridge registry routes", () => {
       url: `/api/admin/vpn-bridges/${bridgeFixture.id}/agent-update`,
       payload: { imageDigest: `sha256:${"a".repeat(64)}` },
     },
+    {
+      method: "POST" as const,
+      url: `/api/admin/vpn-bridges/${bridgeFixture.id}/frps/apply`,
+      payload: { enabled: false },
+    },
+    {
+      method: "POST" as const,
+      url: `/api/admin/vpn-bridge-routes/${routeId}/transport/apply`,
+      payload: { mode: "apply" },
+    },
   ];
 
   const adminApp = async () => {
@@ -2466,6 +2494,49 @@ describe("bridge registry routes", () => {
     expect(again.json()).toMatchObject({ created: false, route: { id: bridgeRouteFixture.id } });
     // A static last segment: never the generic admin action handler.
     expect(service.adminAction).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it("wires live transport apply and bridge frps apply endpoints with validation", async () => {
+    const { service, admin, app } = await adminApp();
+    const headers = { "x-dev-user-email": admin.email };
+
+    const frpsRes = await app.inject({
+      method: "POST",
+      url: `/api/admin/vpn-bridges/${bridgeFixture.id}/frps/apply`,
+      headers,
+      payload: { enabled: false },
+    });
+    expect(frpsRes.statusCode).toBe(200);
+    expect(service.applyBridgeFrps).toHaveBeenCalledWith(admin, bridgeFixture.id, false);
+
+    const badFrps = await app.inject({
+      method: "POST",
+      url: `/api/admin/vpn-bridges/${bridgeFixture.id}/frps/apply`,
+      headers,
+      payload: { enabled: "no" },
+    });
+    expect(badFrps.statusCode).toBe(400);
+
+    const applyRes = await app.inject({
+      method: "POST",
+      url: `/api/admin/vpn-bridge-routes/${routeId}/transport/apply`,
+      headers,
+      payload: { mode: "apply", nodeTargetIp: "45.10.20.40" },
+    });
+    expect(applyRes.statusCode).toBe(200);
+    expect(service.applyBridgeRouteTransport).toHaveBeenCalledWith(admin, routeId, {
+      mode: "apply",
+      nodeTargetIp: "45.10.20.40",
+    });
+
+    const badApply = await app.inject({
+      method: "POST",
+      url: `/api/admin/vpn-bridge-routes/${routeId}/transport/apply`,
+      headers,
+      payload: { mode: "unknown" },
+    });
+    expect(badApply.statusCode).toBe(400);
     await app.close();
   });
 

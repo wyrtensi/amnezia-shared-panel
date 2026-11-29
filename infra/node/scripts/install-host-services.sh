@@ -24,6 +24,10 @@ if [ -f "$SCRIPT_DIR/install-capacity-applier.sh" ] && command -v bash >/dev/nul
   bash "$SCRIPT_DIR/install-capacity-applier.sh"
 fi
 
+if [ -f "$SCRIPT_DIR/install-transport-applier.sh" ] && command -v bash >/dev/null 2>&1; then
+  bash "$SCRIPT_DIR/install-transport-applier.sh"
+fi
+
 if [ -n "$UPDATE_REPO" ] && [ -f "$SCRIPT_DIR/install-agent-updater.sh" ] && command -v bash >/dev/null 2>&1; then
   NODE_AGENT_UPDATE_REPO="$UPDATE_REPO" bash "$SCRIPT_DIR/install-agent-updater.sh"
 fi

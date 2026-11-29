@@ -70,6 +70,7 @@ test("bridge-agent bundle files are byte-identical to infra/bridge", async () =>
     ["../../../services/bridge-agent/bundle/compose.yaml", "../compose.yaml"],
     ["../../../services/bridge-agent/bundle/scripts/install-wytunnel-bridge.sh", "../scripts/install-wytunnel-bridge.sh"],
     ["../../../services/bridge-agent/bundle/scripts/toggle-frps.sh", "../scripts/toggle-frps.sh"],
+    ["../../../services/bridge-agent/bundle/scripts/transport-apply.sh", "../scripts/transport-apply.sh"],
   ]) {
     assert.equal(await read(bundleRel), await read(infraRel), `${bundleRel} drifted from ${infraRel}`);
   }

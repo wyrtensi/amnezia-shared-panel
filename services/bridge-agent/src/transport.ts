@@ -1,0 +1,288 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  openSync,
+  readdirSync,
+  readSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { randomBytes } from "node:crypto";
+import { isIP } from "node:net";
+import { join } from "node:path";
+import { z } from "zod";
+
+import { SpoolError, UUID, type UpdateSpool } from "./update.js";
+
+export type TransportSpool = UpdateSpool;
+
+export const MAX_TRANSPORT_RECORD_BYTES = 8192;
+const IN_FLIGHT_DEADLINE_MS = 240_000;
+
+const VERSION_TAG = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
+const REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const SNI_RE =
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+const PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
+const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
+
+const ipv4Schema = z
+  .string()
+  .refine((v) => isIP(v) === 4 && /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(v), {
+    message: "must be a plain dotted-quad IPv4 address",
+  });
+
+const portSchema = z.number().int().min(1).max(65_535);
+
+const fecSchema = z
+  .object({
+    k: z.number().int().min(1).max(64),
+    m: z.number().int().min(1).max(16),
+  })
+  .strict();
+
+export const stageWytunnelSchema = z
+  .object({
+    operationId: z.string().regex(UUID),
+    action: z.literal("stage_wytunnel"),
+    version: z.string().regex(VERSION_TAG),
+    repo: z.string().regex(REPO).optional(),
+  })
+  .strict();
+
+export const applyWytunnelSchema = z
+  .object({
+    operationId: z.string().regex(UUID),
+    action: z.literal("apply_wytunnel"),
+    routeId: z.string().regex(UUID),
+    remotePort: portSchema,
+    nodeIp: ipv4Schema,
+    transportPort: portSchema,
+    udpPoolStart: portSchema,
+    poolSize: z.number().int().min(0).max(64),
+    poolRotateIntervalSec: z
+      .number()
+      .int()
+      .refine((v) => v === 0 || (v >= 60 && v <= 86_400)),
+    poolRotateDrainSec: z.number().int().min(1).max(60),
+    keepaliveSec: z
+      .number()
+      .int()
+      .refine((v) => v === 0 || (v >= 5 && v <= 300)),
+    handshakeMode: z.enum(["none", "tls_client_hello", "http_ws_upgrade", "custom"]),
+    handshakeSni: z.string().min(1).max(253).regex(SNI_RE).optional(),
+    handshakePath: z.string().min(1).max(128).regex(PATH_RE).optional(),
+    handshakePacketData: z.string().min(2).max(808).regex(B64_RE).optional(),
+    fec: fecSchema.nullable().optional(),
+    ebpfEnabled: z.boolean().optional(),
+    version: z.string().regex(VERSION_TAG).optional(),
+    repo: z.string().regex(REPO).optional(),
+  })
+  .strict()
+  .refine((v) => v.handshakeMode !== "custom" || Boolean(v.handshakePacketData), {
+    message: "custom handshake mode requires handshakePacketData",
+  });
+
+export const stopWytunnelSchema = z
+  .object({
+    operationId: z.string().regex(UUID),
+    action: z.literal("stop_wytunnel"),
+    routeId: z.string().regex(UUID),
+  })
+  .strict();
+
+export const setFrpsSchema = z
+  .object({
+    operationId: z.string().regex(UUID),
+    action: z.literal("set_frps"),
+    enabled: z.boolean(),
+  })
+  .strict();
+
+export const transportRequestSchema = z.discriminatedUnion("action", [
+  stageWytunnelSchema,
+  applyWytunnelSchema,
+  stopWytunnelSchema,
+  setFrpsSchema,
+]);
+export type TransportRequest = z.infer<typeof transportRequestSchema>;
+
+type StoredRequest = TransportRequest & { requestedAt: string };
+
+const resultSchema = z.object({
+  operationId: z.string().regex(UUID),
+  action: z.enum(["stage_wytunnel", "apply_wytunnel", "stop_wytunnel", "set_frps"]).optional(),
+  state: z.enum(["running", "succeeded", "failed"]),
+  ok: z.boolean().optional(),
+  message: z.string().max(500).optional(),
+  finishedAt: z.string().max(64).optional(),
+});
+type StoredResult = z.infer<typeof resultSchema>;
+
+export type TransportStatus = {
+  operationId: string;
+  action?: TransportRequest["action"];
+  state: "queued" | "running" | "succeeded" | "failed";
+  ok?: boolean;
+  message?: string;
+  requestedAt?: string;
+  finishedAt?: string | null;
+};
+
+const readJsonRecord = (filePath: string): unknown => {
+  let fd: number;
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return undefined;
+    throw new SpoolError("transport spool unreadable");
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_TRANSPORT_RECORD_BYTES) {
+      throw new SpoolError("transport spool record invalid");
+    }
+    const buf = Buffer.alloc(MAX_TRANSPORT_RECORD_BYTES + 1);
+    const len = readSync(fd, buf, 0, buf.length, 0);
+    if (len > MAX_TRANSPORT_RECORD_BYTES) {
+      throw new SpoolError("transport spool record invalid");
+    }
+    return JSON.parse(buf.subarray(0, len).toString("utf8"));
+  } catch (error) {
+    if (error instanceof SpoolError) throw error;
+    throw new SpoolError("transport spool record invalid");
+  } finally {
+    closeSync(fd);
+  }
+};
+
+const readResult = (spool: TransportSpool, operationId: string): StoredResult | undefined => {
+  const raw = readJsonRecord(join(spool.resultsDir, `${operationId}.json`));
+  if (raw === undefined) return undefined;
+  const parsed = resultSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.operationId !== operationId) {
+    throw new SpoolError("transport result invalid");
+  }
+  return parsed.data;
+};
+
+const readRequest = (spool: TransportSpool, operationId: string): StoredRequest | undefined => {
+  const raw = readJsonRecord(join(spool.requestsDir, `${operationId}.json`));
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null) {
+    throw new SpoolError("transport request invalid");
+  }
+  const { requestedAt: rawRequestedAt, ...rest } = raw as Record<string, unknown>;
+  const parsed = transportRequestSchema.safeParse(rest);
+  const requestedAt = typeof rawRequestedAt === "string" ? rawRequestedAt : "";
+  if (!parsed.success || parsed.data.operationId !== operationId || !requestedAt) {
+    throw new SpoolError("transport request invalid");
+  }
+  return { ...parsed.data, requestedAt };
+};
+
+const toResultStatus = (result: StoredResult): TransportStatus => ({
+  operationId: result.operationId,
+  ...(result.action ? { action: result.action } : {}),
+  state: result.state,
+  ...(result.ok !== undefined ? { ok: result.ok } : {}),
+  ...(result.message !== undefined ? { message: result.message } : {}),
+  finishedAt: result.finishedAt ?? null,
+});
+
+const toPendingStatus = (request: StoredRequest): TransportStatus => ({
+  operationId: request.operationId,
+  action: request.action,
+  state: "queued",
+  requestedAt: request.requestedAt,
+  finishedAt: null,
+});
+
+export const readTransport = (spool: TransportSpool, operationId: string): TransportStatus | undefined => {
+  const res = readResult(spool, operationId);
+  if (res) return toResultStatus(res);
+  const req = readRequest(spool, operationId);
+  if (req) return toPendingStatus(req);
+  const late = readResult(spool, operationId);
+  return late ? toResultStatus(late) : undefined;
+};
+
+const pendingIds = (dir: string): string[] => {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ENOENT") return [];
+    throw new SpoolError("transport spool unreadable");
+  }
+  return names
+    .filter((name) => name.endsWith(".json") && UUID.test(name.slice(0, -5)))
+    .map((name) => name.slice(0, -5));
+};
+
+const anotherInFlight = (spool: TransportSpool, operationId: string, now: Date): boolean => {
+  const ids = pendingIds(spool.requestsDir).filter((id) => id !== operationId);
+  for (const id of ids) {
+    if (readResult(spool, id)) continue;
+    try {
+      const req = readRequest(spool, id);
+      if (req) {
+        const ageMs = now.getTime() - Date.parse(req.requestedAt);
+        if (!Number.isFinite(ageMs) || ageMs < IN_FLIGHT_DEADLINE_MS) {
+          return true;
+        }
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+};
+
+const writeRequest = (spool: TransportSpool, record: StoredRequest): void => {
+  const tmp = join(spool.requestsDir, `.${record.operationId}.${randomBytes(6).toString("hex")}.tmp`);
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    writeSync(fd, `${JSON.stringify(record)}\n`);
+    fsyncSync(fd);
+  } catch (error) {
+    closeSync(fd);
+    unlinkSync(tmp);
+    throw error;
+  }
+  closeSync(fd);
+  try {
+    renameSync(tmp, join(spool.requestsDir, `${record.operationId}.json`));
+  } catch (error) {
+    unlinkSync(tmp);
+    throw error;
+  }
+};
+
+export type SubmitTransportOutcome =
+  | { kind: "accepted"; created: boolean; status: TransportStatus }
+  | { kind: "conflict" }
+  | { kind: "busy" };
+
+export const submitTransport = (
+  spool: TransportSpool,
+  request: TransportRequest,
+  now: Date,
+): SubmitTransportOutcome => {
+  const existing = readTransport(spool, request.operationId);
+  if (existing) {
+    if (existing.action && existing.action !== request.action) {
+      return { kind: "conflict" };
+    }
+    return { kind: "accepted", created: false, status: existing };
+  }
+  if (anotherInFlight(spool, request.operationId, now)) {
+    return { kind: "busy" };
+  }
+  const record: StoredRequest = { ...request, requestedAt: now.toISOString() };
+  writeRequest(spool, record);
+  return { kind: "accepted", created: true, status: toPendingStatus(record) };
+};

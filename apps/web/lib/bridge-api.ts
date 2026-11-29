@@ -1,6 +1,9 @@
 import {
   BRIDGE_REGISTRATION_MARKER_HEADER,
   decodeRegistrationMarkerHeader,
+  type ApplyBridgeFrpsResult,
+  type ApplyBridgeRouteTransportRequest,
+  type ApplyBridgeRouteTransportResult,
   type Bridge,
   type BridgeAgentUpdateView,
   type BridgeEligibility,
@@ -118,6 +121,26 @@ export const updateRouteTransport = (
   request<NodeBridgeRoute>(
     `/api/admin/vpn-bridge-routes/${routeId}/transport`,
     json("PATCH", body),
+  );
+
+export const applyRouteTransport = (
+  request: Requester,
+  routeId: string,
+  body: ApplyBridgeRouteTransportRequest = { mode: "apply" },
+) =>
+  request<ApplyBridgeRouteTransportResult>(
+    `/api/admin/vpn-bridge-routes/${routeId}/transport/apply`,
+    json("POST", body),
+  );
+
+export const applyBridgeFrps = (
+  request: Requester,
+  bridgeId: string,
+  enabled: boolean,
+) =>
+  request<ApplyBridgeFrpsResult>(
+    `/api/admin/vpn-bridges/${bridgeId}/frps/apply`,
+    json("POST", { enabled }),
   );
 
 /**

@@ -5,9 +5,11 @@ import {
   Cable,
   ChevronDown,
   Download,
+  Play,
   RefreshCw,
   Server,
   SlidersHorizontal,
+  Square,
   TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -56,6 +58,7 @@ import {
 import { CommandBlock } from "@/components/admin/command-block";
 import { useAdminData } from "@/components/admin/admin-data";
 import {
+  applyRouteTransport,
   fetchTestConfig,
   getEligibility,
   getNodeRoutes,
@@ -83,6 +86,31 @@ import { useT } from "@/lib/i18n/provider";
 import type { KeyView } from "@/lib/types";
 
 const DIRECT_VALUE = "direct";
+
+async function executeApplyRouteTransport(
+  request: Requester,
+  routeId: string,
+  mode: "apply" | "stop",
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): Promise<string> {
+  const res = await applyRouteTransport(request, routeId, { mode });
+  if (!res.ok) {
+    const failed = res.steps.find((s) => !s.ok);
+    throw new Error(
+      res.rolledBack
+        ? `${t("bridge.transport.applyFailed")}: ${t("bridge.transport.rolledBack")}`
+        : failed
+          ? `${failed.target}:${failed.action} — ${failed.message}`
+          : t("bridge.transport.applyFailed"),
+    );
+  }
+  return mode === "stop"
+    ? t("bridge.transport.stopped")
+    : t("bridge.transport.applied", {
+        transport: t(`bridge.transport.${res.transport}`),
+        ip: res.nodeTargetIp,
+      });
+}
 const bridgeOptionValue = (bridgeId: string): string => `bridge:${bridgeId}`;
 
 type ProbeUnavailableCode =
@@ -277,6 +305,14 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
       },
       // Verification may already be recorded when activation fails.
       registrationMarker !== undefined,
+    );
+
+  const runApplyTransport = (targetNodeId: string, routeId: string, mode: "apply" | "stop") =>
+    runForNode(
+      targetNodeId,
+      `apply-${routeId}`,
+      () => executeApplyRouteTransport(request, routeId, mode, t),
+      true,
     );
 
   // Merge infrastructure VPN items with admin node list so servers show even
@@ -616,6 +652,16 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
                             }
                             onRefresh={() => void refreshAll(server.id)}
                             onEditTransport={setEditingTransport}
+                            onApplyTransport={
+                              detailRoutes.activeRoute
+                                ? (mode) =>
+                                    void runApplyTransport(
+                                      server.id,
+                                      detailRoutes.activeRoute!.id,
+                                      mode,
+                                    )
+                                : undefined
+                            }
                           />
 
                           {detailRoutes.drafts.map((route) => (
@@ -632,8 +678,8 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
                               onRefresh={() => void refreshAll(server.id)}
                               onEditTransport={setEditingTransport}
                               request={request}
-                              onRun={(name, action) =>
-                                runForNode(server.id, name, action)
+                              onRun={(name, action, refetchOnError) =>
+                                runForNode(server.id, name, action, refetchOnError)
                               }
                               onActivate={(marker) =>
                                 void activate(
@@ -694,8 +740,8 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
                               onRefresh={() => void refreshAll(server.id)}
                               onEditTransport={setEditingTransport}
                               request={request}
-                              onRun={(name, action) =>
-                                runForNode(server.id, name, action)
+                              onRun={(name, action, refetchOnError) =>
+                                runForNode(server.id, name, action, refetchOnError)
                               }
                               onActivate={(marker) =>
                                 void activate(
@@ -734,6 +780,7 @@ function CurrentAssignment({
   onDirect,
   onRefresh,
   onEditTransport,
+  onApplyTransport,
 }: {
   routes: NodeBridgeRoutes;
   busy: string | null;
@@ -741,6 +788,7 @@ function CurrentAssignment({
   onDirect: () => void;
   onRefresh: () => void;
   onEditTransport?: (target: EditableRouteTransportTarget) => void;
+  onApplyTransport?: (mode: "apply" | "stop") => void;
 }) {
   const { t, lang } = useT();
   const active = routes.activeRoute;
@@ -801,11 +849,42 @@ function CurrentAssignment({
                 {t("bridge.transport.configure")}
               </Button>
             ) : null}
+            {onApplyTransport ? (
+              <>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => onApplyTransport("apply")}
+                >
+                  <Play className="h-4 w-4" />
+                  {busy === `apply-${active.id}`
+                    ? t("bridge.transport.applying")
+                    : t("bridge.transport.applyNow")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="text-muted-foreground hover:text-destructive"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    if (window.confirm(t("bridge.transport.stopConfirm"))) {
+                      onApplyTransport("stop");
+                    }
+                  }}
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  {t("bridge.transport.stopNow")}
+                </Button>
+              </>
+            ) : null}
           </div>
           {active.setupCommands && active.transport === "wytunnel" ? (
             <details className="rounded-md border px-2 py-1.5">
               <summary className="cursor-pointer text-xs font-medium">
-                {t("bridge.nodeSetup")}
+                {t("bridge.manualCommandsFallback")}
               </summary>
               <div className="mt-2 space-y-2">
                 <CommandBlock
@@ -1032,7 +1111,11 @@ export function CandidateRoute({
   busy: string | null;
   loading: boolean;
   request: Requester;
-  onRun: (name: string, action: () => Promise<string | void>) => Promise<void>;
+  onRun: (
+    name: string,
+    action: () => Promise<string | void>,
+    refetchOnError?: boolean,
+  ) => Promise<void>;
   onActivate: (registrationMarker?: string) => void;
   onRefresh: () => void;
   onEditTransport?: (target: EditableRouteTransportTarget) => void;
@@ -1182,6 +1265,43 @@ export function CandidateRoute({
             {t("bridge.transport.configure")}
           </Button>
         ) : null}
+        <Button
+          type="button"
+          variant={registered ? "ghost" : "secondary"}
+          size="sm"
+          className={cn("h-7 gap-1 px-2 text-xs", !onEditTransport && "ml-auto")}
+          disabled={disabled}
+          onClick={() =>
+            void onRun(
+              `apply-${route.id}`,
+              () => executeApplyRouteTransport(request, route.id, "apply", t),
+              true,
+            )
+          }
+        >
+          <Play className="size-3.5" />
+          {busy === `apply-${route.id}`
+            ? t("bridge.transport.applying")
+            : t("bridge.transport.applyNow")}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
+          disabled={disabled}
+          onClick={() => {
+            if (!window.confirm(t("bridge.transport.stopConfirm"))) return;
+            void onRun(
+              `apply-${route.id}`,
+              () => executeApplyRouteTransport(request, route.id, "stop", t),
+              true,
+            );
+          }}
+        >
+          <Square className="size-3" />
+          {t("bridge.transport.stopNow")}
+        </Button>
       </div>
 
       {!registered ? (

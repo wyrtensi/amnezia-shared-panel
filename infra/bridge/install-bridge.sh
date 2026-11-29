@@ -80,9 +80,12 @@ HOST_KEY_PUB="${AMNEZIA_SSH_HOST_KEY:-$ETC/ssh/ssh_host_ed25519_key.pub}"
 VAR="${AMNEZIA_VAR:-/var}"
 UNIT_DIR="${AMNEZIA_UNIT_DIR:-/etc/systemd/system}"
 SPOOL_DIR="$VAR/lib/amnezia-bridge/update"
+TRANSPORT_SPOOL_DIR="$VAR/lib/amnezia-bridge/transport"
 UPDATER_STATE_DIR="$VAR/lib/amnezia-bridge/updater"
 UPDATER_SCRIPT="$HERE/bridge-agent-update.sh"
 UPDATER_UNIT=amnezia-bridge-agent-update
+TRANSPORT_SCRIPT="$HERE/scripts/transport-apply.sh"
+TRANSPORT_UNIT=amnezia-bridge-transport
 
 info() { printf '%s\n' "$*"; }
 plan() { printf 'PLAN: %s\n' "$*"; }
@@ -251,6 +254,7 @@ BRIDGE_APPLIED_UDP_END=$UDP_END
 BRIDGE_AGENT_PORT=$AGENT_PORT
 BRIDGE_AGENT_IMAGE_REPOSITORY=$APPROVED_REPO
 BRIDGE_UPDATE_SPOOL=$SPOOL_DIR
+BRIDGE_TRANSPORT_SPOOL=$TRANSPORT_SPOOL_DIR
 BRIDGE_FRPS_ENABLED=$FRPS_ENABLED
 ENV_EOF
 }
@@ -326,9 +330,9 @@ fi
 # bind-mount sources with its own defaults. The container runs as uid 0 without
 # capabilities, so root-owned directories are what it can use: requests/ to
 # write, results/ to read (mounted read-only).
-mkdir -p "$SPOOL_DIR/requests" "$SPOOL_DIR/results" "$UPDATER_STATE_DIR"
-chmod 0755 "$SPOOL_DIR" "$SPOOL_DIR/results"
-chmod 0700 "$SPOOL_DIR/requests" "$UPDATER_STATE_DIR"
+mkdir -p "$SPOOL_DIR/requests" "$SPOOL_DIR/results" "$TRANSPORT_SPOOL_DIR/requests" "$TRANSPORT_SPOOL_DIR/results" "$UPDATER_STATE_DIR"
+chmod 0755 "$SPOOL_DIR" "$SPOOL_DIR/results" "$TRANSPORT_SPOOL_DIR" "$TRANSPORT_SPOOL_DIR/results"
+chmod 0700 "$SPOOL_DIR/requests" "$TRANSPORT_SPOOL_DIR/requests" "$UPDATER_STATE_DIR"
 
 TMP_ENV="$(mktemp "$AGENT_DIR/.agent.env.XXXXXX")"
 trap 'rm -f -- "$TMP_ENV"' EXIT
@@ -388,6 +392,12 @@ mkdir -p "$UNIT_DIR"
   die 65 E_UPDATER "cannot write the updater units to $UNIT_DIR; the agent runs, but the panel cannot update it"
 { systemctl daemon-reload && systemctl enable --now "$UPDATER_UNIT.path"; } >/dev/null 2>&1 ||
   die 65 E_UPDATER "enabling $UPDATER_UNIT.path failed; the agent runs, but the panel cannot update it (inspect: systemctl status $UPDATER_UNIT.path)"
+if [ -f "$TRANSPORT_SCRIPT" ] && [ -f "$HERE/systemd/$TRANSPORT_UNIT.service" ] && [ -f "$HERE/systemd/$TRANSPORT_UNIT.path" ]; then
+  if bash -n "$TRANSPORT_SCRIPT" 2>/dev/null; then
+    render_unit "$TRANSPORT_UNIT.service" && render_unit "$TRANSPORT_UNIT.path" &&
+      systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now "$TRANSPORT_UNIT.path" >/dev/null 2>&1 || true
+  fi
+fi
 
 fingerprint=""
 if [ -f "$HOST_KEY_PUB" ]; then

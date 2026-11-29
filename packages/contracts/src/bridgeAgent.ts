@@ -6,6 +6,9 @@ import {
   bridgeRegistrationMarkerSchema,
   bridgeRouteTelemetrySchema,
   bridgeTrafficTodaySchema,
+  publicIpv4Schema,
+  wytunnelFecConfigSchema,
+  wytunnelHandshakeModeSchema,
   type BridgeMetrics,
 } from "./bridges.js";
 
@@ -22,6 +25,79 @@ export const BRIDGE_AGENT_API_VERSION = 1;
 export const BRIDGE_AGENT_STATUS_CAPABILITY = "status.v1";
 /** Capability reported by bridge-agents that observe local WyTunnel status sockets. */
 export const BRIDGE_AGENT_WYTUNNEL_CAPABILITY = "wytunnel.v1";
+/** Capability reported by bridge-agents that accept host transport/frps operations via spool. */
+export const BRIDGE_AGENT_TRANSPORT_CAPABILITY = "transport.v1";
+
+const wytunnelReleaseTagSchema = z.string().regex(/^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/);
+const wytunnelRepoSchema = z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/);
+
+export const bridgeAgentTransportStageRequestSchema = z.strictObject({
+  operationId: z.uuid(),
+  action: z.literal("stage_wytunnel"),
+  version: wytunnelReleaseTagSchema,
+  repo: wytunnelRepoSchema.optional(),
+});
+
+export const bridgeAgentTransportApplyRequestSchema = z.strictObject({
+  operationId: z.uuid(),
+  action: z.literal("apply_wytunnel"),
+  routeId: z.uuid(),
+  remotePort: z.int().min(1).max(65_535),
+  nodeIp: publicIpv4Schema,
+  transportPort: z.int().min(1).max(65_535),
+  udpPoolStart: z.int().min(1).max(65_535),
+  poolSize: z.int().min(0).max(64),
+  poolRotateIntervalSec: z.int().min(0).max(86_400),
+  poolRotateDrainSec: z.int().min(1).max(60),
+  keepaliveSec: z.int().min(0).max(300),
+  handshakeMode: wytunnelHandshakeModeSchema,
+  handshakeSni: z.string().min(1).max(253).optional(),
+  handshakePath: z.string().min(1).max(128).optional(),
+  handshakePacketData: z.string().min(2).max(808).optional(),
+  fec: wytunnelFecConfigSchema.nullable().optional(),
+  ebpfEnabled: z.boolean().optional(),
+  version: wytunnelReleaseTagSchema.optional(),
+  repo: wytunnelRepoSchema.optional(),
+});
+
+export const bridgeAgentTransportStopRequestSchema = z.strictObject({
+  operationId: z.uuid(),
+  action: z.literal("stop_wytunnel"),
+  routeId: z.uuid(),
+});
+
+export const bridgeAgentTransportFrpsRequestSchema = z.strictObject({
+  operationId: z.uuid(),
+  action: z.literal("set_frps"),
+  enabled: z.boolean(),
+});
+
+export const bridgeAgentTransportRequestSchema = z.discriminatedUnion("action", [
+  bridgeAgentTransportStageRequestSchema,
+  bridgeAgentTransportApplyRequestSchema,
+  bridgeAgentTransportStopRequestSchema,
+  bridgeAgentTransportFrpsRequestSchema,
+]);
+export type BridgeAgentTransportRequest = z.infer<typeof bridgeAgentTransportRequestSchema>;
+
+export const bridgeAgentTransportStateSchema = z.enum([
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+]);
+export type BridgeAgentTransportState = z.infer<typeof bridgeAgentTransportStateSchema>;
+
+export const bridgeAgentTransportStatusSchema = z.object({
+  operationId: z.uuid(),
+  action: z.enum(["stage_wytunnel", "apply_wytunnel", "stop_wytunnel", "set_frps"]).optional(),
+  state: bridgeAgentTransportStateSchema,
+  ok: z.boolean().optional(),
+  message: z.string().max(500).optional(),
+  requestedAt: z.string().max(64).optional(),
+  finishedAt: z.string().max(64).nullable().optional(),
+});
+export type BridgeAgentTransportStatus = z.infer<typeof bridgeAgentTransportStatusSchema>;
 
 /** Outbox job type of one bridge's status poll. */
 export const BRIDGE_AGENT_POLL_JOB_TYPE = "bridge_agent.poll";

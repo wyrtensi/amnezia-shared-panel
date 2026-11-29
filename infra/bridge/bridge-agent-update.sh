@@ -47,6 +47,7 @@ SPOOL_DIR="${BRIDGE_UPDATE_SPOOL_DIR:-/var/lib/amnezia-bridge/update}"
 STATE_DIR="${BRIDGE_UPDATER_STATE_DIR:-/var/lib/amnezia-bridge/updater}"
 LOCK_DIR="${BRIDGE_UPDATER_LOCK_DIR:-/run/amnezia-bridge-updater}"
 WYTUNNEL_RUN_DIR="${BRIDGE_WYTUNNEL_RUN_DIR:-/run/amnezia-wytunnel}"
+TRANSPORT_SPOOL_DIR="${BRIDGE_TRANSPORT_SPOOL_DIR:-/var/lib/amnezia-bridge/transport}"
 UPDATE_REPO="${BRIDGE_AGENT_UPDATE_REPO:-}"
 AGENT_PLATFORM="${BRIDGE_AGENT_PLATFORM:-linux/amd64}"
 IMAGE_BUNDLE_DIR="${BRIDGE_AGENT_IMAGE_BUNDLE_DIR:-/opt/amnezia-bridge-bundle}"
@@ -226,8 +227,9 @@ restore_pin() {
 # --no-deps is required, not optional: only the bridge-agent is replaced, frps
 # (a host service) and anything else are never touched.
 agent_up() {
-  mkdir -p "$WYTUNNEL_RUN_DIR"
-  chmod 0755 "$WYTUNNEL_RUN_DIR" 2>/dev/null || true
+  mkdir -p "$WYTUNNEL_RUN_DIR" "${TRANSPORT_SPOOL_DIR}/requests" "${TRANSPORT_SPOOL_DIR}/results"
+  chmod 0755 "$WYTUNNEL_RUN_DIR" "$TRANSPORT_SPOOL_DIR" "${TRANSPORT_SPOOL_DIR}/results" 2>/dev/null || true
+  chmod 0700 "${TRANSPORT_SPOOL_DIR}/requests" 2>/dev/null || true
   docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" --file "$COMPOSE_FILE" up --detach --no-deps --no-build "$AGENT_SERVICE"
 }
 
@@ -281,7 +283,7 @@ reconcile_bundle_files() {
   fi
 
   local rel dest new_s old_s new_f old_f
-  for rel in scripts/install-wytunnel-bridge.sh scripts/toggle-frps.sh; do
+  for rel in scripts/install-wytunnel-bridge.sh scripts/toggle-frps.sh scripts/transport-apply.sh; do
     dest="${BRIDGE_DIR}/${rel}"
     new_f="${SCRATCH}/new-${rel##*/}"
     old_f="${SCRATCH}/old-${rel##*/}"

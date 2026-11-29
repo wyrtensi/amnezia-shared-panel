@@ -46,6 +46,7 @@ type WytunnelConfigView = {
   handshakePath?: string | null;
   handshakePacketData?: string | null;
   ebpfEnabled?: boolean;
+  nodeTargetIp?: string | null;
 };
 
 type RouteTelemetryView = {
@@ -537,10 +538,15 @@ const BRIDGE_ERROR_HINTS: Record<string, string> = {
     "The bridge has no enrolled management endpoint. Run bridge-enroll first.",
   BRIDGE_CHECK_PENDING:
     "A probe check for an older registration of this route is still queued or running. Wait until bridge-routes shows its result, then ask again.",
-  BRIDGE_TEST_KEY_WRONG_NODE:
-    "The test key must be one of your own keys on the route's VPN node.",
+  BRIDGE_TEST_KEY_WRONG_NODE: "The test key must be one of your own keys on the route's VPN node.",
   BRIDGE_TEST_KEY_UNSUITABLE:
     "The test key must be one of your own active AWG 3.1 keys (not AWG 2 and not the 2.0 fallback).",
+  BRIDGE_TRANSPORT_UNSUPPORTED:
+    "The bridge-agent is missing transport.v1 or the host transport applier unit. Update infra/bridge and bridge-agent first.",
+  BRIDGE_TRANSPORT_FAILED: "The remote bridge transport operation failed on the bridge host.",
+  NODE_TRANSPORT_UNSUPPORTED:
+    "The node-agent does not have the host transport applier installed. Sync infra/node and run install-transport-applier.sh on the node host.",
+  NODE_TRANSPORT_FAILED: "The remote node transport operation failed on the VPN node host.",
 };
 
 /** One readable line appended to the API error for a known bridge error code. */
@@ -707,6 +713,7 @@ const WYTUNNEL_VALUE_FLAGS = [
   "handshake-path",
   "handshake-data",
   "ebpf",
+  "node-target-ip",
 ];
 
 function parseWytunnelOptions(args: string[], usage: string): {
@@ -782,6 +789,12 @@ function parseWytunnelOptions(args: string[], usage: string): {
   const rawEbpf = flagOf(args, "ebpf");
   if (rawEbpf !== undefined) {
     cfg.ebpfEnabled = parseOnOffFlag(rawEbpf, "ebpf", usage);
+  }
+  const rawNodeTargetIp = flagOf(args, "node-target-ip");
+  if (rawNodeTargetIp !== undefined) {
+    const trimmed = rawNodeTargetIp.trim();
+    const norm = trimmed.toLowerCase();
+    cfg.nodeTargetIp = norm === "" || norm === "clear" || norm === "none" ? null : trimmed;
   }
   if (Object.keys(cfg).length > 0) out.transportConfig = cfg;
   return out;
@@ -1240,25 +1253,172 @@ export async function cmdBridgeRoutePrepare(api: BridgeApi, args: string[]): Pro
   printRouteSetupCommands(route);
 }
 
+type ApplyRouteTransportResultView = {
+  ok: boolean;
+  routeId: string;
+  transport: RouteTransport;
+  mode: "apply" | "stop";
+  nodeTargetIp: string;
+  rolledBack?: boolean;
+  steps: Array<{
+    target: "bridge" | "node";
+    action: string;
+    ok: boolean;
+    message: string;
+    durationMs: number;
+  }>;
+};
+
+type ApplyBridgeFrpsResultView = {
+  ok: boolean;
+  bridgeId: string;
+  frpsEnabled: boolean;
+  message: string;
+};
+
+function printApplySteps(result: ApplyRouteTransportResultView): void {
+  console.log(
+    `transport ${result.mode} (${result.transport}) for route ${result.routeId} -> ${result.ok ? "OK" : "FAILED"}` +
+      (result.nodeTargetIp ? ` (node target ${result.nodeTargetIp})` : "") +
+      (result.rolledBack ? " [ROLLED BACK to frpc]" : ""),
+  );
+  for (const step of result.steps) {
+    console.log(
+      `  [${step.ok ? "ok" : "FAIL"}] ${step.target}:${step.action} (${step.durationMs}ms): ${step.message}`,
+    );
+  }
+}
+
 export async function cmdBridgeRouteTransport(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel] [--transport-port=<port>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] --confirm";
-  assertStrictArgs(args, { positionals: 1, valueFlags: WYTUNNEL_VALUE_FLAGS, usage });
-  const routeId = requireUuid(positionals(args)[0], "route-id", usage);
-  const wt = parseWytunnelOptions(args, usage);
-  if (Object.keys(wt).length === 0) throw new Error(usage);
-  if (!confirmed(args)) {
-    return preview([
-      `Would update transport settings for route ${routeId}: ${JSON.stringify(wt)}.`,
-    ]);
-  }
-  const route = await api<NodeRouteView>(`/api/admin/vpn-bridge-routes/${routeId}/transport`, {
-    method: "PATCH",
-    body: JSON.stringify(wt),
+    "Usage: bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel] [--transport-port=<port>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] [--node-target-ip=<ipv4|clear>] [--apply] --confirm";
+  assertStrictArgs(args, {
+    positionals: 1,
+    valueFlags: WYTUNNEL_VALUE_FLAGS,
+    boolFlags: ["apply"],
+    usage,
   });
-  if (args.includes("--json")) return json(projectRoute(route));
-  console.log(`route ${route.id} transport updated: ${describeRoute(route)}`);
-  printRouteSetupCommands(route);
+  const routeId = requireUuid(positionals(args)[0], "route-id", usage);
+  const apply = args.includes("--apply");
+  const wt = parseWytunnelOptions(args, usage);
+  if (Object.keys(wt).length === 0 && !apply) throw new Error(usage);
+  if (!confirmed(args)) {
+    const lines: string[] = [];
+    if (Object.keys(wt).length > 0) {
+      lines.push(`Would update transport settings for route ${routeId}: ${JSON.stringify(wt)}.`);
+    }
+    if (apply) {
+      lines.push(`Would apply live transport takeover on node and bridge for route ${routeId}.`);
+    }
+    return preview(lines);
+  }
+  const route =
+    Object.keys(wt).length > 0
+      ? await api<NodeRouteView>(`/api/admin/vpn-bridge-routes/${routeId}/transport`, {
+          method: "PATCH",
+          body: JSON.stringify(wt),
+        })
+      : undefined;
+
+  let applyResult: ApplyRouteTransportResultView | undefined;
+  if (apply) {
+    const applyBody: Record<string, unknown> = { mode: "apply" };
+    if (wt.transportConfig?.nodeTargetIp) {
+      applyBody.nodeTargetIp = wt.transportConfig.nodeTargetIp;
+    }
+    applyResult = await api<ApplyRouteTransportResultView>(
+      `/api/admin/vpn-bridge-routes/${routeId}/transport/apply`,
+      {
+        method: "POST",
+        body: JSON.stringify(applyBody),
+      },
+    );
+  }
+
+  if (args.includes("--json")) {
+    if (applyResult && route) {
+      json({ route: projectRoute(route), apply: applyResult });
+    } else if (applyResult) {
+      json(applyResult);
+    } else if (route) {
+      json(projectRoute(route));
+    }
+    if (applyResult && !applyResult.ok) {
+      throw new Error(`transport apply failed for route ${routeId}`);
+    }
+    return;
+  }
+
+  if (route) {
+    console.log(`route ${route.id} transport updated: ${describeRoute(route)}`);
+    if (!applyResult) printRouteSetupCommands(route);
+  }
+  if (applyResult) {
+    printApplySteps(applyResult);
+    if (!applyResult.ok) {
+      throw new Error(`transport apply failed for route ${routeId}`);
+    }
+  }
+}
+
+export async function cmdBridgeRouteApply(api: BridgeApi, args: string[]): Promise<void> {
+  const usage = "Usage: bridge-route-apply <route-id> [--stop] [--node-target-ip=<ipv4>] [--json]";
+  assertStrictArgs(args, {
+    positionals: 1,
+    valueFlags: ["node-target-ip"],
+    boolFlags: ["stop"],
+    usage,
+  });
+  const routeId = requireUuid(positionals(args)[0], "route-id", usage);
+  const stop = args.includes("--stop");
+  const nodeTargetIpRaw = flagOf(args, "node-target-ip")?.trim();
+  const body: Record<string, unknown> = { mode: stop ? "stop" : "apply" };
+  if (nodeTargetIpRaw) body.nodeTargetIp = nodeTargetIpRaw;
+  const result = await api<ApplyRouteTransportResultView>(
+    `/api/admin/vpn-bridge-routes/${routeId}/transport/apply`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+  if (args.includes("--json")) {
+    json(result);
+  } else {
+    printApplySteps(result);
+  }
+  if (!result.ok) {
+    throw new Error(`transport ${result.mode} failed for route ${routeId}`);
+  }
+}
+
+export async function cmdBridgeFrps(api: BridgeApi, args: string[]): Promise<void> {
+  const usage = "Usage: bridge-frps <bridge-id> --on|--off [--json]";
+  assertStrictArgs(args, {
+    positionals: 1,
+    boolFlags: ["on", "off"],
+    usage,
+  });
+  const bridgeId = requireUuid(positionals(args)[0], "bridge-id", usage);
+  const on = args.includes("--on");
+  const off = args.includes("--off");
+  if (on === off) throw new Error(usage);
+  const result = await api<ApplyBridgeFrpsResultView>(
+    `/api/admin/vpn-bridges/${bridgeId}/frps/apply`,
+    {
+      method: "POST",
+      body: JSON.stringify({ enabled: on }),
+    },
+  );
+  if (args.includes("--json")) {
+    json(result);
+  } else {
+    console.log(
+      `bridge ${result.bridgeId}: frps ${result.frpsEnabled ? "enabled" : "disabled"} (${result.ok ? "OK" : "FAILED"}): ${result.message}`,
+    );
+  }
+  if (!result.ok) {
+    throw new Error(`frps apply failed for bridge ${bridgeId}: ${result.message}`);
+  }
 }
 
 /**
@@ -1497,6 +1657,8 @@ export const BRIDGE_COMMANDS: ReadonlyMap<
   ["bridge-routes", cmdBridgeRoutes],
   ["bridge-route-prepare", cmdBridgeRoutePrepare],
   ["bridge-route-transport", cmdBridgeRouteTransport],
+  ["bridge-route-apply", cmdBridgeRouteApply],
+  ["bridge-frps", cmdBridgeFrps],
   ["bridge-route-activate", cmdBridgeRouteActivate],
   ["bridge-route-direct", cmdBridgeRouteDirect],
   ["bridge-route-release", cmdBridgeRouteRelease],
@@ -1545,8 +1707,15 @@ export const BRIDGE_USAGE_LINES = `  infrastructure [--json]                 Lis
                          [--keepalive=<sec>] [--fec=<K:M|off>]
                          [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>]
                          [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>]
-                         [--handshake-data=<base64|clear>] [--ebpf=on|off] --confirm
-                                          Switch route transport or tune WyTunnel pool/rotation
+                         [--handshake-data=<base64|clear>] [--ebpf=on|off]
+                         [--node-target-ip=<ipv4|clear>] [--apply] --confirm
+                                          Switch route transport, tune WyTunnel pool/rotation,
+                                          and optionally apply live takeover on node + bridge
+  bridge-route-apply <route-id> [--stop] [--node-target-ip=<ipv4>] [--json]
+                                          Apply saved route transport live on node + bridge
+                                          with automatic frpc rollback, or --stop both sides
+  bridge-frps <bridge-id> --on|--off [--json]
+                                          Enable or disable amnezia-frps.service on bridge host
   bridge-route-activate <route-id> --confirm
                                           Switch the route's node onto it (needs a fresh
                                           observation and a verification < 30 min old)

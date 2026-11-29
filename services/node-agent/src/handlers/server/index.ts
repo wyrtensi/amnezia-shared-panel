@@ -7,6 +7,8 @@ export * from "./getServerUpdate.handler";
 export * from "./requestServerUpdate.handler";
 export * from "./getServerCapacity.handler";
 export * from "./requestServerCapacity.handler";
+export * from "./getServerTransport.handler";
+export * from "./requestServerTransport.handler";
 export * from "./setServerIpv6RejectStub.handler";
 export * from "./putServerEgress.handler";
 export * from "./postServerEgressVerify.handler";

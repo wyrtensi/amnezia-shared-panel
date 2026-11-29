@@ -10,6 +10,7 @@ import {
   BRIDGE_WYTUNNEL_DEFAULT_ROTATE_INTERVAL_SEC,
   isWytunnelVersionOutdated,
   normalizeWytunnelTransportConfig,
+  type ApplyBridgeRouteTransportResult,
   type BridgeRouteTelemetry,
   type BridgeRouteTransport,
   type WytunnelHandshakeMode,
@@ -36,7 +37,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Callout } from "@/components/ui/hint";
-import { updateRouteTransport, type Requester } from "@/lib/bridge-api";
+import { applyRouteTransport, updateRouteTransport, type Requester } from "@/lib/bridge-api";
 import { describeBridgeError } from "@/lib/bridge-ui";
 import { useT } from "@/lib/i18n/provider";
 import { cn } from "@/lib/utils";
@@ -173,7 +174,9 @@ export function BridgeTransportDialog({
   const [handshakePath, setHandshakePath] = React.useState("");
   const [handshakePacketData, setHandshakePacketData] = React.useState("");
   const [ebpfEnabled, setEbpfEnabled] = React.useState(true);
-  const [busy, setBusy] = React.useState(false);
+  const [nodeTargetIp, setNodeTargetIp] = React.useState("");
+  const [busyMode, setBusyMode] = React.useState<"save" | "apply" | null>(null);
+  const [applyResult, setApplyResult] = React.useState<ApplyBridgeRouteTransportResult | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -191,11 +194,14 @@ export function BridgeTransportDialog({
     setHandshakePath(cfg.handshakePath ?? "");
     setHandshakePacketData(cfg.handshakePacketData ?? "");
     setEbpfEnabled(cfg.ebpfEnabled);
+    setNodeTargetIp(cfg.nodeTargetIp ?? "");
+    setApplyResult(null);
     setError(null);
   }, [route]);
 
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const busy = busyMode !== null;
+
+  const save = async (andApply: boolean) => {
     if (!route) return;
     if (transport === "wytunnel" && keepaliveSec !== 0 && (keepaliveSec < 5 || keepaliveSec > 300)) {
       setError(t("bridge.wytunnel.keepaliveInvalid"));
@@ -205,8 +211,9 @@ export function BridgeTransportDialog({
       setError(t("bridge.wytunnel.handshakeCustomRequired"));
       return;
     }
-    setBusy(true);
+    setBusyMode(andApply ? "apply" : "save");
     setError(null);
+    setApplyResult(null);
     try {
       const fec =
         fecPreset === "off"
@@ -216,6 +223,7 @@ export function BridgeTransportDialog({
               return k && m ? { k, m } : null;
             })();
       const parsedPort = transportPort.trim() === "" ? null : Number(transportPort);
+      const trimmedTargetIp = nodeTargetIp.trim();
       await updateRouteTransport(request, route.id, {
         transport,
         ...(transport === "wytunnel"
@@ -237,18 +245,48 @@ export function BridgeTransportDialog({
                 handshakePacketData:
                   handshakeMode === "custom" ? handshakePacketData.trim() || null : null,
                 ebpfEnabled,
+                nodeTargetIp: trimmedTargetIp || null,
               },
             }
           : { transportPort: null }),
       });
-      toast.success(t("bridge.transport.saved"));
-      onClose();
+      if (!andApply) {
+        toast.success(t("bridge.transport.saved"));
+        onClose();
+        await onDone();
+        return;
+      }
+      const res = await applyRouteTransport(request, route.id, {
+        mode: "apply",
+        ...(transport === "wytunnel" && trimmedTargetIp ? { nodeTargetIp: trimmedTargetIp } : {}),
+      });
+      setApplyResult(res);
       await onDone();
+      if (res.ok) {
+        toast.success(
+          t("bridge.transport.applied", {
+            transport: t(`bridge.transport.${res.transport}`),
+            ip: res.nodeTargetIp,
+          }),
+        );
+        onClose();
+      } else {
+        setError(
+          res.rolledBack
+            ? `${t("bridge.transport.applyFailed")}: ${t("bridge.transport.rolledBack")}`
+            : t("bridge.transport.applyFailed"),
+        );
+      }
     } catch (cause) {
       setError(describeBridgeError(cause, t).message);
     } finally {
-      setBusy(false);
+      setBusyMode(null);
     }
+  };
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await save(true);
   };
 
   return (
@@ -545,6 +583,20 @@ export function BridgeTransportDialog({
                     </div>
                   ) : null}
 
+                  <div className="space-y-1.5">
+                    <Label htmlFor="wt-node-target-ip">{t("bridge.wytunnel.nodeTargetIp")}</Label>
+                    <Input
+                      id="wt-node-target-ip"
+                      className="h-8 font-mono text-xs"
+                      placeholder={t("bridge.wytunnel.nodeTargetIpPlaceholder")}
+                      value={nodeTargetIp}
+                      onChange={(e) => setNodeTargetIp(e.target.value)}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      {t("bridge.wytunnel.nodeTargetIpHint")}
+                    </p>
+                  </div>
+
                   <label className="flex items-center justify-between gap-2 text-xs">
                     <span>{t("bridge.wytunnel.ebpf")}</span>
                     <Switch checked={ebpfEnabled} onCheckedChange={setEbpfEnabled} />
@@ -560,12 +612,30 @@ export function BridgeTransportDialog({
             </Callout>
           ) : null}
 
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
+          {applyResult && !applyResult.ok ? (
+            <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 p-2.5 text-xs">
+              {applyResult.steps.map((step, idx) => (
+                <div key={`${step.target}-${step.action}-${idx}`} className="flex items-start gap-2 font-mono">
+                  <span className={step.ok ? "text-success" : "text-destructive"}>
+                    [{step.ok ? "OK" : "FAIL"}]
+                  </span>
+                  <span className="min-w-0 break-all">
+                    {step.target}:{step.action} — {step.message}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
               {t("common.cancel")}
             </Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void save(false)}>
+              {busyMode === "save" ? t("common.saving") : t("bridge.transport.saveOnly")}
+            </Button>
             <Button type="submit" disabled={busy}>
-              {busy ? t("common.saving") : t("common.save")}
+              {busyMode === "apply" ? t("bridge.transport.applying") : t("bridge.transport.saveAndApply")}
             </Button>
           </DialogFooter>
         </form>

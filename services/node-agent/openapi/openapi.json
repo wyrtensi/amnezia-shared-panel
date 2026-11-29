@@ -4924,6 +4924,381 @@
           }
         }
       }
+    },
+    "/server/transport": {
+      "get": {
+        "summary": "Состояние транспортной операции на узле",
+        "tags": [
+          "Server"
+        ],
+        "description": "Возвращает доступность спула управления транспортом (WyTunnel/frpc) и статус последней операции.",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "available",
+                    "id",
+                    "action",
+                    "state",
+                    "log",
+                    "updatedAt",
+                    "message"
+                  ],
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "action": {
+                      "type": "string",
+                      "nullable": true,
+                      "enum": [
+                        "stage_wytunnel",
+                        "stop_frpc",
+                        "start_frpc",
+                        "stop_wytunnel",
+                        "stop_all",
+                        null
+                      ]
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "requested",
+                        "running",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "log": {
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Ответ на запрос с ошибкой",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message"
+                  ],
+                  "description": "Ответ на запрос с ошибкой",
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "description": "Описание ошибки",
+                      "example": "Требуется авторизация"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Ответ на запрос с ошибкой",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message"
+                  ],
+                  "description": "Ответ на запрос с ошибкой",
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "description": "Описание ошибки",
+                      "example": "Доступ запрещён"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Запросить операцию управления транспортом моста (WyTunnel / frpc)",
+        "tags": [
+          "Server"
+        ],
+        "description": "Записывает валидированный запрос в спул NODE_AGENT_TRANSPORT_SPOOL для исполнения host-юнитом amnezia-node-transport.path.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action",
+                  "routeId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "stage_wytunnel",
+                      "stop_frpc",
+                      "start_frpc",
+                      "stop_wytunnel",
+                      "stop_all"
+                    ]
+                  },
+                  "routeId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "bridgeIp": {
+                    "type": "string"
+                  },
+                  "nodePrimaryIp": {
+                    "type": "string"
+                  },
+                  "remotePort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "transportPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "udpPoolStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "poolMode": {
+                    "type": "boolean"
+                  },
+                  "keepaliveSec": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 300
+                  },
+                  "handshakeMode": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "tls_client_hello",
+                      "http_ws_upgrade",
+                      "custom"
+                    ]
+                  },
+                  "handshakeSni": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                  },
+                  "handshakePath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "handshakePacketData": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 808
+                  },
+                  "fec": {
+                    "type": "object",
+                    "nullable": true,
+                    "required": [
+                      "k",
+                      "m"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "k": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 64
+                      },
+                      "m": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 16
+                      }
+                    }
+                  },
+                  "ebpfEnabled": {
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "repo": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "removeWytunnel": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "action",
+                    "message"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "example": "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+                    },
+                    "action": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Операция управления транспортом запрошена"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Ответ на запрос с ошибкой",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message"
+                  ],
+                  "description": "Ответ на запрос с ошибкой",
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "description": "Описание ошибки",
+                      "example": "Некорректный запрос"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Ответ на запрос с ошибкой",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message"
+                  ],
+                  "description": "Ответ на запрос с ошибкой",
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "description": "Описание ошибки",
+                      "example": "Требуется авторизация"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Ответ на запрос с ошибкой",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message"
+                  ],
+                  "description": "Ответ на запрос с ошибкой",
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "description": "Описание ошибки",
+                      "example": "Доступ запрещён"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Ответ на запрос с ошибкой",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message"
+                  ],
+                  "description": "Ответ на запрос с ошибкой",
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "description": "Описание ошибки",
+                      "example": "Конфликт"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Ответ на запрос с ошибкой",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "message"
+                  ],
+                  "description": "Ответ на запрос с ошибкой",
+                  "properties": {
+                    "message": {
+                      "type": "string",
+                      "description": "Описание ошибки",
+                      "example": "Не реализовано"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "servers": [

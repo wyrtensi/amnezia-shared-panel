@@ -35,6 +35,9 @@ import {
   type BridgeAgentOfferedImage,
   type BridgeAgentUpdateSummary,
   type BridgeAgentUpdateView,
+  type ApplyBridgeFrpsResult,
+  type ApplyBridgeRouteTransportRequest,
+  type ApplyBridgeRouteTransportResult,
   type BridgePanelDnsStatus,
   type BridgeRollbackPreflight,
   type RequestBridgeAgentUpdate,
@@ -69,6 +72,7 @@ import {
 } from "./bridgeEndpoint.js";
 import { readBridgeRollbackPreflight } from "./bridgeRollback.js";
 import { BridgeAgentUpdates } from "./bridgeAgentUpdate.js";
+import { BridgeTransportController } from "./bridgeTransportController.js";
 import { assertBridgeJobsEnabled } from "./bridgeConfig.js";
 import { createBridgePanelDnsChecker } from "./bridgePanelDns.js";
 import { storeEnrollment, verifyEnrollmentCandidate } from "./bridgeEnrollment.js";
@@ -412,6 +416,7 @@ const bridgeAlertStateOf = (view: AdminReachabilityBridge) => {
  */
 export class PostgresBridgeRepository {
   private readonly agentUpdates: BridgeAgentUpdates;
+  private readonly transportController: BridgeTransportController;
   private readonly checkPanelDns: (
     publicIpv4: string,
     configuredHostname?: string | null,
@@ -422,6 +427,13 @@ export class PostgresBridgeRepository {
       db: options.db,
       jobsEnabled: options.jobsEnabled ?? false,
       approvedRelease: () => this.approvedRelease(),
+    });
+    this.transportController = new BridgeTransportController({
+      db: options.db,
+      keyring: options.keyring,
+      managementHosts: options.managementHosts,
+      wytunnelRelease: options.wytunnelRelease,
+      fetchImpl: options.bridgeAgentFetch,
     });
     this.checkPanelDns = options.checkPanelDns ?? createBridgePanelDnsChecker();
   }
@@ -809,6 +821,20 @@ export class PostgresBridgeRepository {
     request: RequestBridgeAgentUpdate,
   ): Promise<RequestBridgeAgentUpdateResult> =>
     this.agentUpdates.request(actor, bridgeId, request);
+
+  applyRouteTransport = (
+    actor: Actor,
+    routeId: string,
+    request: ApplyBridgeRouteTransportRequest,
+  ): Promise<ApplyBridgeRouteTransportResult> =>
+    this.transportController.applyRouteTransport(actor, routeId, request);
+
+  applyFrps = (
+    actor: Actor,
+    bridgeId: string,
+    enabled: boolean,
+  ): Promise<ApplyBridgeFrpsResult> =>
+    this.transportController.applyBridgeFrps(actor, bridgeId, enabled);
 
   /**
    * The overview's Bridges block, from the same stored observations as the

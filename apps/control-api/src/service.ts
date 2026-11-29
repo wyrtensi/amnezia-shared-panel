@@ -14,6 +14,9 @@ import type {
   NodeBridgeRoutes,
   PrepareBridgeRouteRequest,
   PrepareBridgeRouteResult,
+  ApplyBridgeFrpsResult,
+  ApplyBridgeRouteTransportRequest,
+  ApplyBridgeRouteTransportResult,
   ReleaseBridgeRouteResult,
   UpdateBridgeRequest,
   UpdateBridgeRouteTransportRequest,
@@ -398,6 +401,18 @@ export interface ControlApiService {
     routeId: string,
     request: UpdateBridgeRouteTransportRequest,
   ) => Promise<NodeBridgeRoute>;
+  /** Apply or stop the configured transport live on both node and bridge hosts. */
+  applyBridgeRouteTransport: (
+    actor: Actor,
+    routeId: string,
+    request: ApplyBridgeRouteTransportRequest,
+  ) => Promise<ApplyBridgeRouteTransportResult>;
+  /** Apply `frps` service enabled state live on the bridge host. */
+  applyBridgeFrps: (
+    actor: Actor,
+    bridgeId: string,
+    enabled: boolean,
+  ) => Promise<ApplyBridgeFrpsResult>;
   /** VPN nodes and bridges as one typed `kind` union. */
   listInfrastructure: (actor: Actor) => Promise<InfrastructureItem[]>;
   /**

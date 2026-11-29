@@ -221,6 +221,7 @@ services:
       # chowns it and installs the unit that watches it - until then a request
       # would drop into a directory nothing reads.
       NODE_AGENT_CAPACITY_SPOOL: /var/lib/node-agent/capacity
+      NODE_AGENT_TRANSPORT_SPOOL: /var/lib/node-agent/transport
       NODE_EGRESS_SOCKET: ${NODE_EGRESS_SOCKET:-/run/amnezia-egress/egressd.sock}
     secrets:
       - source: node_agent_api_key
@@ -236,6 +237,7 @@ services:
       # directory: an agent update in flight must not block a capacity change,
       # and neither may read the other's result as its own.
       - ${NODE_CAPACITY_SPOOL_DIR:-/var/lib/amnezia-node/capacity}:/var/lib/node-agent/capacity
+      - ${NODE_TRANSPORT_SPOOL_DIR:-/var/lib/amnezia-node/transport}:/var/lib/node-agent/transport
       - ${NODE_EGRESS_RUN_DIR:-/run/amnezia-egress}:/run/amnezia-egress
     group_add:
       - ${DOCKER_GID:?DOCKER_GID is required}

@@ -105,7 +105,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     const transportPort =
       route.transportPort ?? deriveWytunnelTransportPort(route.publicUdpPort, udpPoolStart);
     const fecValue = cfg.fec ? `${cfg.fec.k}:${cfg.fec.m}` : null;
-    const nodeTargetIp = route.nodePublicIp?.trim() || "<NODE_PUBLIC_IP>";
+    const nodeTargetIp = cfg.nodeTargetIp?.trim() || route.nodePublicIp?.trim() || "<NODE_PUBLIC_IP>";
     const wytunnelRepo = route.wytunnelRepo?.trim();
     const wytunnelVersion = route.wytunnelVersion?.trim();
 
@@ -118,6 +118,9 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--keepalive", cfg.keepaliveSec],
       ["--handshake-mode", cfg.handshakeMode],
     ];
+    if (cfg.nodeTargetIp?.trim()) {
+      nodeArgs.push(["--node-primary-ip", cfg.nodeTargetIp.trim()]);
+    }
     if (wytunnelRepo && wytunnelRepo !== WYTUNNEL_DEFAULT_REPO) {
       nodeArgs.push(["--repo", wytunnelRepo]);
     }

@@ -17,6 +17,10 @@ import {
   getServerCapacitySchema,
   RequestServerCapacityType,
   requestServerCapacitySchema,
+  GetServerTransportType,
+  getServerTransportSchema,
+  RequestServerTransportType,
+  requestServerTransportSchema,
   SetServerIpv6RejectStubType,
   setServerIpv6RejectStubSchema,
   PutServerEgressType,
@@ -36,6 +40,8 @@ import {
   requestServerUpdateHandler,
   getServerCapacityHandler,
   requestServerCapacityHandler,
+  getServerTransportHandler,
+  requestServerTransportHandler,
   setServerIpv6RejectStubHandler,
   putServerEgressHandler,
   postServerEgressVerifyHandler,
@@ -192,4 +198,28 @@ export const postServerEgressModeController =
     schema: postServerEgressModeSchema,
     preHandler: authPreHandler(),
     handler: postServerEgressModeHandler,
+  });
+
+/**
+ * Состояние транспортной операции на узле
+ */
+export const getServerTransportController =
+  defineController<GetServerTransportType>({
+    url: "/server/transport",
+    method: "GET",
+    schema: getServerTransportSchema,
+    preHandler: authPreHandler(),
+    handler: getServerTransportHandler,
+  });
+
+/**
+ * Запросить операцию управления транспортом моста на узле (WyTunnel / frpc)
+ */
+export const requestServerTransportController =
+  defineController<RequestServerTransportType>({
+    url: "/server/transport",
+    method: "POST",
+    schema: requestServerTransportSchema,
+    preHandler: authPreHandler(),
+    handler: requestServerTransportHandler,
   });

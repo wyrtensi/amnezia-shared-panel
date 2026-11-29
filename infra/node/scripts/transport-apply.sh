@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# Host-side worker for panel-initiated node bridge-route transport operations
+# (WyTunnel server lifecycle + frpc cutover). Mirror of capacity-apply.sh.
+set -uo pipefail
+
+NODE_DIR="${AMNEZIA_NODE_DIR:-/opt/amnezia-node}"
+SPOOL_DIR="${NODE_TRANSPORT_SPOOL_DIR:-/var/lib/amnezia-node/transport}"
+LOCK_DIR="${NODE_TRANSPORT_LOCK_DIR:-/run/amnezia-node-transport}"
+RESULT_STAGING_DIR="${NODE_TRANSPORT_STAGING_DIR:-$(dirname -- "$SPOOL_DIR")}"
+REQUEST="${SPOOL_DIR}/request.json"
+RESULT="${SPOOL_DIR}/result.json"
+LOG_PUBLIC="${SPOOL_DIR}/apply.log"
+
+UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+
+ID="unknown"
+ACTION="unknown"
+
+LOG="$(mktemp)"
+cleanup() { rm -f "$LOG"; }
+trap cleanup EXIT
+
+log() { printf '%s\n' "$*" >>"$LOG"; }
+
+publish() {
+  local src="$1" dest="$2" tmp
+  [ "$(stat -c %d "$RESULT_STAGING_DIR")" = "$(stat -c %d "$SPOOL_DIR")" ] || return 1
+  tmp="$(mktemp "${RESULT_STAGING_DIR}/publish.XXXXXX")" || return 1
+  cat "$src" >"$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
+}
+
+write_result() {
+  local ok="$1" msg="$2" ts tmp
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  msg="${msg//\\/\\\\}"
+  msg="${msg//\"/\\\"}"
+  msg="${msg//$'\n'/ }"
+  msg="${msg//$'\r'/ }"
+  if [ "$(stat -c %d "$RESULT_STAGING_DIR")" != "$(stat -c %d "$SPOOL_DIR")" ]; then
+    echo "transport-apply: $RESULT_STAGING_DIR and $SPOOL_DIR are on different filesystems; result not written" >&2
+    return 1
+  fi
+  tmp="$(mktemp "${RESULT_STAGING_DIR}/result.XXXXXX")" || return 1
+  printf '{"id":"%s","action":"%s","finishedAt":"%s","ok":%s,"message":"%s"}\n' \
+    "$ID" "$ACTION" "$ts" "$ok" "${msg:0:450}" >"$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$RESULT" || { rm -f "$tmp"; return 1; }
+  publish "$LOG" "$LOG_PUBLIC" || true
+}
+
+fail_out() {
+  log "ERROR: $1"
+  write_result false "$1"
+  exit 1
+}
+
+is_ipv4() {
+  local ip="$1" o1 o2 o3 o4
+  [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  o1="${BASH_REMATCH[1]}" o2="${BASH_REMATCH[2]}" o3="${BASH_REMATCH[3]}" o4="${BASH_REMATCH[4]}"
+  [ "$o1" -le 255 ] && [ "$o2" -le 255 ] && [ "$o3" -le 255 ] && [ "$o4" -le 255 ]
+}
+
+is_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+[ -e "$REQUEST" ] || exit 0
+
+mkdir -p "$LOCK_DIR"
+chmod 0700 "$LOCK_DIR"
+exec 9<"$LOCK_DIR"
+if ! flock -n 9; then
+  echo "transport-apply: another run holds the lock; skipping"
+  exit 0
+fi
+
+if ! exec 8<"$REQUEST"; then
+  exit 0
+fi
+EXPECTED="$(readlink -f -- "$SPOOL_DIR")/request.json"
+OPENED="$(readlink -- "/proc/$$/fd/8")"
+if [ "$OPENED" != "$EXPECTED" ] || [ ! -f "/proc/$$/fd/8" ]; then
+  echo "transport-apply: request file is not a regular spool file - refusing" >&2
+  exec 8<&-
+  rm -f "$REQUEST"
+  write_result false "request file is not a regular spool file"
+  exit 1
+fi
+BODY="$(head -c 8192 <&8)"
+exec 8<&-
+rm -f "$REQUEST"
+
+json_string() {
+  printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n1
+}
+json_number() {
+  printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\1/p" | head -n1
+}
+json_bool() {
+  printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n1
+}
+
+RAW_ID="$(json_string id)"
+[ -n "$RAW_ID" ] && ID="$RAW_ID"
+RAW_ACTION="$(json_string action)"
+[ -n "$RAW_ACTION" ] && ACTION="$RAW_ACTION"
+ROUTE_ID="$(json_string routeId)"
+
+if [[ ! "$ROUTE_ID" =~ $UUID_RE ]]; then
+  fail_out "routeId must be a lowercase UUID"
+fi
+
+log "transport-apply ${ID}: action=${ACTION} routeId=${ROUTE_ID}"
+
+case "$ACTION" in
+  stage_wytunnel)
+    [ -f "${NODE_DIR}/scripts/install-wytunnel-node.sh" ] || fail_out "missing scripts/install-wytunnel-node.sh"
+    BRIDGE_IP="$(json_string bridgeIp)"
+    NODE_PRIMARY_IP="$(json_string nodePrimaryIp)"
+    REMOTE_PORT="$(json_number remotePort)"
+    TRANSPORT_PORT="$(json_number transportPort)"
+    UDP_POOL_START="$(json_number udpPoolStart)"
+    POOL_MODE="$(json_bool poolMode)"
+    KEEPALIVE="$(json_number keepaliveSec)"
+    HANDSHAKE_MODE="$(json_string handshakeMode)"
+    HANDSHAKE_SNI="$(json_string handshakeSni)"
+    HANDSHAKE_PATH="$(json_string handshakePath)"
+    HANDSHAKE_DATA="$(json_string handshakePacketData)"
+    EBPF_ENABLED="$(json_bool ebpfEnabled)"
+    VERSION="$(json_string version)"
+    REPO="$(json_string repo)"
+    FEC_SPEC="$(printf '%s' "$BODY" | sed -n 's/.*"fec"[[:space:]]*:[[:space:]]*{[^}]*"k"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\)[^}]*"m"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\1:\2/p' | head -n1)"
+    if [ -z "$FEC_SPEC" ]; then
+      FEC_SPEC="$(printf '%s' "$BODY" | sed -n 's/.*"fec"[[:space:]]*:[[:space:]]*{[^}]*"m"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\)[^}]*"k"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\2:\1/p' | head -n1)"
+    fi
+
+    is_ipv4 "$BRIDGE_IP" || fail_out "invalid bridgeIp"
+    if [ -n "$NODE_PRIMARY_IP" ]; then
+      is_ipv4 "$NODE_PRIMARY_IP" || fail_out "invalid nodePrimaryIp"
+    fi
+    is_port "$REMOTE_PORT" || fail_out "invalid remotePort"
+    is_port "$TRANSPORT_PORT" || fail_out "invalid transportPort"
+    is_port "$UDP_POOL_START" || fail_out "invalid udpPoolStart"
+    [[ "$KEEPALIVE" =~ ^[0-9]+$ ]] || fail_out "invalid keepaliveSec"
+    if [ "$HANDSHAKE_MODE" != "none" ] && [ "$HANDSHAKE_MODE" != "tls_client_hello" ] && [ "$HANDSHAKE_MODE" != "http_ws_upgrade" ] && [ "$HANDSHAKE_MODE" != "custom" ]; then
+      fail_out "invalid handshakeMode"
+    fi
+    if [ -n "$HANDSHAKE_SNI" ] && { [ "${#HANDSHAKE_SNI}" -gt 253 ] || [[ ! "$HANDSHAKE_SNI" =~ $SNI_RE ]]; }; then
+      fail_out "invalid handshakeSni"
+    fi
+    if [ -n "$HANDSHAKE_PATH" ] && [[ ! "$HANDSHAKE_PATH" =~ ^/[A-Za-z0-9._~:@+%,/-]{0,127}$ ]]; then
+      fail_out "invalid handshakePath"
+    fi
+    if [ -n "$HANDSHAKE_DATA" ] && { [ "${#HANDSHAKE_DATA}" -lt 2 ] || [ "${#HANDSHAKE_DATA}" -gt 808 ] || [[ ! "$HANDSHAKE_DATA" =~ ^[A-Za-z0-9+/_-]+={0,2}$ ]]; }; then
+      fail_out "invalid handshakePacketData"
+    fi
+
+    cmd=(
+      bash "${NODE_DIR}/scripts/install-wytunnel-node.sh"
+      --route-id "$ROUTE_ID"
+      --bridge-ip "$BRIDGE_IP"
+      --remote-port "$REMOTE_PORT"
+      --transport-port "$TRANSPORT_PORT"
+      --udp-pool-start "$UDP_POOL_START"
+      --keepalive "$KEEPALIVE"
+      --handshake-mode "$HANDSHAKE_MODE"
+      --keep-frpc
+    )
+    [ -n "$NODE_PRIMARY_IP" ] && cmd+=(--node-primary-ip "$NODE_PRIMARY_IP")
+    if [ "$POOL_MODE" = "false" ]; then
+      cmd+=(--direct-mode)
+    else
+      cmd+=(--pool-mode)
+    fi
+    [ -n "$HANDSHAKE_SNI" ] && cmd+=(--handshake-sni "$HANDSHAKE_SNI")
+    [ -n "$HANDSHAKE_PATH" ] && cmd+=(--handshake-path "$HANDSHAKE_PATH")
+    [ -n "$HANDSHAKE_DATA" ] && cmd+=(--handshake-packet-data "$HANDSHAKE_DATA")
+    [ -n "$FEC_SPEC" ] && cmd+=(--fec "$FEC_SPEC")
+    [ "$EBPF_ENABLED" = "false" ] && cmd+=(--no-ebpf)
+    [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
+    [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+
+    if ! "${cmd[@]}" >>"$LOG" 2>&1; then
+      tail_msg="$(tail -n 5 "$LOG" 2>/dev/null | tr '\n' ' ')"
+      fail_out "${tail_msg:-install-wytunnel-node.sh failed}"
+    fi
+    write_result true "WyTunnel node server staged on port ${TRANSPORT_PORT}"
+    ;;
+
+  stop_frpc)
+    systemctl disable --now "amnezia-frpc@${ROUTE_ID}.service" >>"$LOG" 2>&1 || true
+    write_result true "frpc route ${ROUTE_ID} stopped"
+    ;;
+
+  start_frpc)
+    REMOVE_WYTUNNEL="$(json_bool removeWytunnel)"
+    if [ ! -f "/etc/amnezia-frpc/${ROUTE_ID}.toml" ] && ! systemctl cat "amnezia-frpc@${ROUTE_ID}.service" >/dev/null 2>&1; then
+      fail_out "FRPC_UNIT_NOT_INSTALLED"
+    fi
+    if ! systemctl enable --now "amnezia-frpc@${ROUTE_ID}.service" >>"$LOG" 2>&1; then
+      tail_msg="$(tail -n 5 "$LOG" 2>/dev/null | tr '\n' ' ')"
+      fail_out "${tail_msg:-failed to enable/start amnezia-frpc@${ROUTE_ID}.service}"
+    fi
+    if [ "$REMOVE_WYTUNNEL" = "true" ] && [ -f "${NODE_DIR}/scripts/install-wytunnel-node.sh" ]; then
+      bash "${NODE_DIR}/scripts/install-wytunnel-node.sh" --route-id "$ROUTE_ID" --remove >>"$LOG" 2>&1 || true
+    fi
+    write_result true "frpc route ${ROUTE_ID} active"
+    ;;
+
+  stop_wytunnel)
+    if [ -f "${NODE_DIR}/scripts/install-wytunnel-node.sh" ]; then
+      if ! bash "${NODE_DIR}/scripts/install-wytunnel-node.sh" --route-id "$ROUTE_ID" --remove >>"$LOG" 2>&1; then
+        tail_msg="$(tail -n 5 "$LOG" 2>/dev/null | tr '\n' ' ')"
+        fail_out "${tail_msg:-failed to remove WyTunnel server}"
+      fi
+    fi
+    write_result true "WyTunnel server ${ROUTE_ID} stopped"
+    ;;
+
+  stop_all)
+    systemctl disable --now "amnezia-frpc@${ROUTE_ID}.service" >>"$LOG" 2>&1 || true
+    if [ -f "${NODE_DIR}/scripts/install-wytunnel-node.sh" ]; then
+      bash "${NODE_DIR}/scripts/install-wytunnel-node.sh" --route-id "$ROUTE_ID" --remove >>"$LOG" 2>&1 || true
+    fi
+    write_result true "route ${ROUTE_ID} stopped on node"
+    ;;
+
+  *)
+    fail_out "unsupported action ${ACTION}"
+    ;;
+esac
