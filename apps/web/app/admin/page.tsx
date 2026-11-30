@@ -217,6 +217,9 @@ export default function AdminOverviewPage() {
   };
 
   const pending = requests.filter((request) => request.status === "pending");
+  // A feature that is turned off still loads (as empty), so it is not unknown.
+  const monitoringUnknown =
+    reachability.loading || reachability.failed || serviceChecks.loading || serviceChecks.failed;
   const fleetHealth = React.useMemo(
     () =>
       summarizeFleetHealth({
@@ -225,8 +228,9 @@ export default function AdminOverviewPage() {
         reachability: reachability.view,
         serviceChecks: serviceChecks.checks,
         pendingQuotaCount: pending.length,
+        monitoringUnknown,
       }),
-    [overview, nodes, reachability.view, serviceChecks.checks, pending.length],
+    [overview, nodes, reachability.view, serviceChecks.checks, pending.length, monitoringUnknown],
   );
   const adoptHostMode = React.useCallback(
     async (nodeId: string) => {

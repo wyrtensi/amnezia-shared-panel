@@ -89,7 +89,7 @@ export const BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC = 25;
 export const WYTUNNEL_HANDSHAKE_MAX_BYTES = 600;
 export const WYTUNNEL_HANDSHAKE_DEFAULT_WS_PATH = "/ws";
 export const WYTUNNEL_DEFAULT_REPO = "wyrtensi/wytunnel";
-export const WYTUNNEL_FALLBACK_TAG = "v0.1.1";
+export const WYTUNNEL_FALLBACK_TAG = "v0.2.0";
 
 const WYTUNNEL_RELEASE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const WYTUNNEL_RELEASE_VERSION_RE = /^v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)$/;
@@ -198,29 +198,30 @@ export const wytunnelHandshakeModeSchema = z.enum([
 ]);
 export type WytunnelHandshakeMode = z.infer<typeof wytunnelHandshakeModeSchema>;
 
-export const wytunnelTransportConfigBaseSchema = z.object({
+// The fields WITHOUT their defaults. `.partial()` makes a key optional but keeps
+// its `.default()`, so a partial built from a defaulted schema would reset every
+// setting a request does not name.
+const wytunnelTransportConfigFields = {
   /** Persistent pre-warmed FakeTCP tunnel count per node (`0` = on-demand direct mode; `10` recommended). */
-  poolSize: z.int().min(0).max(64).default(BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE),
+  poolSize: z.int().min(0).max(64),
   /** Seconds between seamless background rotations of the oldest pool tunnel (`0` = disabled). */
   poolRotateIntervalSec: z
     .int()
     .refine((v) => v === 0 || (v >= 60 && v <= 86_400), {
       message: "Rotation interval must be 0 (off) or between 60 and 86400 seconds",
-    })
-    .default(BRIDGE_WYTUNNEL_DEFAULT_ROTATE_INTERVAL_SEC),
+    }),
   /** Seconds to keep draining in-flight packets on a rotated-out pool tunnel before closing it. */
-  poolRotateDrainSec: z.int().min(1).max(60).default(BRIDGE_WYTUNNEL_DEFAULT_ROTATE_DRAIN_SEC),
+  poolRotateDrainSec: z.int().min(1).max(60),
   /** Seconds without incoming FakeTCP traffic before keepalive probes start (`0` = off). */
   keepaliveSec: z
     .int()
     .refine((v) => v === 0 || (v >= 5 && v <= 300), {
       message: "Keepalive must be 0 (off) or between 5 and 300 seconds",
-    })
-    .default(BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC),
+    }),
   /** Optional Reed-Solomon FEC (`null` = off, recommended while link loss < 0.2%). */
-  fec: wytunnelFecConfigSchema.nullable().default(null),
+  fec: wytunnelFecConfigSchema.nullable(),
   /** Optional post-handshake first-packet mimicry (`none` by default). */
-  handshakeMode: wytunnelHandshakeModeSchema.default("none"),
+  handshakeMode: wytunnelHandshakeModeSchema,
   /** Optional ASCII hostname used as SNI (`tls_client_hello`) or `Host` header (`http_ws_upgrade`). */
   handshakeSni: z
     .string()
@@ -256,13 +257,47 @@ export const wytunnelTransportConfigBaseSchema = z.object({
     .nullable()
     .optional(),
   /** Enable eBPF `clsact` NIC offload when running direct mode (userspace mux in pool mode). */
-  ebpfEnabled: z.boolean().default(true),
+  ebpfEnabled: z.boolean(),
   /**
    * Optional node public IPv4 override for bridge -> node TCP connections
    * (useful on multi-IP nodes when the node's primary IP is filtered).
    */
   nodeTargetIp: publicIpv4Schema.nullable().optional(),
+};
+
+/** A full config, with defaults for creating routes and reading saved ones. */
+export const wytunnelTransportConfigBaseSchema = z.object({
+  ...wytunnelTransportConfigFields,
+  poolSize: wytunnelTransportConfigFields.poolSize.default(BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE),
+  poolRotateIntervalSec: wytunnelTransportConfigFields.poolRotateIntervalSec.default(BRIDGE_WYTUNNEL_DEFAULT_ROTATE_INTERVAL_SEC),
+  poolRotateDrainSec: wytunnelTransportConfigFields.poolRotateDrainSec.default(BRIDGE_WYTUNNEL_DEFAULT_ROTATE_DRAIN_SEC),
+  keepaliveSec: wytunnelTransportConfigFields.keepaliveSec.default(BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC),
+  fec: wytunnelTransportConfigFields.fec.default(null),
+  handshakeMode: wytunnelTransportConfigFields.handshakeMode.default("none"),
+  ebpfEnabled: wytunnelTransportConfigFields.ebpfEnabled.default(true),
 });
+
+/**
+ * The FEC limits of both agents and both installers. Only new requests are held
+ * to them: a saved config that fails to parse is replaced by the defaults as a
+ * whole, so reading one must keep accepting the wider range.
+ */
+export const WYTUNNEL_FEC_MAX_K = 64;
+export const WYTUNNEL_FEC_MAX_M = 16;
+export const isWytunnelFecSupported = (fec: WytunnelFecConfig | null | undefined): boolean =>
+  !fec || (fec.k <= WYTUNNEL_FEC_MAX_K && fec.m <= WYTUNNEL_FEC_MAX_M);
+
+/** The settings a request names; the others keep their saved or default value. */
+export const wytunnelTransportConfigPatchSchema = z
+  .object({
+    ...wytunnelTransportConfigFields,
+    fec: wytunnelFecConfigSchema
+      .refine(isWytunnelFecSupported, {
+        message: `FEC must not exceed ${WYTUNNEL_FEC_MAX_K}:${WYTUNNEL_FEC_MAX_M}`,
+      })
+      .nullable(),
+  })
+  .partial();
 
 export const wytunnelTransportConfigSchema = wytunnelTransportConfigBaseSchema.superRefine(
   (value, ctx) => {
@@ -793,14 +828,14 @@ export const prepareBridgeRouteRequestSchema = z.object({
   publicUdpPort: portSchema.optional(),
   transport: bridgeRouteTransportSchema.optional(),
   transportPort: portSchema.optional(),
-  transportConfig: wytunnelTransportConfigBaseSchema.partial().optional(),
+  transportConfig: wytunnelTransportConfigPatchSchema.optional(),
 });
 
 export const updateBridgeRouteTransportRequestSchema = z
   .object({
     transport: bridgeRouteTransportSchema.optional(),
     transportPort: portSchema.nullable().optional(),
-    transportConfig: wytunnelTransportConfigBaseSchema.partial().optional(),
+    transportConfig: wytunnelTransportConfigPatchSchema.optional(),
   })
   .refine(
     (value) =>
@@ -840,6 +875,12 @@ export const applyBridgeRouteTransportResultSchema = z.object({
   mode: applyBridgeRouteTransportModeSchema,
   nodeTargetIp: z.string().max(64),
   rolledBack: z.boolean().optional(),
+  /**
+   * After a successful WyTunnel apply, whether the bridge reports a healthy
+   * pool stream; null when that is unknown, as it always is in direct mode.
+   * Information only: it never changes `ok` or causes a rollback.
+   */
+  connected: z.boolean().nullable().optional(),
   steps: z.array(applyBridgeRouteTransportStepSchema),
 });
 export type ApplyBridgeRouteTransportResult = z.infer<typeof applyBridgeRouteTransportResultSchema>;

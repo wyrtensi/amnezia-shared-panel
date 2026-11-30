@@ -331,6 +331,27 @@ is_known_stock_script() {
     # Historical stock infra/node/scripts/agent-update.sh prior to shipped scripts
     scripts/agent-update.sh:edad515a20ad2b470965181003857b7a7c4aa8aa8a1a864c3732263e79afadb7)
       return 0 ;;
+    # Historical stock versions of common.sh and the scripts that source it
+    scripts/common.sh:2454f007af3427e71eff1ae92a0f4b93d509aefa7c3ab483a66c26a019b4248a|\
+    scripts/common.sh:ea76dd7f893e69058aae6327afbde3f4a529ccfb3a1adbfba995610c8895fe70|\
+    scripts/common.sh:b89bb9b5b0f5851b30be4a1714ee25632ecc8129f9215b1f774eb7e9ae790e00|\
+    scripts/backup.sh:145bca6b0ec439e8259ed4e9f27d6036ee3d5295df4530cca3e02741a14aff06|\
+    scripts/rollback.sh:ffee923754107a2b3bbccf34439fc809be6ff0336db6086fad28c86125558dc3|\
+    scripts/rollback.sh:0d8a8ae11b9d5be5be9b50fc6035aaa22f4b860a5e142287d0f26506c16dee61|\
+    scripts/preflight.sh:8639cd18fc54717e79b6b7183f5fa36f7fa784725431075c1bab6ddd394cd418|\
+    scripts/preflight.sh:49f3a41c8b1f23f375c714933f2ac546839fa849c4b6107f8461db8cdab7390a|\
+    scripts/preflight.sh:0692499183b0faff8fa97c36cbbe04f52cb98a1af0d45b8c860968ca55e7795a|\
+    scripts/preflight.sh:22d31e6511dca1cedbbfcf9ace1e4acfa21cfd8fd9a13debad416966435fb79d|\
+    scripts/preflight.sh:4efead34828cf53173120be7bcc489c290871c994246b0ecbe9fc5c97858df5e|\
+    scripts/preflight.sh:b5587f4ce81aad601f9022fc9792357921e319d842052c472c17070559b542f9|\
+    scripts/preflight.sh:2b0398dc068e5397f6c12112bd583766c2d217379a4576ac6919d101ecba34f6|\
+    scripts/preflight.sh:44233a334b96db36960de14102c206885e9923b4ceba9b745b8ff5293417a7ff|\
+    scripts/preflight.sh:afbf04b311859467fe18443bcb2289843a7eb49819cfae16ad733e4ebf1df823|\
+    scripts/deploy.sh:94cc24b50f240eeef16ef5c3b885fa4ae3d48795aa9795b643246bcdd84bf03d|\
+    scripts/deploy.sh:43a1f3b709ab833f2eb7bb7fd2f39a14208940c66b0de69ded66f7ac79afabbb|\
+    scripts/deploy.sh:67ef6f945c38cefa1ab778dedca7d2d43e6b825df5fbdec3719854923105f3f1|\
+    scripts/set-capacity.sh:e45b8205b079735ac05ee640f12070b362e59fcbc95cf1711d59a7f10212c226)
+      return 0 ;;
   esac
   return 1
 }
@@ -346,6 +367,9 @@ is_bash_script() {
 
 validate_script_syntax() {
   local rel="$1" candidate="$2"
+  case "$rel" in
+    systemd/*) grep -q '^\[Unit\]' "$candidate"; return ;;
+  esac
   if is_bash_script "$rel"; then
     /bin/bash -n "$candidate" >>"$LOG" 2>&1
   else
@@ -373,7 +397,47 @@ MANAGED_SCRIPTS=(
   scripts/rollback.sh
   scripts/preflight.sh
   scripts/deploy.sh
+  systemd/amnezia-node-transport.service
+  systemd/amnezia-node-transport.path
 )
+# common.sh and every managed script that sources it. A new script beside an old
+# common.sh fails on whatever that one does not define, so they move together.
+COMMON_SCRIPTS=(
+  scripts/common.sh
+  scripts/backup.sh
+  scripts/deploy.sh
+  scripts/install-egressd.sh
+  scripts/install-host-services.sh
+  scripts/preflight.sh
+  scripts/rollback.sh
+  scripts/set-capacity.sh
+  scripts/switch-egress-mode.sh
+)
+in_common_scripts() {
+  local entry
+  for entry in "${COMMON_SCRIPTS[@]}"; do
+    [ "$entry" != "$1" ] || return 0
+  done
+  return 1
+}
+COMMON_BLOCKED_BY=''
+block_common_scripts() {
+  if in_common_scripts "$1"; then
+    COMMON_BLOCKED_BY="${COMMON_BLOCKED_BY} $1"
+  fi
+}
+
+# A script is stock when it matches the running image or a known release. An
+# updater from before COMMON_SCRIPTS could add new scripts beside an older stock
+# common.sh, so for that set a known release counts even if the image ships one.
+is_unmodified_script() {
+  local rel="$1" dest="$2" old_shipped="$3" old_file="$4"
+  if [ "$old_shipped" -eq 1 ]; then
+    cmp -s "$old_file" "$dest" && return 0
+    in_common_scripts "$rel" || return 1
+  fi
+  is_known_stock_script "$rel" "$(sha256_file "$dest")"
+}
 APPLY_SCRIPTS=()
 for rel in "${MANAGED_SCRIPTS[@]}"; do
   dest="${NODE_DIR}/${rel}"
@@ -395,6 +459,7 @@ for rel in "${MANAGED_SCRIPTS[@]}"; do
         log "adding new stock helper ${rel} shipped by the new image"
       else
         log "WARNING: shipped ${rel} failed syntax check; skipping add"
+        block_common_scripts "$rel"
       fi
     fi
     continue
@@ -402,6 +467,7 @@ for rel in "${MANAGED_SCRIPTS[@]}"; do
 
   if [ -L "$dest" ] || [ ! -f "$dest" ]; then
     log "WARNING: ${rel} is not a regular file; leaving it untouched"
+    block_common_scripts "$rel"
     continue
   fi
 
@@ -409,15 +475,40 @@ for rel in "${MANAGED_SCRIPTS[@]}"; do
     # Refuse a syntactically broken shell script before touching the host copy.
     if ! validate_script_syntax "$rel" "$new_file"; then
       log "WARNING: shipped ${rel} failed syntax check; leaving local copy untouched"
+      block_common_scripts "$rel"
       continue
     fi
-    if { [ "$old_s" -eq 1 ] && cmp -s "$old_file" "$dest"; } || { [ "$old_s" -eq 0 ] && is_known_stock_script "$rel" "$(sha256_file "$dest")"; }; then
+    if is_unmodified_script "$rel" "$dest" "$old_s" "$old_file"; then
       APPLY_SCRIPTS+=("$rel")
       log "the node's ${rel} is unmodified; applying the one shipped by the new image"
     else
       log "WARNING: ${rel} has local differences from the stock version; leaving it untouched:"
       diff -u "$dest" "$new_file" >>"$LOG" 2>&1 || true
+      block_common_scripts "$rel"
     fi
+  fi
+done
+
+if [ -n "$COMMON_BLOCKED_BY" ]; then
+  KEPT_SCRIPTS=()
+  HELD_BACK=''
+  for rel in ${APPLY_SCRIPTS[@]+"${APPLY_SCRIPTS[@]}"}; do
+    if in_common_scripts "$rel"; then
+      HELD_BACK="${HELD_BACK} ${rel}"
+    else
+      KEPT_SCRIPTS+=("$rel")
+    fi
+  done
+  APPLY_SCRIPTS=(${KEPT_SCRIPTS[@]+"${KEPT_SCRIPTS[@]}"})
+  if [ -n "$HELD_BACK" ]; then
+    log "WARNING: holding back${HELD_BACK}: they must match${COMMON_BLOCKED_BY}, which could not be updated"
+    log "WARNING: reconcile these scripts by hand on the server; egress mode switching may not work until then"
+  fi
+fi
+
+for rel in ${APPLY_SCRIPTS[@]+"${APPLY_SCRIPTS[@]}"}; do
+  if [ "$rel" = "systemd/amnezia-node-transport.service" ]; then
+    log "NOTE: to enable panel-driven transport changes, run as root: sh ${NODE_DIR}/scripts/install-host-services.sh"
   fi
 done
 
@@ -964,7 +1055,11 @@ for rel in ${APPLY_SCRIPTS[@]+"${APPLY_SCRIPTS[@]}"}; do
   mkdir -p "$(dirname -- "$dest")"
   script_tmp="$(mktemp "${dest}.XXXXXX")" || { rollback; fail_out "could not stage ${rel}"; }
   cat "${SCRATCH}/new-${safe_key}" >"$script_tmp" || { rm -f "$script_tmp"; rollback; fail_out "could not write ${rel}"; }
-  chmod 0755 "$script_tmp" || { rm -f "$script_tmp"; rollback; fail_out "could not chmod ${rel}"; }
+  case "$rel" in
+    systemd/*) script_mode=0644 ;;
+    *) script_mode=0755 ;;
+  esac
+  chmod "$script_mode" "$script_tmp" || { rm -f "$script_tmp"; rollback; fail_out "could not chmod ${rel}"; }
   mv -f "$script_tmp" "$dest" || { rm -f "$script_tmp"; rollback; fail_out "could not replace ${rel}"; }
 done
 # Enable IPv6 forwarding sysctls live before bringing up the new agent so its

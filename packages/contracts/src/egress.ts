@@ -66,6 +66,8 @@ export const hostNetworkReportSchema = z.object({
   awg3ContainerIpv4: z.string().optional(),
   tunnelSubnetConflict: z.boolean(),
   ipv4Addresses: z.array(detectedHostIpv4Schema),
+  /** The size limit left some addresses out; older daemons do not report it. */
+  ipv4AddressesTruncated: z.boolean().optional(),
   exits: z.array(hostExitStatusSchema),
   observedAt: z.string(),
 });

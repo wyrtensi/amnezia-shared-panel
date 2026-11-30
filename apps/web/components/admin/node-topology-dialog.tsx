@@ -282,6 +282,57 @@ export function NodeTopologyDialog({
 }
 
 /** Inner content of `NodeTopologyDialog`, exported separately for SSR unit tests. */
+/** A verification result, unless it was measured for an IP the exit no longer has. */
+export const currentVerifyResult = <T extends { egressIpv4: string }>(
+  results: Readonly<Record<string, T>>,
+  exit: { id: string; ipv4: string },
+): T | undefined => {
+  const result = results[exit.id];
+  return result?.egressIpv4 === exit.ipv4 ? result : undefined;
+};
+
+export type VariantForm = {
+  entryName: string;
+  customName: string;
+  egressIpId: string | null;
+  enabledProtocols: ProtocolKind[] | null;
+  egressAutoRotateEnabled: boolean;
+  egressAutoRotatePoolIds: string[];
+};
+
+/**
+ * Only what the administrator changed since opening the form. The worker may
+ * have rotated the exit meanwhile, and sending the form's old copy of it along
+ * with a rename would move users back to the failed exit.
+ */
+export const variantChanges = (
+  original: VariantForm,
+  edited: VariantForm,
+  renameEntryGroup: boolean,
+) => {
+  const sameList = (a: readonly string[] | null, b: readonly string[] | null) =>
+    JSON.stringify(a) === JSON.stringify(b);
+  const entryName = edited.entryName.trim();
+  const customName = edited.customName.trim();
+  return {
+    ...(renameEntryGroup || entryName !== original.entryName.trim() ? { entryName } : {}),
+    ...(renameEntryGroup ? { renameEntryGroup } : {}),
+    ...(customName !== original.customName.trim() ? { customName: customName || null } : {}),
+    ...(edited.egressIpId !== original.egressIpId ? { egressIpId: edited.egressIpId } : {}),
+    ...(sameList(edited.enabledProtocols, original.enabledProtocols)
+      ? {}
+      : { enabledProtocols: edited.enabledProtocols }),
+    // The switch and its pool are validated together.
+    ...(edited.egressAutoRotateEnabled === original.egressAutoRotateEnabled &&
+    sameList(edited.egressAutoRotatePoolIds, original.egressAutoRotatePoolIds)
+      ? {}
+      : {
+          egressAutoRotateEnabled: edited.egressAutoRotateEnabled,
+          egressAutoRotatePoolIds: edited.egressAutoRotatePoolIds,
+        }),
+  };
+};
+
 export function NodeTopologyDialogBody({
   node,
   request,
@@ -351,6 +402,7 @@ export function NodeTopologyDialogBody({
   const [varAutoRotatePool, setVarAutoRotatePool] = React.useState<string[]>([]);
 
   const [editVarId, setEditVarId] = React.useState<string | null>(null);
+  const [editVarOriginal, setEditVarOriginal] = React.useState<VariantForm | null>(null);
   const [editVarEntryName, setEditVarEntryName] = React.useState("");
   const [editVarCustomName, setEditVarCustomName] = React.useState("");
   const [editVarExitId, setEditVarExitId] = React.useState<string>(DEFAULT_EXIT_SENTINEL);
@@ -420,13 +472,29 @@ export function NodeTopologyDialogBody({
   }, [node.egressBlockSmtp, node.egressIsolatePrivate]);
 
   const summary = summarizeNodeEgress(node);
+  const forgetVerifyResult = (exitId: string) =>
+    setVerifyByExitId((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([id]) => id !== exitId)),
+    );
 
   React.useEffect(() => {
     if (summary.modeState !== "switching") return;
-    const timer = window.setInterval(() => {
-      void reload();
-    }, 3000);
-    return () => window.clearInterval(timer);
+    let stopped = false;
+    let timer = 0;
+    // A newer reload discards an older one's result, so the next poll waits
+    // for this one: slow reloads would otherwise never update the page.
+    const poll = async () => {
+      await reload();
+      if (!stopped) schedule();
+    };
+    const schedule = () => {
+      timer = window.setTimeout(() => void poll(), 3000);
+    };
+    schedule();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
   }, [summary.modeState, reload]);
   const exits = node.egressIps ?? [];
   const endpoints = node.publicEndpoints ?? [];
@@ -668,6 +736,9 @@ export function NodeTopologyDialogBody({
               <div className="space-y-0.5">
                 <h3 className="text-sm font-semibold">{t("egress.hostIpsTitle")}</h3>
                 <p className="text-muted-foreground">{t("egress.hostIpsHint")}</p>
+              {node.hostNetworkReport?.ipv4AddressesTruncated ? (
+                <p className="text-xs text-warning">{t("egress.hostIpsTruncated")}</p>
+              ) : null}
               </div>
               <ul className="space-y-1.5">
                 {classifiedHostIps.map((addr) => (
@@ -799,7 +870,7 @@ export function NodeTopologyDialogBody({
             ) : (
               <ul className="space-y-2">
                 {exits.map((exit) => {
-                  const verifyResult = verifyByExitId[exit.id];
+                  const verifyResult = currentVerifyResult(verifyByExitId, exit);
                   const usedVariants = variantsUsingExit(node, exit.id);
                   const isDefault = node.egressDefaultIpId === exit.id;
                   const isFocusedExit =
@@ -947,8 +1018,10 @@ export function NodeTopologyDialogBody({
                               setEditExit(null);
                               setSwapTarget(exit);
                               setSwapIpv4("");
-                              setSwapIface(exit.interfaceName ?? "");
-                              setSwapGw(exit.gatewayIpv4 ?? "");
+                              // The new IP may need another NIC or gateway: left
+                              // blank, the host detects both.
+                              setSwapIface("");
+                              setSwapGw("");
                               setSwapLabel(exit.label ?? "");
                             }}
                           >
@@ -1067,6 +1140,7 @@ export function NodeTopologyDialogBody({
                                 allowAsEntry: editExitAllowAsEntry,
                                 enabled: editExitEnabled,
                               });
+                              forgetVerifyResult(editExit.id);
                               toast.success(t("adminData.actionDone"));
                               setEditExit(null);
                               await reload();
@@ -1236,6 +1310,7 @@ export function NodeTopologyDialogBody({
                                 gatewayIpv4: swapGw.trim() || null,
                                 label: swapLabel.trim() || null,
                               });
+                              forgetVerifyResult(swapTarget.id);
                               toast.success(t("adminData.actionDone"));
                               setSwapTarget(null);
                               await reload();
@@ -1571,7 +1646,7 @@ export function NodeTopologyDialogBody({
                           </span>
                           <Select
                             value={ep.egressIpId ?? DEFAULT_EXIT_SENTINEL}
-                            disabled={busy !== null}
+                            disabled={busy !== null || isEditing}
                             onValueChange={(nextValue) => {
                               const nextExitId =
                                 nextValue === DEFAULT_EXIT_SENTINEL ? null : nextValue;
@@ -1634,13 +1709,22 @@ export function NodeTopologyDialogBody({
                           className="h-7 px-2 text-xs"
                           disabled={busy !== null}
                           onClick={() => {
+                            const original: VariantForm = {
+                              entryName: ep.entryName ?? ep.name,
+                              customName: ep.customName ?? "",
+                              egressIpId: ep.egressIpId ?? null,
+                              enabledProtocols: ep.enabledProtocols ?? null,
+                              egressAutoRotateEnabled: Boolean(ep.egressAutoRotateEnabled),
+                              egressAutoRotatePoolIds: ep.egressAutoRotatePoolIds ?? [],
+                            };
                             setEditVarId(ep.id);
-                            setEditVarEntryName(ep.entryName ?? ep.name);
-                            setEditVarCustomName(ep.customName ?? "");
-                            setEditVarExitId(ep.egressIpId ?? DEFAULT_EXIT_SENTINEL);
-                            setEditVarProtocols(ep.enabledProtocols ?? null);
-                            setEditVarAutoRotate(Boolean(ep.egressAutoRotateEnabled));
-                            setEditVarAutoRotatePool(ep.egressAutoRotatePoolIds ?? []);
+                            setEditVarOriginal(original);
+                            setEditVarEntryName(original.entryName);
+                            setEditVarCustomName(original.customName);
+                            setEditVarExitId(original.egressIpId ?? DEFAULT_EXIT_SENTINEL);
+                            setEditVarProtocols(original.enabledProtocols);
+                            setEditVarAutoRotate(original.egressAutoRotateEnabled);
+                            setEditVarAutoRotatePool(original.egressAutoRotatePoolIds);
                             setEditVarRenameGroup(false);
                           }}
                         >
@@ -1671,13 +1755,12 @@ export function NodeTopologyDialogBody({
                         className="space-y-2 border-t border-border/60 pt-2"
                         onSubmit={(event) => {
                           event.preventDefault();
-                          void runAction(`save-var:${ep.id}`, async () => {
-                            await onSavePublicEndpoint(node.id, {
-                              action: "update",
-                              id: ep.id,
-                              entryName: editVarEntryName.trim(),
-                              customName: editVarCustomName.trim() || null,
-                              renameEntryGroup: editVarRenameGroup,
+                          if (!editVarOriginal) return;
+                          const changes = variantChanges(
+                            editVarOriginal,
+                            {
+                              entryName: editVarEntryName,
+                              customName: editVarCustomName,
                               egressIpId:
                                 editVarExitId === DEFAULT_EXIT_SENTINEL
                                   ? null
@@ -1685,6 +1768,18 @@ export function NodeTopologyDialogBody({
                               enabledProtocols: editVarProtocols,
                               egressAutoRotateEnabled: editVarAutoRotate,
                               egressAutoRotatePoolIds: editVarAutoRotatePool,
+                            },
+                            editVarRenameGroup,
+                          );
+                          if (Object.keys(changes).length === 0) {
+                            setEditVarId(null);
+                            return;
+                          }
+                          void runAction(`save-var:${ep.id}`, async () => {
+                            await onSavePublicEndpoint(node.id, {
+                              action: "update",
+                              id: ep.id,
+                              ...changes,
                             });
                             setEditVarId(null);
                           });

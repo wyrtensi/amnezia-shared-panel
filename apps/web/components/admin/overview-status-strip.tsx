@@ -47,6 +47,8 @@ export type FleetHealthSummary = {
   pendingQuotaCount: number;
   activeKeys: number;
   onlineDevices: number;
+  /** Reachability or service-check data is still loading or failed to load. */
+  monitoringUnknown: boolean;
   attention: AttentionItem[];
 };
 
@@ -62,12 +64,14 @@ export const summarizeFleetHealth = ({
   reachability,
   serviceChecks,
   pendingQuotaCount,
+  monitoringUnknown = false,
 }: {
   overview: Overview | null | undefined;
   nodes: readonly AdminNode[];
   reachability: AdminReachabilityView | null | undefined;
   serviceChecks: readonly AdminServiceCheck[];
   pendingQuotaCount: number;
+  monitoringUnknown?: boolean;
 }): FleetHealthSummary => {
   const totalNodes = overview?.nodes?.total ?? nodes.length;
   const healthyNodes =
@@ -256,6 +260,7 @@ export const summarizeFleetHealth = ({
     pendingQuotaCount,
     activeKeys,
     onlineDevices,
+    monitoringUnknown,
     attention,
   };
 };
@@ -267,7 +272,8 @@ export function OverviewStatusStrip({
   summary: FleetHealthSummary;
   t: Translate;
 }) {
-  const allHealthy =
+  const noKnownProblem =
+    summary.bridgesOnline === summary.bridgesTotal &&
     summary.egressIssueCount === 0 &&
     summary.probeIncidents === 0 &&
     summary.preAlertCount === 0 &&
@@ -355,7 +361,11 @@ export function OverviewStatusStrip({
           {t("ov.pulse.quotaPending", { count: summary.pendingQuotaCount })}
         </Badge>
       ) : null}
-      {allHealthy ? (
+      {noKnownProblem && summary.monitoringUnknown ? (
+        <span className="ml-auto font-medium text-muted-foreground">
+          {t("ov.pulse.unknown")}
+        </span>
+      ) : noKnownProblem ? (
         <span className="ml-auto inline-flex items-center gap-1 font-medium text-success">
           <CheckCircle2 className="size-3.5" />
           {t("ov.pulse.allGood")}

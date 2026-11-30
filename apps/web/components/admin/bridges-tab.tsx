@@ -626,6 +626,7 @@ async function runApplyRouteTransport(
               ip: res.nodeTargetIp,
             }),
       );
+      if (res.connected === false) toast.warning(t("bridge.transport.notConnected"));
     } else {
       const failed = res.steps.find((s) => !s.ok);
       const detail = res.rolledBack
@@ -1152,6 +1153,9 @@ function RenameBridgeDialog({
 
   const applyFrpsHost = async () => {
     if (!bridge) return;
+    if (!frpsEnabled && !window.confirm(t("bridge.frps.disableConfirm", { name: bridge.name }))) {
+      return;
+    }
     setApplyingFrps(true);
     setError(null);
     try {

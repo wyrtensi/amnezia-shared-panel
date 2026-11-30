@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,9 +73,22 @@ type Manager struct {
 	now        func() time.Time
 
 	stateMu            sync.Mutex
-	switchMu           sync.Mutex
 	lastAppliedRuleset string
 	counterOffsets     map[string]nft.CounterStats
+	// routeFailures holds the tables the last routed apply could not install.
+	// It is replaced, never modified, so a reader may keep it without stateMu.
+	routeFailures map[int]error
+
+	// switchMu guards activeSwitch only; it is not held while a switch runs.
+	switchMu     sync.Mutex
+	activeSwitch *switchOperation
+}
+
+// switchOperation is one running mode switch. res is set before done closes.
+type switchOperation struct {
+	mode types.EgressMode
+	done chan struct{}
+	res  types.SwitchModeResponse
 }
 
 // ManagerConfig configures a Manager.
@@ -120,7 +135,7 @@ func (m *Manager) GetState() (types.DesiredState, error) {
 	return m.store.Load()
 }
 
-// Report returns the bounded (< 4 KiB) HostNetworkReport.
+// Report returns the bounded (types.MaxReportBytes) HostNetworkReport.
 func (m *Manager) Report() (types.HostNetworkReport, error) {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
@@ -137,9 +152,27 @@ func (m *Manager) Reconcile() (types.ApplyStateResponse, error) {
 	defer m.stateMu.Unlock()
 	state, err := m.store.Load()
 	if err != nil {
-		return types.ApplyStateResponse{}, err
+		return types.ApplyStateResponse{}, errors.Join(err, m.denyAllIfUnprotectedLocked())
 	}
 	return m.applyLocked(state, false, nil)
+}
+
+// denyAllIfUnprotectedLocked blocks tunnel traffic on a routed host that has no
+// firewall table, for when the saved state cannot be read (e.g., at boot). A
+// loaded table stays: it is the last good one. So does the host if it is
+// unknown whether a table is loaded.
+func (m *Manager) denyAllIfUnprotectedLocked() error {
+	present, err := m.netClient.HasNftTable("amnezia_egress")
+	if err != nil || present {
+		return err
+	}
+	snap, err := netdisc.Discover(m.netClient, m.bridgeName, m.nodeDir)
+	if snap.EnvEgressMode != types.ModeRouted {
+		return err
+	}
+	// Deny-all needs no discovered address, so a failed discovery does not matter.
+	plan := nft.BuildPlan(types.DefaultDesiredState(), snap, m.bridgeName)
+	return errors.Join(err, m.loadRulesetLocked(plan.Ruleset, false))
 }
 
 // ApplyState validates, persists, and (if host is in routed mode) atomically applies DesiredState.
@@ -230,28 +263,61 @@ func (m *Manager) RemovePeer(tunnelIPv4 string) (types.ApplyStateResponse, error
 	return m.applyLocked(state, true, []string{target})
 }
 
-// SwitchMode serializes mode transition via switchMu WITHOUT holding stateMu, preventing
+// SwitchMode runs one mode switch at a time WITHOUT holding stateMu, preventing
 // re-entrant deadlocks if switch-egress-mode.sh calls POST /v1/reconcile on this socket.
+//
+// The switch outlives ctx: killing the script halfway would skip its rollback
+// and leave its lock behind. A request for the same mode joins the running
+// switch and gets its result; a request for the other mode is refused.
 func (m *Manager) SwitchMode(ctx context.Context, mode types.EgressMode) (types.SwitchModeResponse, error) {
 	if mode != types.ModeMasquerade && mode != types.ModeRouted {
 		return types.SwitchModeResponse{}, fmt.Errorf("invalid egress mode %q", mode)
 	}
 
 	m.switchMu.Lock()
-	defer m.switchMu.Unlock()
+	op := m.activeSwitch
+	if op != nil && op.mode != mode {
+		m.switchMu.Unlock()
+		return types.SwitchModeResponse{
+			OK:    false,
+			Error: fmt.Sprintf("a switch to %s is already in progress", op.mode),
+		}, nil
+	}
+	if op == nil {
+		op = &switchOperation{mode: mode, done: make(chan struct{})}
+		m.activeSwitch = op
+		go func() {
+			res := m.runSwitch(context.WithoutCancel(ctx), mode)
+			m.switchMu.Lock()
+			op.res = res
+			m.activeSwitch = nil
+			m.switchMu.Unlock()
+			close(op.done)
+		}()
+	}
+	m.switchMu.Unlock()
 
+	select {
+	case <-op.done:
+		return op.res, nil
+	case <-ctx.Done():
+		return types.SwitchModeResponse{}, ctx.Err()
+	}
+}
+
+func (m *Manager) runSwitch(ctx context.Context, mode types.EgressMode) types.SwitchModeResponse {
 	if err := m.switcher.SwitchMode(ctx, mode); err != nil {
 		report, repErr := m.Report()
 		if repErr == nil {
-			return types.SwitchModeResponse{OK: false, Error: err.Error(), Report: &report}, nil
+			return types.SwitchModeResponse{OK: false, Error: err.Error(), Report: &report}
 		}
-		return types.SwitchModeResponse{OK: false, Error: err.Error()}, nil
+		return types.SwitchModeResponse{OK: false, Error: err.Error()}
 	}
 	report, err := m.Report()
 	if err != nil {
-		return types.SwitchModeResponse{OK: false, Error: err.Error()}, nil
+		return types.SwitchModeResponse{OK: false, Error: err.Error()}
 	}
-	return types.SwitchModeResponse{OK: true, Report: &report}, nil
+	return types.SwitchModeResponse{OK: true, Report: &report}
 }
 
 // Teardown removes only amnezia-egressd nftables tables, proto-99 routes, ip rules, and DOCKER-USER hooks.
@@ -309,6 +375,7 @@ func (m *Manager) resolveExitProbeRouting(egressIPv4 string) (uint32, string) {
 
 	m.stateMu.Lock()
 	state, loadErr := m.store.Load()
+	routeFailures := m.routeFailures
 	m.stateMu.Unlock()
 	if loadErr != nil {
 		return 0, ""
@@ -329,7 +396,7 @@ func (m *Manager) resolveExitProbeRouting(egressIPv4 string) (uint32, string) {
 		}
 		return 0, dnsPrimary
 	}
-	plan := nft.BuildPlan(state, snap, m.bridgeName)
+	plan := nft.BuildPlanWithRouteFailures(state, snap, m.bridgeName, routeFailures)
 	for _, ev := range plan.EvaluatedExits {
 		if ev.Desired.IPv4 == target && ev.NeedsPolicyTable && ev.Fwmark != 0 {
 			return ev.Fwmark, dnsPrimary
@@ -348,6 +415,24 @@ func (m *Manager) applyLocked(state types.DesiredState, persist bool, flushPeers
 	}
 	plan := nft.BuildPlan(state, snap, m.bridgeName)
 
+	routed := snap.EnvEgressMode == types.ModeRouted
+	var warnings []string
+	var pending []string
+	if routed {
+		var loadErr error
+		pending, loadErr = m.store.LoadPendingFlush()
+		if loadErr != nil {
+			// The waiting sources are unknown, so flush the whole tunnel.
+			warnings = append(warnings, loadErr.Error())
+			pending = []string{types.TunnelCIDR}
+		}
+		if !snap.NftTablePresent && len(plan.ActiveExits) > 0 {
+			// Flows opened without the table (e.g., at host boot) have no SNAT binding.
+			flushPeers = append([]string{types.TunnelCIDR}, flushPeers...)
+		}
+		pending = mergeFlushSources(pending, flushPeers)
+	}
+
 	if persist {
 		// Validate nft syntax before persisting whenever nft exists on the host.
 		if _, err := exec.LookPath("nft"); err == nil {
@@ -355,52 +440,34 @@ func (m *Manager) applyLocked(state types.DesiredState, persist bool, flushPeers
 				return types.ApplyStateResponse{}, err
 			}
 		}
+	}
+	if routed && len(pending) > 0 {
+		// Record the flush before the state: once the state is saved, a retry
+		// sees no changed peers and could not work out what to flush.
+		if err := m.store.SavePendingFlush(pending); err != nil {
+			if persist {
+				return types.ApplyStateResponse{}, err
+			}
+			// A reconcile must still restore the firewall.
+			warnings = append(warnings, err.Error())
+		}
+	}
+	if persist {
 		if err := m.store.Save(state); err != nil {
 			return types.ApplyStateResponse{}, err
 		}
 	}
 
-	if snap.EnvEgressMode == types.ModeRouted {
-		extraRoutes := make([]routing.RouteSpec, 0, len(plan.EntryRoutes))
-		for _, er := range plan.EntryRoutes {
-			extraRoutes = append(extraRoutes, routing.RouteSpec{
-				TableID:   er.TableID,
-				Fwmark:    er.Fwmark,
-				Gateway:   er.ResolvedGateway,
-				LinkIndex: er.LinkIndex,
-				IfaceName: er.InterfaceName,
-			})
-		}
-		if err := m.routeMgr.Sync(routing.SyncInput{
-			ActiveExits:       plan.ActiveExits,
-			ExtraRoutes:       extraRoutes,
-			BridgeName:        m.bridgeName,
-			Awg3ContainerIPv4: snap.Awg3ContainerIPv4,
-		}); err != nil {
+	if routed {
+		plan, err = m.applyRoutedLocked(state, snap)
+		if err != nil {
 			return types.ApplyStateResponse{}, err
 		}
-		needNftApply := !snap.NftTablePresent || m.lastAppliedRuleset == "" || m.lastAppliedRuleset != plan.Ruleset
-		if needNftApply {
-			var preApplyCounters map[string]nft.CounterStats
-			if snap.NftTablePresent {
-				if c, cErr := m.nftApplier.ReadExitCounters(); cErr == nil {
-					preApplyCounters = c
-				}
-			}
-			if err := m.nftApplier.Apply(plan.Ruleset); err != nil {
-				return types.ApplyStateResponse{}, err
-			}
-			m.foldCounterOffsetsLocked(preApplyCounters)
-			m.lastAppliedRuleset = plan.Ruleset
+		if len(pending) > 0 {
+			warnings = append(warnings, m.flushPendingLocked(pending)...)
 		}
-		effectiveFlush := flushPeers
-		if len(effectiveFlush) == 0 && !snap.NftTablePresent && len(plan.ActiveExits) > 0 {
-			// Nftables transitioned absent -> present (e.g., host boot): clear any pre-boot un-SNAT'd conntrack.
-			effectiveFlush = []string{types.TunnelCIDR}
-		}
-		if len(effectiveFlush) > 0 {
-			_ = m.routeMgr.FlushPeers(effectiveFlush)
-		}
+	} else {
+		m.routeFailures = nil
 	}
 
 	report, err := m.buildReportLocked(state)
@@ -409,9 +476,125 @@ func (m *Manager) applyLocked(state types.DesiredState, persist bool, flushPeers
 	}
 	return types.ApplyStateResponse{
 		OK:       true,
-		Warnings: plan.Warnings,
+		Warnings: append(plan.Warnings, warnings...),
 		Report:   &report,
 	}, nil
+}
+
+// applyRoutedLocked synchronizes routing, then loads the matching ruleset. A
+// table whose route fails takes only its own exits out of service. If shared
+// routing fails, the loaded ruleset stays: the previous one, or deny-all.
+func (m *Manager) applyRoutedLocked(
+	state types.DesiredState,
+	snap netdisc.HostNetworkSnapshot,
+) (nft.PlanResult, error) {
+	tablePresent := snap.NftTablePresent
+	if !tablePresent {
+		// Without the table nothing restricts tunnel traffic, so deny all of it
+		// before touching the routes that make it reachable.
+		denyAll := state
+		denyAll.Peers = nil
+		denyAll.EntryMarks = nil
+		if err := m.loadRulesetLocked(nft.BuildPlan(denyAll, snap, m.bridgeName).Ruleset, false); err != nil {
+			return nft.PlanResult{}, err
+		}
+	}
+
+	failures := map[int]error{}
+	var plan nft.PlanResult
+	for {
+		plan = nft.BuildPlanWithRouteFailures(state, snap, m.bridgeName, failures)
+		err := m.routeMgr.Sync(m.syncInput(plan, snap))
+		if err == nil {
+			break
+		}
+		var tableErrs routing.TableErrors
+		if !errors.As(err, &tableErrs) {
+			return nft.PlanResult{}, err
+		}
+		// Each pass must rule out another table, which also bounds the loop.
+		progressed := false
+		for table, tableErr := range tableErrs {
+			if _, known := failures[table]; !known {
+				failures[table] = tableErr
+				progressed = true
+			}
+		}
+		if !progressed {
+			return nft.PlanResult{}, err
+		}
+	}
+
+	if m.lastAppliedRuleset == "" || m.lastAppliedRuleset != plan.Ruleset {
+		if err := m.loadRulesetLocked(plan.Ruleset, tablePresent); err != nil {
+			return nft.PlanResult{}, err
+		}
+	}
+	m.routeFailures = failures
+	return plan, nil
+}
+
+func (m *Manager) syncInput(plan nft.PlanResult, snap netdisc.HostNetworkSnapshot) routing.SyncInput {
+	extraRoutes := make([]routing.RouteSpec, 0, len(plan.EntryRoutes))
+	for _, er := range plan.EntryRoutes {
+		extraRoutes = append(extraRoutes, routing.RouteSpec{
+			TableID:   er.TableID,
+			Fwmark:    er.Fwmark,
+			Gateway:   er.ResolvedGateway,
+			LinkIndex: er.LinkIndex,
+			IfaceName: er.InterfaceName,
+		})
+	}
+	return routing.SyncInput{
+		ActiveExits:       plan.ActiveExits,
+		ExtraRoutes:       extraRoutes,
+		BridgeName:        m.bridgeName,
+		Awg3ContainerIPv4: snap.Awg3ContainerIPv4,
+	}
+}
+
+// loadRulesetLocked replaces the table, keeping the counters of the one it replaces.
+func (m *Manager) loadRulesetLocked(ruleset string, keepCounters bool) error {
+	var counters map[string]nft.CounterStats
+	if keepCounters {
+		if c, err := m.nftApplier.ReadExitCounters(); err == nil {
+			counters = c
+		}
+	}
+	if err := m.nftApplier.Apply(ruleset); err != nil {
+		return err
+	}
+	m.foldCounterOffsetsLocked(counters)
+	m.lastAppliedRuleset = ruleset
+	return nil
+}
+
+// flushPendingLocked flushes each source on its own and keeps only the failed
+// ones for the next apply or reconcile. It returns warnings.
+func (m *Manager) flushPendingLocked(pending []string) []string {
+	var warnings []string
+	var remaining []string
+	for _, source := range pending {
+		if err := m.routeMgr.FlushPeers([]string{source}); err != nil {
+			remaining = append(remaining, source)
+			warnings = append(warnings, fmt.Sprintf("conntrack flush for %s will be retried: %v", source, err))
+		}
+	}
+	if err := m.store.SavePendingFlush(remaining); err != nil {
+		warnings = append(warnings, err.Error())
+	}
+	return warnings
+}
+
+// mergeFlushSources adds sources without duplicates, keeping their order.
+func mergeFlushSources(pending, added []string) []string {
+	merged := append([]string(nil), pending...)
+	for _, source := range added {
+		if !slices.Contains(merged, source) {
+			merged = append(merged, source)
+		}
+	}
+	return merged
 }
 
 func (m *Manager) buildReportLocked(state types.DesiredState) (types.HostNetworkReport, error) {
@@ -419,7 +602,7 @@ func (m *Manager) buildReportLocked(state types.DesiredState) (types.HostNetwork
 	if err != nil {
 		return types.HostNetworkReport{}, err
 	}
-	plan := nft.BuildPlan(state, snap, m.bridgeName)
+	plan := nft.BuildPlanWithRouteFailures(state, snap, m.bridgeName, m.routeFailures)
 	counters, _ := m.nftApplier.ReadExitCounters()
 
 	ipAddresses := make([]types.DetectedIPv4, 0, len(snap.IPv4s))
@@ -517,6 +700,7 @@ func compactReportToBudget(report *types.HostNetworkReport, budget int) {
 		if err == nil && len(encoded) <= budget {
 			return
 		}
+		report.IPv4AddressesTruncated = true
 		report.IPv4Addresses = report.IPv4Addresses[:len(report.IPv4Addresses)-1]
 	}
 }

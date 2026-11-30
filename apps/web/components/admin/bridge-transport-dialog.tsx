@@ -214,6 +214,7 @@ export function BridgeTransportDialog({
     setBusyMode(andApply ? "apply" : "save");
     setError(null);
     setApplyResult(null);
+    let saved = false;
     try {
       const fec =
         fecPreset === "off"
@@ -250,6 +251,7 @@ export function BridgeTransportDialog({
             }
           : { transportPort: null }),
       });
+      saved = true;
       if (!andApply) {
         toast.success(t("bridge.transport.saved"));
         onClose();
@@ -269,6 +271,7 @@ export function BridgeTransportDialog({
             ip: res.nodeTargetIp,
           }),
         );
+        if (res.connected === false) toast.warning(t("bridge.transport.notConnected"));
         onClose();
       } else {
         setError(
@@ -278,7 +281,14 @@ export function BridgeTransportDialog({
         );
       }
     } catch (cause) {
-      setError(describeBridgeError(cause, t).message);
+      const { message } = describeBridgeError(cause, t);
+      if (saved && andApply) {
+        // The new settings are stored although the hosts still run the old ones.
+        setError(`${t("bridge.transport.savedNotApplied")}: ${message}`);
+        await onDone();
+      } else {
+        setError(message);
+      }
     } finally {
       setBusyMode(null);
     }

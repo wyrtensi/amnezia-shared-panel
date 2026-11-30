@@ -2521,6 +2521,15 @@ async function cmdKeyReassignEndpoint(args: string[]): Promise<void> {
   );
 }
 
+/** On stderr, so `--json` output stays parseable. */
+const warnIfHostIpsTruncated = (node: {
+  hostNetworkReport?: { ipv4AddressesTruncated?: boolean } | null;
+}): void => {
+  if (node.hostNetworkReport?.ipv4AddressesTruncated) {
+    console.error("warning: this host has more IPv4 addresses than its report holds; the list is incomplete");
+  }
+};
+
 async function cmdNodeHostIps(args: string[]): Promise<void> {
   validateFlags(args, [], ["unassigned", "json"]);
   const pos = positionals(args);
@@ -2529,6 +2538,7 @@ async function cmdNodeHostIps(args: string[]): Promise<void> {
     throw new Error("Usage: node-host-ips <node-id|name> [--unassigned] [--json]");
   }
   const node = await findAdminNode(nodeRef);
+  warnIfHostIpsTruncated(node);
   const classified = classifyNodeHostIps(node);
   const onlyUnassigned = args.includes("--unassigned");
   const shown = onlyUnassigned
@@ -2569,13 +2579,19 @@ type NodeIpAttachResultItem = {
   ipv4: string;
   interfaceName: string;
   detectedGatewayIpv4: string | null;
-  exitAction: "create" | "created" | "skipped" | "none";
+  exitAction: "create" | "created" | "skipped" | "none" | "failed";
   exitId: string | null;
-  entryAction: "add" | "added" | "skipped" | "none";
+  entryAction: "add" | "added" | "skipped" | "none" | "failed" | "not-attempted";
   endpointId: string | null;
+  error?: string;
+  /** Finishes this IP. A batch rerun skips it once either half exists. */
+  retryCommand?: string;
   exitPayload?: Record<string, unknown>;
   endpointPayload?: Record<string, unknown>;
 };
+
+const shellQuote = (value: string): string =>
+  /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
 async function cmdNodeIpAttach(args: string[]): Promise<void> {
   const usageLine =
@@ -2608,6 +2624,7 @@ async function cmdNodeIpAttach(args: string[]): Promise<void> {
   const dryRun = args.includes("--dry-run");
 
   const node = await findAdminNode(nodeRef);
+  warnIfHostIpsTruncated(node);
   const classified = classifyNodeHostIps(node);
   let targets: ClassifiedHostIp[];
   if (ipFlag !== undefined) {
@@ -2686,48 +2703,66 @@ async function cmdNodeIpAttach(args: string[]): Promise<void> {
     }
 
     let exitId = target.existingExitId;
-    if (exitPayload) {
-      const createdExit = await api<NodeEgressIp>(`/api/admin/nodes/${node.id}/egress-ips`, {
-        method: "POST",
-        body: JSON.stringify(exitPayload),
-      });
-      exitId = createdExit.id;
-    }
-
     let endpointId: string | null = null;
-    const endpointPayload = addEntry
-      ? {
-          publicEndpoint: {
-            action: "add",
-            address: target.ipv4,
-            ...(entryName !== undefined ? { entryName } : {}),
-            ...(customName !== undefined
-              ? { customName: customName === "null" ? null : customName }
-              : {}),
-            ...(role === "both" && exitId ? { egressIpId: exitId } : {}),
-          },
-        }
-      : undefined;
-
-    if (endpointPayload) {
-      const patched = await api<{ publicEndpoint?: { id?: string } }>(`/api/admin/nodes/${node.id}`, {
-        method: "PATCH",
-        body: JSON.stringify(endpointPayload),
-      });
-      endpointId = patched?.publicEndpoint?.id ?? null;
+    let exitAction: NodeIpAttachResultItem["exitAction"] = wantExit ? "skipped" : "none";
+    let entryAction: NodeIpAttachResultItem["entryAction"] = wantEntry ? "skipped" : "none";
+    let failure: { error: string; retryCommand: string } | undefined;
+    try {
+      if (exitPayload) {
+        exitAction = "failed";
+        if (addEntry) entryAction = "not-attempted";
+        const createdExit = await api<NodeEgressIp>(`/api/admin/nodes/${node.id}/egress-ips`, {
+          method: "POST",
+          body: JSON.stringify(exitPayload),
+        });
+        exitId = createdExit.id;
+        exitAction = "created";
+      }
+      if (addEntry) {
+        entryAction = "failed";
+        const patched = await api<{ publicEndpoint?: { id?: string } }>(`/api/admin/nodes/${node.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            publicEndpoint: {
+              action: "add",
+              address: target.ipv4,
+              ...(entryName !== undefined ? { entryName } : {}),
+              ...(customName !== undefined
+                ? { customName: customName === "null" ? null : customName }
+                : {}),
+              ...(role === "both" && exitId ? { egressIpId: exitId } : {}),
+            },
+          }),
+        });
+        endpointId = patched?.publicEndpoint?.id ?? null;
+        entryAction = "added";
+      }
+    } catch (error) {
+      // The other IPs are independent, and what did succeed must be reported.
+      const otherFlags = args.filter(
+        (arg) => arg.startsWith("--") && !/^--(?:ip=|role=|all-unassigned$|json$)/.test(arg),
+      );
+      failure = {
+        error: error instanceof Error ? error.message : String(error),
+        retryCommand: ["node-ip-attach", nodeRef, `--ip=${target.ipv4}`, `--role=${role}`, ...otherFlags]
+          .map(shellQuote)
+          .join(" "),
+      };
     }
 
     results.push({
       ipv4: target.ipv4,
       interfaceName: target.interfaceName,
       detectedGatewayIpv4: target.detectedGatewayIpv4,
-      exitAction: addExit ? "created" : wantExit ? "skipped" : "none",
+      exitAction,
       exitId,
-      entryAction: addEntry ? "added" : wantEntry ? "skipped" : "none",
+      entryAction,
       endpointId,
+      ...failure,
     });
   }
 
+  if (results.some((item) => item.error !== undefined)) process.exitCode = 1;
   if (wantsJson(args)) {
     return json({ nodeId: node.id, nodeName: node.name, role, dryRun, results });
   }
@@ -2747,6 +2782,10 @@ async function cmdNodeIpAttach(args: string[]): Promise<void> {
     }
     const gwInfo = item.detectedGatewayIpv4 ? ` gw=${item.detectedGatewayIpv4}` : "";
     console.log(`  ${item.ipv4} (${item.interfaceName}${gwInfo}): ${parts.join(", ")}`);
+    if (item.error !== undefined) {
+      console.log(`    error: ${item.error}`);
+      console.log(`    finish with: ${item.retryCommand}`);
+    }
   }
 }
 
@@ -2972,8 +3011,11 @@ async function cmdNodeUpdate(args: string[]): Promise<void> {
 async function cmdNodeNotifyKeyUpdate(args: string[]): Promise<void> {
   const usageText =
     "Usage: node-notify-key-update <node-id|name> [--exit=<ip-id|ipv4>] [--endpoint=<endpoint-id>] [--note=<text>] [--clear] [--json]";
-  const nodeRef = positionals(args)[0];
-  if (!nodeRef) throw new Error(usageText);
+  // Without an exit or endpoint this notifies the whole node, so a mistyped
+  // target must be refused instead of ignored.
+  validateFlags(args, ["exit", "endpoint", "note"], ["clear", "json"]);
+  const [nodeRef, ...extra] = positionals(args);
+  if (!nodeRef || extra.length > 0) throw new Error(usageText);
   const exitRef = flagOf(args, "exit");
   const endpointRef = flagOf(args, "endpoint");
   if (exitRef && endpointRef) {

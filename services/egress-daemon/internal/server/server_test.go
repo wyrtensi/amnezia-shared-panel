@@ -266,7 +266,7 @@ func TestReportStaysUnderCompactBudget(t *testing.T) {
 		BridgePresent: true,
 		ObservedAt:    "2026-11-25T10:00:00Z",
 	}
-	for i := 0; i < 60; i++ {
+	for i := 0; i < 600; i++ {
 		report.IPv4Addresses = append(report.IPv4Addresses, types.DetectedIPv4{
 			IPv4:          "198.51.100.1",
 			CIDR:          "198.51.100.1/24",
@@ -281,6 +281,26 @@ func TestReportStaysUnderCompactBudget(t *testing.T) {
 	_ = dir
 	if len(raw) > types.MaxReportBytes {
 		t.Fatalf("expected compacted report <= %d bytes, got %d", types.MaxReportBytes, len(raw))
+	}
+	if !report.IPv4AddressesTruncated || len(report.IPv4Addresses) >= 600 {
+		t.Fatalf("left-out addresses were not marked (kept %d)", len(report.IPv4Addresses))
+	}
+}
+
+func TestReportKeepsEveryAddressOfALargeHost(t *testing.T) {
+	report := types.HostNetworkReport{}
+	for i := 0; i < 128; i++ {
+		report.IPv4Addresses = append(report.IPv4Addresses, types.DetectedIPv4{
+			IPv4:                "198.51.100.100",
+			CIDR:                "198.51.100.100/24",
+			InterfaceName:       "enp1s0f0",
+			DetectedGatewayIPv4: "198.51.100.254",
+			DetectedRuleTable:   200,
+		})
+	}
+	compactReportToBudget(&report, types.MaxReportBytes)
+	if len(report.IPv4Addresses) != 128 || report.IPv4AddressesTruncated {
+		t.Fatalf("kept %d of 128 addresses (truncated=%v)", len(report.IPv4Addresses), report.IPv4AddressesTruncated)
 	}
 }
 
@@ -478,8 +498,9 @@ func TestReconcileSkipsUnchangedNftApplyAndPreservesCountersOnReload(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applier.applies != 1 {
-		t.Fatalf("expected initial applies=1, got %d", applier.applies)
+	// A missing table is loaded twice: deny-all before routing, then the full ruleset.
+	if applier.applies != 2 {
+		t.Fatalf("expected initial applies=2, got %d", applier.applies)
 	}
 
 	// Simulate live traffic accumulating in kernel nftables.
@@ -490,8 +511,8 @@ func TestReconcileSkipsUnchangedNftApplyAndPreservesCountersOnReload(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applier.applies != 1 {
-		t.Fatalf("expected unchanged Reconcile to skip nft Apply (applies=1), got %d", applier.applies)
+	if applier.applies != 2 {
+		t.Fatalf("expected unchanged Reconcile to skip nft Apply (applies=2), got %d", applier.applies)
 	}
 	if resp.Report.Exits[0].TxBytes != 1000 || resp.Report.Exits[0].TxPackets != 10 {
 		t.Fatalf("expected preserved counters 1000/10, got %+v", resp.Report.Exits[0])
@@ -506,8 +527,8 @@ func TestReconcileSkipsUnchangedNftApplyAndPreservesCountersOnReload(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applier.applies != 2 {
-		t.Fatalf("expected ruleset change to trigger nft Apply (applies=2), got %d", applier.applies)
+	if applier.applies != 3 {
+		t.Fatalf("expected ruleset change to trigger nft Apply (applies=3), got %d", applier.applies)
 	}
 	if resp.Report.Exits[0].TxBytes != 1000 || resp.Report.Exits[0].TxPackets != 10 {
 		t.Fatalf("expected counters 1000/10 immediately after reload, got %+v", resp.Report.Exits[0])
@@ -528,7 +549,7 @@ func TestReconcileSkipsUnchangedNftApplyAndPreservesCountersOnReload(t *testing.
 	if _, err := mgr.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if applier.applies != 3 {
-		t.Fatalf("expected Reconcile to restore missing nft table (applies=3), got %d", applier.applies)
+	if applier.applies != 5 {
+		t.Fatalf("expected Reconcile to restore missing nft table (applies=5), got %d", applier.applies)
 	}
 }

@@ -42,17 +42,18 @@ func (m *LinuxManager) Sync(input SyncInput) error {
 		return err
 	}
 
-	wantTables := make(map[int]RouteSpec, len(specs))
-	for _, s := range specs {
-		wantTables[s.TableID] = s
+	specs, failed := installRoutes(specs, func(s RouteSpec) error {
 		if s.IfaceName != "" {
 			if err := setLooseRPFilter(s.IfaceName); err != nil {
 				return err
 			}
 		}
-		if err := ensureDefaultRoute(s); err != nil {
-			return err
-		}
+		return ensureDefaultRoute(s)
+	})
+	// Failed tables are not wanted, so their stale routes are removed below.
+	wantTables := make(map[int]RouteSpec, len(specs))
+	for _, s := range specs {
+		wantTables[s.TableID] = s
 	}
 
 	// Clean stale proto 99 routes in our managed range [200..219] that are no longer needed.
@@ -80,6 +81,9 @@ func (m *LinuxManager) Sync(input SyncInput) error {
 		return err
 	}
 
+	if len(failed) > 0 {
+		return failed
+	}
 	return nil
 }
 
@@ -94,18 +98,45 @@ func (m *LinuxManager) Teardown(bridgeName string) error {
 }
 
 func (m *LinuxManager) FlushPeers(tunnelIPv4s []string) error {
+	var errs []error
 	for _, raw := range tunnelIPv4s {
-		ip := net.ParseIP(raw)
-		if ip == nil || ip.To4() == nil {
+		filter, err := conntrackSourceFilter(raw)
+		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		ip4 := ip.To4()
-		filter := &netlink.ConntrackFilter{}
-		if err := filter.AddIP(netlink.ConntrackOrigSrcIP, ip4); err == nil {
-			_, _ = netlink.ConntrackDeleteFilters(netlink.ConntrackTable, unix.AF_INET, filter)
+		if _, err := netlink.ConntrackDeleteFilters(netlink.ConntrackTable, unix.AF_INET, filter); err != nil {
+			errs = append(errs, fmt.Errorf("flush conntrack for %s: %w", raw, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// conntrackSourceFilter matches flows whose original source is an IPv4 address
+// or lies inside an IPv4 CIDR.
+func conntrackSourceFilter(raw string) (*netlink.ConntrackFilter, error) {
+	filter := &netlink.ConntrackFilter{}
+	if strings.Contains(raw, "/") {
+		_, cidr, err := net.ParseCIDR(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid conntrack IPv4 source %q: %w", raw, err)
+		}
+		if cidr.IP.To4() == nil {
+			return nil, fmt.Errorf("invalid conntrack IPv4 source %q", raw)
+		}
+		if err := filter.AddIPNet(netlink.ConntrackOrigSrcIP, cidr); err != nil {
+			return nil, err
+		}
+		return filter, nil
+	}
+	ip := net.ParseIP(raw)
+	if ip == nil || ip.To4() == nil {
+		return nil, fmt.Errorf("invalid conntrack IPv4 source %q", raw)
+	}
+	if err := filter.AddIP(netlink.ConntrackOrigSrcIP, ip.To4()); err != nil {
+		return nil, err
+	}
+	return filter, nil
 }
 
 func setLooseRPFilter(iface string) error {

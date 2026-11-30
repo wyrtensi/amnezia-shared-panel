@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NodeView } from "@/lib/types";
-import { buildFlatServerOptions } from "./create-key-wizard";
+import { buildFlatServerOptions, requestedEndpointId } from "./create-key-wizard";
 import { formatQuotaNodeLabel } from "./quota-request-dialog";
 
 const node = (over: Partial<NodeView> = {}): NodeView => ({
@@ -63,6 +63,20 @@ describe("buildFlatServerOptions", () => {
         reachability: undefined,
       },
     ]);
+  });
+});
+
+describe("requestedEndpointId", () => {
+  const option = { endpointId: "ep-1" };
+
+  it("sends no address when the policy turns server selection off", () => {
+    expect(requestedEndpointId(false, "awg3", option)).toBeNull();
+  });
+
+  it("sends the chosen address only for AWG 3.1", () => {
+    expect(requestedEndpointId(true, "awg3", option)).toBe("ep-1");
+    expect(requestedEndpointId(true, "awg2", option)).toBeNull();
+    expect(requestedEndpointId(true, "awg3", undefined)).toBeNull();
   });
 });
 

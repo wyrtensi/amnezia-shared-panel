@@ -418,6 +418,9 @@ export function EmployeeDashboard({
         ...(payload.vpnBridgeRouteId
           ? { vpnBridgeRouteId: payload.vpnBridgeRouteId }
           : {}),
+        // Set by the wizard for administrators only; left out when undefined.
+        awgGenerator: payload.awgGenerator,
+        awgMtu: payload.awgMtu,
       }),
     });
     toast.success(t("emp.keyCreated"));

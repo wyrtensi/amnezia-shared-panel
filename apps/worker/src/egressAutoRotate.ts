@@ -50,12 +50,12 @@ export const shouldTriggerEgressAutoRotate = (input: {
   if (input.outcome.state.alertedAt.getTime() === input.now.getTime()) {
     return true;
   }
+  if (input.outcome.state.consecutiveFailures < input.failThreshold) return false;
+  // Nothing to cool down from: the run that opened the alert may have had no
+  // eligible exit, been a mass failure, or come before auto-rotate was enabled.
+  if (input.endpoint.egressAutoRotatedAt === null) return true;
   const cooldownMs = input.cooldownMs ?? EGRESS_AUTO_ROTATE_COOLDOWN_MS;
-  return (
-    input.outcome.state.consecutiveFailures >= input.failThreshold &&
-    input.endpoint.egressAutoRotatedAt !== null &&
-    input.now.getTime() - input.endpoint.egressAutoRotatedAt.getTime() >= cooldownMs
-  );
+  return input.now.getTime() - input.endpoint.egressAutoRotatedAt.getTime() >= cooldownMs;
 };
 
 /**

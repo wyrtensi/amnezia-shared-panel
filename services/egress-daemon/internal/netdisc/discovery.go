@@ -73,6 +73,7 @@ type DiscoveredIPv4 struct {
 	Prefix         netip.Prefix
 	ResolvedGw     netip.Addr
 	UsesCustomRule bool
+	LinkDown       bool
 }
 
 // Discover inspects the host network state without spawning Docker CLI processes.
@@ -188,6 +189,7 @@ func Discover(client SnapshotClient, bridgeName, nodeDir string) (HostNetworkSna
 			},
 			LinkIndex: a.LinkIndex,
 			Prefix:    a.Prefix,
+			LinkDown:  !link.Up,
 		}
 
 		// Match OS ip rule (from <ip> lookup <table>) excluding local/main/default and our 200..219 tables.

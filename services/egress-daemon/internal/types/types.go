@@ -35,7 +35,8 @@ const (
 	RouteProtoEgressd = 99
 
 	// MaxReportBytes bounds HostNetworkReport JSON so control-api/worker heaps stay small.
-	MaxReportBytes = 4096
+	// Hosts with dozens of IPv4 addresses fit; anything beyond is marked as truncated.
+	MaxReportBytes = 32 * 1024
 )
 
 // EgressMode describes how amnezia-awg3 SNAT is performed on this node.
@@ -143,7 +144,7 @@ type ExitStatus struct {
 	TxPackets           uint64        `json:"txPackets"`
 }
 
-// HostNetworkReport is the compact (< 4 KiB) status snapshot served on GET /v1/report.
+// HostNetworkReport is the compact (<= MaxReportBytes) status snapshot served on GET /v1/report.
 type HostNetworkReport struct {
 	DaemonVersion        string         `json:"daemonVersion"`
 	ObservedMode         EgressMode     `json:"observedMode"`
@@ -154,8 +155,10 @@ type HostNetworkReport struct {
 	Awg3ContainerIPv4    string         `json:"awg3ContainerIpv4,omitempty"`
 	TunnelSubnetConflict bool           `json:"tunnelSubnetConflict"`
 	IPv4Addresses        []DetectedIPv4 `json:"ipv4Addresses"`
-	Exits                []ExitStatus   `json:"exits"`
-	ObservedAt           string         `json:"observedAt"`
+	// IPv4AddressesTruncated is set when the size limit left addresses out.
+	IPv4AddressesTruncated bool         `json:"ipv4AddressesTruncated,omitempty"`
+	Exits                  []ExitStatus `json:"exits"`
+	ObservedAt             string       `json:"observedAt"`
 }
 
 // ApplyStateResponse is returned by PUT /v1/state.

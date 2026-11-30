@@ -14,6 +14,7 @@ STATE_DIR_AWG3="$NODE_DIR/state/amnezia-awg3"
 BACKUP_DIR="$NODE_DIR/backups"
 LOCK_DIR="$NODE_DIR/.deploy.lock"
 EGRESS_STATE_FILE="${EGRESS_STATE_FILE:-/etc/amnezia-egress/state.json}"
+PROTECTED_BACKUP="${PROTECTED_BACKUP:-}"
 AWG2_IMAGE='amneziavpn/amneziawg-go:0.2.19@sha256:3c78eb57ef5cb44f63aed185e79c104593c854a5ebde3e1075470301bcc77c44'
 AWG2_REPO_DIGEST='amneziavpn/amneziawg-go@sha256:3c78eb57ef5cb44f63aed185e79c104593c854a5ebde3e1075470301bcc77c44'
 AWG3_IMAGE='amneziavpn/amneziawg-go:3.1.20260828@sha256:cbafc02b8373a83f428272db6d8001b37bc02e6211cbd8c0cb4e2e3759b12b72'
@@ -147,6 +148,7 @@ verify_awg3_image() {
 
 # Remove oldest backups matching a prefix pattern in BACKUP_DIR beyond keep_count.
 # UTC timestamps ensure lexicographic reverse sort orders newest first.
+# PROTECTED_BACKUP, when set, names an archive that is never removed.
 prune_backup_pattern() {
   pattern="$1"
   keep="$2"
@@ -166,7 +168,7 @@ prune_backup_pattern() {
   sort -r "$list_tmp" | while IFS= read -r name; do
     [ -n "$name" ] || continue
     idx=$((idx + 1))
-    if [ "$idx" -gt "$keep" ]; then
+    if [ "$idx" -gt "$keep" ] && [ "$name" != "${PROTECTED_BACKUP##*/}" ]; then
       rm -f "$BACKUP_DIR/$name" "$BACKUP_DIR/$name.sha256"
     fi
   done

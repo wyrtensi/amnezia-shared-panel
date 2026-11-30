@@ -90,8 +90,30 @@ if container_is_running amnezia-awg3; then
   fi
 fi
 
+remove_container_masquerade() {
+  # -C tells "already gone" apart from a rule that could not be deleted.
+  docker exec amnezia-awg3 /bin/sh -ec '
+    while iptables -t nat -D POSTROUTING -s 10.90.0.0/22 -o eth0 -j MASQUERADE 2>/dev/null; do :; done
+    ! iptables -t nat -C POSTROUTING -s 10.90.0.0/22 -o eth0 -j MASQUERADE 2>/dev/null
+  '
+}
+
+# Last resort when a revert cannot restore fail-closed routing. The rule lives
+# in the container, so it ends with the next successful switch or a restart.
+block_tunnel_traffic() {
+  docker exec amnezia-awg3 /bin/sh -ec 'iptables -C FORWARD -s 10.90.0.0/22 -j DROP 2>/dev/null || iptables -I FORWARD 1 -s 10.90.0.0/22 -j DROP'
+}
+
+unblock_tunnel_traffic() {
+  docker exec amnezia-awg3 /bin/sh -ec '
+    while iptables -D FORWARD -s 10.90.0.0/22 -j DROP 2>/dev/null; do :; done
+    ! iptables -C FORWARD -s 10.90.0.0/22 -j DROP 2>/dev/null
+  '
+}
+
 revert_on_error() {
   reason="$1"
+  reconciled=1
   set_env_value AWG3_EGRESS_MODE "$previous_mode" || true
   if [ "$had_previous_mode_file" -eq 1 ]; then
     write_egress_mode_file "$previous_mode" || true
@@ -99,7 +121,7 @@ revert_on_error() {
     rm -f "$EGRESS_MODE_FILE" || true
   fi
   if [ "$previous_mode" = "routed" ]; then
-    amnezia-egressd reconcile --socket "$EGRESS_SOCKET" --node-dir "$NODE_DIR" --state "$EGRESS_STATE_FILE" >/dev/null 2>&1 || true
+    amnezia-egressd reconcile --socket "$EGRESS_SOCKET" --node-dir "$NODE_DIR" --state "$EGRESS_STATE_FILE" >/dev/null 2>&1 || reconciled=0
   else
     amnezia-egressd teardown --socket "$EGRESS_SOCKET" --node-dir "$NODE_DIR" --state "$EGRESS_STATE_FILE" >/dev/null 2>&1 || true
   fi
@@ -107,6 +129,16 @@ revert_on_error() {
     compose up --detach --no-deps --no-build awg3 >/dev/null 2>&1 || true
   elif container_is_running amnezia-awg3 && [ "$previous_mode" = "masquerade" ]; then
     docker exec amnezia-awg3 /bin/sh -ec 'iptables -t nat -C POSTROUTING -s 10.90.0.0/22 -o eth0 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.90.0.0/22 -o eth0 -j MASQUERADE' >/dev/null 2>&1 || true
+  elif container_is_running amnezia-awg3; then
+    # Back to routed. Container MASQUERADE would hide the peer addresses that
+    # every host egress rule matches on, so it must not outlive the revert.
+    if [ "$reconciled" -eq 0 ] || ! remove_container_masquerade >/dev/null 2>&1; then
+      if block_tunnel_traffic >/dev/null 2>&1; then
+        reason="$reason; routed mode could not be fully restored, so VPN traffic is blocked until an egress mode switch succeeds"
+      else
+        reason="$reason; routed mode could not be fully restored and VPN traffic could not be blocked: stop amnezia-awg3 now, it may be using the wrong exit IP"
+      fi
+    fi
   fi
   fail "$reason"
 }
@@ -132,7 +164,7 @@ if [ "$awg3_on_bridge" -eq 1 ]; then
     if ! amnezia-egressd reconcile --socket "$EGRESS_SOCKET" --node-dir "$NODE_DIR" --state "$EGRESS_STATE_FILE"; then
       revert_on_error "amnezia-egressd reconcile failed before removing container MASQUERADE"
     fi
-    if ! docker exec amnezia-awg3 /bin/sh -ec 'while iptables -t nat -D POSTROUTING -s 10.90.0.0/22 -o eth0 -j MASQUERADE 2>/dev/null; do :; done'; then
+    if ! remove_container_masquerade; then
       revert_on_error "failed to remove live container MASQUERADE rule in amnezia-awg3"
     fi
   else
@@ -170,6 +202,11 @@ if [ -f "$cotenants_snap" ] && [ -f "$SCRIPT_DIR/cotenants.sh" ]; then
   if ! sh "$SCRIPT_DIR/cotenants.sh" verify "$cotenants_snap"; then
     revert_on_error "switching egress mode disturbed another tenant on this host"
   fi
+fi
+
+# Only now are the new rules verified, so lift any block left by a failed revert.
+if container_is_running amnezia-awg3 && ! unblock_tunnel_traffic; then
+  fail "egress mode switched to $target_mode, but the VPN traffic block from an earlier failed switch could not be removed"
 fi
 
 if command -v conntrack >/dev/null 2>&1; then

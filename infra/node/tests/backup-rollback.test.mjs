@@ -140,6 +140,46 @@ test("create_backup packages AWG3 + egress state.json + meta.env, validates clea
   assert.equal(remainingTarballs.includes("amnezia-node-20260101T000001Z.tar.gz"), false);
 });
 
+test("cleanup keeps the archive being restored, its checksum, and the normal limit for the rest", executing, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "amnezia-node-protect-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const scriptsDir = join(root, "scripts");
+  const backups = join(root, "backups");
+  await mkdir(scriptsDir, { recursive: true });
+  await mkdir(backups, { recursive: true });
+  await writeFile(join(scriptsDir, "common.sh"), await readScript("common.sh"));
+
+  const name = (n) => `amnezia-node-20260101T00000${n}Z.tar.gz`;
+  for (const n of [1, 2, 3, 4]) {
+    await writeFile(join(backups, name(n)), "dummy");
+    await writeFile(join(backups, `${name(n)}.sha256`), "dummy");
+  }
+
+  // As in rollback.sh: the limit is 2 and the oldest archive is being restored.
+  const prune = (protectedBackup) =>
+    spawnSync("sh", ["-c", `. "${scriptsDir}/common.sh"\nprune_node_backups 2`, `${scriptsDir}/common.sh`], {
+      encoding: "utf8",
+      env: { ...process.env, PROTECTED_BACKUP: protectedBackup },
+    });
+  const kept = async () => (await readdir(backups)).sort();
+  const pair = (n) => [name(n), `${name(n)}.sha256`];
+
+  const first = prune(join(backups, name(1)));
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(await kept(), [1, 3, 4].flatMap(pair));
+
+  const second = prune("");
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(await kept(), [3, 4].flatMap(pair));
+});
+
+test("rollback.sh protects the selected archive before it makes the safety backup", async () => {
+  const rollback = await readScript("rollback.sh");
+  const protect = rollback.indexOf('PROTECTED_BACKUP="$archive"');
+  assert.notEqual(protect, -1);
+  assert.ok(protect < rollback.indexOf('safety_backup="$(create_backup 0)"'));
+});
+
 test("validate_backup_archive rejects disallowed paths", executing, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "amnezia-bad-archive-"));
   t.after(() => rm(root, { recursive: true, force: true }));

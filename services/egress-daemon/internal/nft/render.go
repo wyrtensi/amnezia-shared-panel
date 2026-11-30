@@ -47,6 +47,18 @@ type EvaluatedExit struct {
 
 // BuildPlan evaluates exits & peers against the live host snapshot and renders the nftables ruleset.
 func BuildPlan(state types.DesiredState, snap netdisc.HostNetworkSnapshot, bridgeName string) PlanResult {
+	return BuildPlanWithRouteFailures(state, snap, bridgeName, nil)
+}
+
+// BuildPlanWithRouteFailures is BuildPlan with the custom tables whose route
+// could not be installed. Exits on those tables are inactive, so their peers
+// are dropped instead of leaving through another route.
+func BuildPlanWithRouteFailures(
+	state types.DesiredState,
+	snap netdisc.HostNetworkSnapshot,
+	bridgeName string,
+	routeFailures map[int]error,
+) PlanResult {
 	if bridgeName == "" {
 		bridgeName = "br-awg-egress"
 	}
@@ -117,6 +129,15 @@ func BuildPlan(state types.DesiredState, snap netdisc.HostNetworkSnapshot, bridg
 			continue
 		}
 
+		if disc.LinkDown {
+			ev.HostState = types.ExitGatewayError
+			ev.Detail = fmt.Sprintf("interface %s for %s is down", disc.InterfaceName, ex.IPv4)
+			warnings = append(warnings, ev.Detail)
+			degraded = true
+			evaluated = append(evaluated, ev)
+			continue
+		}
+
 		if ex.GatewayIPv4 != "" {
 			gw, err := types.ParseIPv4(ex.GatewayIPv4)
 			if err != nil {
@@ -140,6 +161,15 @@ func BuildPlan(state types.DesiredState, snap netdisc.HostNetworkSnapshot, bridg
 			continue
 		}
 
+		if _, isHostAddress := discoveredByIP[ev.ResolvedGateway.String()]; isHostAddress {
+			ev.HostState = types.ExitGatewayError
+			ev.Detail = fmt.Sprintf("gateway %s for %s is an address of this host", ev.ResolvedGateway, ex.IPv4)
+			warnings = append(warnings, ev.Detail)
+			degraded = true
+			evaluated = append(evaluated, ev)
+			continue
+		}
+
 		needsTable := ex.GatewayIPv4 != "" ||
 			disc.UsesCustomRule ||
 			(snap.MainGateway.IsValid() && ev.ResolvedGateway != snap.MainGateway) ||
@@ -156,6 +186,14 @@ func BuildPlan(state types.DesiredState, snap netdisc.HostNetworkSnapshot, bridg
 					continue
 				}
 				ev.RoutingTableID = tID
+			}
+			if routeErr, failed := routeFailures[ev.RoutingTableID]; failed {
+				ev.HostState = types.ExitGatewayError
+				ev.Detail = fmt.Sprintf("route for %s failed: %v", ex.IPv4, routeErr)
+				warnings = append(warnings, ev.Detail)
+				degraded = true
+				evaluated = append(evaluated, ev)
+				continue
 			}
 			ev.NeedsPolicyTable = true
 			ev.Fwmark = types.FwmarkForTable(ev.RoutingTableID)
@@ -262,6 +300,11 @@ func BuildPlan(state types.DesiredState, snap netdisc.HostNetworkSnapshot, bridg
 				degraded = true
 				continue
 			}
+		}
+		if routeErr, failed := routeFailures[tID]; failed {
+			warnings = append(warnings, fmt.Sprintf("route for entry %s failed: %v", em.EntryIPv4, routeErr))
+			degraded = true
+			continue
 		}
 		mark := types.FwmarkForTable(tID)
 		if mark == 0 {

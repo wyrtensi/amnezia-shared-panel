@@ -68,6 +68,7 @@ function makeFakeDb(options: {
   routeRow?: FakeRow;
   bridgeTxRow?: Record<string, unknown>;
   frpRoutesExist?: boolean;
+  activeWytunnelRoutes?: Array<{ id: string; publicUdpPort: number }>;
 }) {
   const bridgeCred = makeEncrypted("bridge-secret-token");
   const nodeCred = makeEncrypted("node-secret-token");
@@ -168,7 +169,10 @@ function makeFakeDb(options: {
                 },
               ]);
             }
-            return selectChain(options.frpRoutesExist ? [{ id: routeId }] : []);
+            if (txSelectIdx === 2) {
+              return selectChain(options.frpRoutesExist ? [{ id: routeId }] : []);
+            }
+            return selectChain(options.activeWytunnelRoutes ?? []);
           }
           return selectChain([]);
         },
@@ -184,6 +188,181 @@ function makeFakeDb(options: {
 
   return { db, baseRow, auditInserts, bridgeUpdates };
 }
+
+type AgentStatusOptions = {
+  frps?: { enabled?: boolean; reachable: boolean };
+  proxies?: unknown[];
+  wytunnel?: unknown[];
+};
+
+const agentStatus = (over: AgentStatusOptions = {}) => ({
+  bridgeId,
+  agentVersion: "0.2.0",
+  apiVersion: 1,
+  observedAt: "2026-11-29T00:00:00Z",
+  frps: { enabled: true, reachable: true, version: "0.60.0", ...over.frps },
+  applied: { controlTcpPort: 7000, udpPortStart: 41000, udpPortEnd: 41031 },
+  proxies: over.proxies ?? [],
+  ...(over.wytunnel ? { wytunnel: over.wytunnel } : {}),
+  errors: [],
+});
+
+const wytunnelInstance = (online: boolean, remotePort = 41000) => ({
+  routeId,
+  remotePort,
+  online,
+  registrationMarker: online ? "a".repeat(32) : null,
+});
+
+/** Both agents accept and finish every operation; `status` answers /v1/status. */
+function agentsFetch(status: unknown, beforeOperation?: () => Promise<void>) {
+  const bridgeActions: unknown[] = [];
+  let operationId = "";
+  let action: unknown = "";
+  const reply = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code });
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = requestUrl(input);
+    if (url.endsWith("/server/transport")) {
+      return init?.method === "POST"
+        ? reply({ id: "op-n", accepted: true }, 202)
+        : reply({ available: true, id: "op-n", state: "succeeded", message: "ok" });
+    }
+    if (url.endsWith("/v1/identity")) {
+      return reply({
+        bridgeId,
+        agentVersion: "0.2.0",
+        apiVersion: 1,
+        capabilities: ["status.v1", BRIDGE_AGENT_TRANSPORT_CAPABILITY],
+      });
+    }
+    if (url.endsWith("/v1/transport") && init?.method === "POST") {
+      await beforeOperation?.();
+      const body = parseJsonBody(init);
+      operationId = String(body.operationId);
+      action = body.action;
+      bridgeActions.push(action);
+      return reply({ accepted: true, operationId }, 202);
+    }
+    if (url.includes("/v1/transport?operationId=")) {
+      return reply({ state: "succeeded", operationId, action, message: "ok" });
+    }
+    return status === null ? reply({}, 503) : reply(status);
+  }) as typeof fetch;
+  return { fetchImpl, bridgeActions };
+}
+
+const controllerFor = (db: Database, fetchImpl: typeof fetch) =>
+  new BridgeTransportController({
+    db,
+    keyring,
+    managementHosts: ["host.docker.internal"],
+    fetchImpl,
+    pollIntervalMs: 0,
+    postApplyPollDelayMs: 0,
+  });
+
+describe("BridgeTransportController frps shutdown", () => {
+  const route = { id: routeId, publicUdpPort: 41000 };
+  const onlineProxy = {
+    proxyId: "awg-route-x",
+    remotePort: 41000,
+    online: true,
+    registrationMarker: "b".repeat(32),
+  };
+
+  it.each([
+    ["the status cannot be read", null, [], "BRIDGE_STATUS_UNAVAILABLE"],
+    ["frps cannot be read", agentStatus({ frps: { reachable: false } }), [], "BRIDGE_STATUS_UNAVAILABLE"],
+    ["a proxy entry cannot be read", agentStatus({ proxies: [{ proxyId: "x" }] }), [], "BRIDGE_STATUS_UNAVAILABLE"],
+    ["an FRP proxy is online", agentStatus({ proxies: [onlineProxy] }), [], "BRIDGE_FRPS_IN_USE"],
+    ["an active route has no WyTunnel client", agentStatus({ wytunnel: [] }), [route], "BRIDGE_FRPS_IN_USE"],
+    ["WyTunnel is not reported", agentStatus(), [route], "BRIDGE_FRPS_IN_USE"],
+    ["the WyTunnel client is offline", agentStatus({ wytunnel: [wytunnelInstance(false)] }), [route], "BRIDGE_FRPS_IN_USE"],
+    ["it listens on another port", agentStatus({ wytunnel: [wytunnelInstance(true, 41001)] }), [route], "BRIDGE_FRPS_IN_USE"],
+  ])("is refused when %s", async (_name, status, activeWytunnelRoutes, code) => {
+    const { db } = makeFakeDb({
+      bridgeTxRow: { defaultTransport: "wytunnel" },
+      activeWytunnelRoutes,
+    });
+    const { fetchImpl, bridgeActions } = agentsFetch(status);
+    await expect(
+      controllerFor(db, fetchImpl).applyBridgeFrps(admin, bridgeId, false),
+    ).rejects.toMatchObject({ statusCode: 409, code });
+    expect(bridgeActions).toEqual([]);
+  });
+
+  it("is allowed when every active route is online through WyTunnel", async () => {
+    const { db } = makeFakeDb({
+      bridgeTxRow: { defaultTransport: "wytunnel" },
+      activeWytunnelRoutes: [route],
+    });
+    const { fetchImpl, bridgeActions } = agentsFetch(
+      agentStatus({ wytunnel: [wytunnelInstance(true)] }),
+    );
+    expect((await controllerFor(db, fetchImpl).applyBridgeFrps(admin, bridgeId, false)).ok).toBe(true);
+    expect(bridgeActions).toEqual(["set_frps"]);
+  });
+
+  it("needs no live status to turn frps on", async () => {
+    const { db } = makeFakeDb({ bridgeTxRow: { frpsEnabled: false } });
+    const { fetchImpl } = agentsFetch(null);
+    expect((await controllerFor(db, fetchImpl).applyBridgeFrps(admin, bridgeId, true)).ok).toBe(true);
+  });
+
+  it("is refused while another transport change runs on the bridge, and works afterwards", async () => {
+    const { db } = makeFakeDb({ bridgeTxRow: { defaultTransport: "wytunnel" } });
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started = () => {};
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    const { fetchImpl, bridgeActions } = agentsFetch(agentStatus(), () => {
+      started();
+      return gate;
+    });
+    const controller = controllerFor(db, fetchImpl);
+    const apply = controller.applyRouteTransport(admin, routeId, { mode: "apply" });
+    await running;
+    await expect(controller.applyBridgeFrps(admin, bridgeId, false)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "BRIDGE_TRANSPORT_BUSY",
+    });
+    release();
+    await apply;
+    expect(bridgeActions).not.toContain("set_frps");
+    await expect(
+      controller.applyRouteTransport(admin, routeId, { mode: "stop" }),
+    ).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe("BridgeTransportController connected", () => {
+  it.each([
+    ["a healthy stream", agentStatus({ wytunnel: [wytunnelInstance(true)] }), 10, true],
+    ["no healthy stream", agentStatus({ wytunnel: [wytunnelInstance(false)] }), 10, false],
+    ["no client instance", agentStatus({ wytunnel: [] }), 10, false],
+    ["no WyTunnel report", agentStatus(), 10, null],
+    ["an unreadable status", null, 10, null],
+    ["direct mode", agentStatus({ wytunnel: [wytunnelInstance(true)] }), 0, null],
+  ])("with %s never changes the result itself", async (_name, status, poolSize, connected) => {
+    const { db, baseRow } = makeFakeDb({});
+    baseRow.transportConfigJson = {
+      ...(baseRow.transportConfigJson as Record<string, unknown>),
+      poolSize,
+    };
+    const result = await controllerFor(db, agentsFetch(status).fetchImpl)
+      .applyRouteTransport(admin, routeId, { mode: "apply" });
+    expect(result.ok).toBe(true);
+    expect(result.rolledBack).toBeUndefined();
+    expect(result.connected).toBe(connected);
+  });
+
+  it("is left out when WyTunnel was not applied", async () => {
+    const { db } = makeFakeDb({});
+    const result = await controllerFor(db, agentsFetch(null).fetchImpl)
+      .applyRouteTransport(admin, routeId, { mode: "stop" });
+    expect(result).not.toHaveProperty("connected");
+  });
+});
 
 describe("BridgeTransportController", () => {
   it("executes 4-step wytunnel cutover with explicit nodePrimaryIp and records audit event", async () => {
@@ -295,6 +474,50 @@ describe("BridgeTransportController", () => {
       action: "admin.bridge-route.transport-apply",
       metadata: expect.objectContaining({ ok: true, rolledBack: false }) as Record<string, unknown>,
     });
+  });
+
+  it("refuses to apply a saved FEC value the hosts do not support, before changing them", async () => {
+    const { db, baseRow, auditInserts } = makeFakeDb({});
+    baseRow.transportConfigJson = {
+      ...(baseRow.transportConfigJson as Record<string, unknown>),
+      fec: { k: 100, m: 20 },
+    };
+    const posts: string[] = [];
+    const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      if (init?.method === "POST") posts.push(url);
+      if (url.endsWith("/server/transport")) {
+        return Promise.resolve(new Response(JSON.stringify({ available: true }), { status: 200 }));
+      }
+      if (url.endsWith("/v1/identity")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              bridgeId,
+              agentVersion: "0.2.0",
+              apiVersion: 1,
+              capabilities: ["status.v1", BRIDGE_AGENT_TRANSPORT_CAPABILITY],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch ${url}`));
+    }) as unknown as typeof fetch;
+    const controller = new BridgeTransportController({
+      db,
+      keyring,
+      managementHosts: ["host.docker.internal"],
+      fetchImpl,
+      pollIntervalMs: 0,
+      postApplyPollDelayMs: 0,
+    });
+
+    await expect(
+      controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "WYTUNNEL_FEC_UNSUPPORTED" });
+    expect(posts).toEqual([]);
+    expect(auditInserts).toEqual([]);
   });
 
   it("rolls back to frpc when bridge apply_wytunnel fails after stop_frpc", async () => {
@@ -538,6 +761,9 @@ describe("BridgeTransportController", () => {
             { status: 200 },
           ),
         );
+      }
+      if (url.endsWith("/v1/status")) {
+        return Promise.resolve(new Response(JSON.stringify(agentStatus()), { status: 200 }));
       }
       return Promise.resolve(new Response("{}", { status: 503 }));
     }) as unknown as typeof fetch;

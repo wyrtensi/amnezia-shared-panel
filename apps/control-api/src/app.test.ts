@@ -2590,6 +2590,24 @@ describe("bridge registry routes", () => {
     await app.close();
   });
 
+  it("passes on only the WyTunnel settings a transport PATCH names", async () => {
+    const { service, admin, app } = await adminApp();
+    const patch = (payload: Record<string, unknown>) =>
+      app.inject({
+        method: "PATCH",
+        url: `/api/admin/vpn-bridge-routes/${routeId}/transport`,
+        headers: { "x-dev-user-email": admin.email },
+        payload,
+      });
+    expect((await patch({ transportConfig: { keepaliveSec: 30 } })).statusCode).toBe(200);
+    expect(service.updateBridgeRouteTransport).toHaveBeenCalledExactlyOnceWith(admin, routeId, {
+      transportConfig: { keepaliveSec: 30 },
+    });
+    expect((await patch({ transportConfig: { fec: { k: 100, m: 20 } } })).statusCode).toBe(400);
+    expect(service.updateBridgeRouteTransport).toHaveBeenCalledTimes(1);
+    await app.close();
+  });
+
   it("requires the revision when a node PATCH names a route", async () => {
     const { service, admin, app } = await adminApp();
     const response = await app.inject({

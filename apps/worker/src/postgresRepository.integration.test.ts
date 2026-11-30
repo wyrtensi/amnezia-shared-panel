@@ -18,6 +18,7 @@ import {
   nodeReachabilityState,
   nodeServiceCheckResults,
   nodeServiceChecks,
+  nodeEgressIps,
   nodeVpnEndpoints,
   nodes,
   peerCurrent,
@@ -476,6 +477,50 @@ describe("PostgresWorkerRepository outbox leases", () => {
         remaining,
         { ...primary, ordinal: 5, revision: 4, ...noEvidence },
       ]);
+  });
+
+  runDatabaseTest("promotes the enabled variant of the new address and leaves the disabled one off", async () => {
+    if (!database || !repository) return;
+    const { node } = await seedTelemetryKey();
+    const [, enabled, disabled] = await database.db.insert(nodeVpnEndpoints).values([
+      { nodeId: node.id, ordinal: 1, address: "192.0.2.10", name: "Old primary" },
+      { nodeId: node.id, ordinal: 2, address: "192.0.2.20", name: "v1", variantOrdinal: 1 },
+      { nodeId: node.id, ordinal: 3, address: "192.0.2.20", name: "v2", variantOrdinal: 2, enabled: false,
+        egressIpId: (await database.db.insert(nodeEgressIps)
+          .values({ nodeId: node.id, ipv4: "198.51.100.20" }).returning())[0]?.id ?? null },
+    ]).returning();
+    if (!enabled || !disabled) throw new Error("Missing endpoint fixtures");
+    await repository.recordNodeSnapshot({
+      ...metricsSnapshot(node.id, new Date("2026-08-20T08:00:00.000Z"), 0.1),
+      publicHost: "192.0.2.20",
+      publicIp: "192.0.2.20",
+    });
+    const rows = await database.db.select().from(nodeVpnEndpoints).where(eq(nodeVpnEndpoints.nodeId, node.id));
+    expect(rows.find((row) => row.id === enabled.id)).toMatchObject({ ordinal: 1, enabled: true });
+    expect(rows.find((row) => row.id === disabled.id)).toMatchObject({ ordinal: 3, enabled: false });
+  });
+
+  runDatabaseTest("syncs host egress when a routed node's address moves, even with checks off", async () => {
+    if (!database || !repository) return;
+    const { node } = await seedTelemetryKey();
+    const syncJobs = async () => (await database.db.select({ id: jobOutbox.id }).from(jobOutbox).where(and(
+      eq(jobOutbox.type, "node.sync-egress"),
+      sql`${jobOutbox.payload}->>'nodeId' = ${node.id}`,
+    ))).length;
+    const report = (minute: number, address: string) => repository.recordNodeSnapshot({
+      ...metricsSnapshot(node.id, new Date(`2026-08-20T08:0${minute}:00.000Z`), 0.1),
+      publicHost: address,
+      publicIp: address,
+    });
+    await report(0, "192.0.2.10");
+    await report(1, "192.0.2.20");
+    expect(await syncJobs()).toBe(0);
+    await database.db.update(nodes).set({ egressMode: "routed", reachabilityEnabled: false })
+      .where(eq(nodes.id, node.id));
+    await report(2, "192.0.2.20");
+    expect(await syncJobs()).toBe(0);
+    await report(3, "192.0.2.30");
+    expect(await syncJobs()).toBe(1);
   });
 
   runDatabaseTest(
@@ -2912,6 +2957,32 @@ describe("PostgresWorkerRepository egress mode switch and drift alerts", () => {
     if (!node) throw new Error("seed failed");
     return node;
   };
+
+  runDatabaseTest("a completed egress mode switch resets evidence but keeps an open incident", async () => {
+    if (!database || !repository) return;
+    const node = await seedEgressNode({ egressMode: "masquerade", egressModeState: "switching" });
+    const openedAt = new Date("2026-08-20T07:00:00.000Z");
+    const [endpoint] = await database.db.insert(nodeVpnEndpoints).values({
+      nodeId: node.id, ordinal: 1, address: "192.0.2.10", name: "Primary",
+      probeStatus: "failed", probeConsecutiveFailures: 3, probeFailingSince: openedAt,
+      probeAlertedAt: openedAt, probeAlertKind: "node",
+    }).returning();
+    const [job] = await database.db.insert(jobOutbox).values({
+      type: "node.switch-egress-mode",
+      deduplicationKey: `switch:${randomUUID()}`,
+      payload: { nodeId: node.id, mode: "routed" },
+    }).returning();
+    if (!endpoint || !job) throw new Error("Missing fixtures");
+    await repository.completeNodeEgressModeSwitch({
+      jobId: job.id, nodeId: node.id, mode: "routed", previousMode: "masquerade",
+      state: "idle", message: null, observedAt: new Date("2026-08-20T08:00:00.000Z"),
+    });
+    expect((await database.db.select().from(nodeVpnEndpoints).where(eq(nodeVpnEndpoints.id, endpoint.id)))[0])
+      .toMatchObject({
+        probeStatus: null, probeConsecutiveFailures: 0, probeFailingSince: null,
+        revision: endpoint.revision + 1, probeAlertedAt: openedAt, probeAlertKind: "node",
+      });
+  });
 
   runDatabaseTest("completeNodeEgressModeSwitch preserves previousMode on failure and failJob exits switching", async () => {
     if (!database || !repository) return;

@@ -658,6 +658,127 @@ test("missing stock helper scripts are installed even when compose.yaml did not 
   assert.equal(await readFile(join(f.nodeDir, "scripts", "awg3-geometry.sh"), "utf8"), "#!/bin/sh\necho geom\n");
 });
 
+const COMMON_GROUP = [
+  "common.sh", "backup.sh", "deploy.sh", "install-egressd.sh", "install-host-services.sh",
+  "preflight.sh", "rollback.sh", "set-capacity.sh", "switch-egress-mode.sh",
+];
+const body = (name, version) => `#!/bin/sh\necho ${name} ${version}\n`;
+const groupFixture = async (t, { local = {}, health } = {}) => {
+  const shipped = (version) =>
+    Object.fromEntries([...COMMON_GROUP, "cotenants.sh"].map((name) => [name, body(name, version)]));
+  const f = await fixture({
+    ...(health ? { health } : {}),
+    shipped: {
+      [OLD_DIGEST]: { "compose.yaml": COMPOSE_V1, ...shipped("v1") },
+      [NEW_DIGEST]: { "compose.yaml": COMPOSE_V1, ...shipped("v2") },
+    },
+  });
+  t.after(f.cleanup);
+  await mkdir(join(f.nodeDir, "scripts"), { recursive: true });
+  // As on an older node: no switch script yet.
+  for (const name of ["common.sh", "backup.sh", "cotenants.sh"]) {
+    await writeFile(join(f.nodeDir, "scripts", name), local[name] ?? body(name, "v1"), { mode: 0o755 });
+  }
+  await f.request({ id: "req-group", image: NEW_IMAGE });
+  return { ...f, script: (name) => readFile(join(f.nodeDir, "scripts", name), "utf8") };
+};
+
+test("scripts that source common.sh are updated together with it", executing, async (t) => {
+  const f = await groupFixture(t);
+  const run = f.run();
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  for (const name of COMMON_GROUP) assert.equal(await f.script(name), body(name, "v2"));
+});
+
+test("a local edit to one of them holds back the whole set, including new scripts", executing, async (t) => {
+  const edited = "#!/bin/sh\necho my own common\n";
+  const f = await groupFixture(t, { local: { "common.sh": edited } });
+  const run = f.run();
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(await f.script("common.sh"), edited);
+  assert.equal(await f.script("backup.sh"), body("backup.sh", "v1"));
+  assert.equal(await exists(join(f.nodeDir, "scripts", "switch-egress-mode.sh")), false);
+  assert.equal(await f.script("cotenants.sh"), body("cotenants.sh", "v2"), "unrelated scripts still update");
+  assert.match(run.stdout + run.stderr + (await readFile(join(f.spool, "update.log"), "utf8").catch(() => "")),
+    /holding back .*scripts\/switch-egress-mode\.sh/);
+});
+
+test("the common.sh released before shipped scripts counts as unmodified", executing, async () => {
+  const updater = await readFile(scriptPath, "utf8");
+  const fn = /^is_known_stock_script\(\) \{\n[\s\S]*?^\}\n/m.exec(updater)?.[0];
+  assert.ok(fn);
+  const known = (hash) =>
+    spawnSync("bash", ["-c", `${fn}\nis_known_stock_script scripts/common.sh ${hash}`]).status === 0;
+  assert.equal(known("2454f007af3427e71eff1ae92a0f4b93d509aefa7c3ab483a66c26a019b4248a"), true);
+  assert.equal(known("0".repeat(64)), false);
+});
+
+test("the common.sh set lists every managed script that sources it", async () => {
+  const updater = await readFile(scriptPath, "utf8");
+  const list = (name) =>
+    new RegExp(`^${name}=\\(\\n([\\s\\S]*?)^\\)`, "m").exec(updater)?.[1].trim().split(/\s+/) ?? [];
+  const sourcing = [];
+  for (const rel of list("MANAGED_SCRIPTS").filter((entry) => entry.startsWith("scripts/"))) {
+    const text = await readFile(new URL(`../${rel}`, import.meta.url), "utf8");
+    if (rel === "scripts/common.sh" || /^\. "\$SCRIPT_DIR\/common\.sh"/m.test(text)) sourcing.push(rel);
+  }
+  assert.deepEqual(list("COMMON_SCRIPTS").sort(), sourcing.sort());
+});
+
+test("the node-agent image ships every file the updater manages", async () => {
+  const updater = await readFile(scriptPath, "utf8");
+  const managed = /^MANAGED_SCRIPTS=\(\n([\s\S]*?)^\)/m.exec(updater)[1].trim().split(/\s+/);
+  const dockerfile = await readFile(
+    new URL("../../../services/node-agent/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  const copied = new Set(dockerfile.split(/\s+/));
+  assert.deepEqual(managed.filter((rel) => !copied.has(rel)), []);
+  for (const rel of [
+    "scripts/transport-apply.sh",
+    "scripts/install-transport-applier.sh",
+    "systemd/amnezia-node-transport.service",
+    "systemd/amnezia-node-transport.path",
+  ]) {
+    assert.ok(managed.includes(rel), rel);
+    assert.ok(copied.has(rel), rel);
+  }
+});
+
+test("transport units are added as plain files, kept when edited, and removed on rollback", executing, async (t) => {
+  const unit = "[Unit]\nDescription=Transport\n";
+  const make = (health) =>
+    fixture({
+      health,
+      shipped: {
+        [OLD_DIGEST]: { "compose.yaml": COMPOSE_V1 },
+        [NEW_DIGEST]: {
+          "compose.yaml": COMPOSE_V1,
+          "amnezia-node-transport.service": unit,
+          "amnezia-node-transport.path": unit,
+        },
+      },
+    });
+  const ok = await make("healthy");
+  t.after(ok.cleanup);
+  const units = join(ok.nodeDir, "systemd");
+  await mkdir(units, { recursive: true });
+  await writeFile(join(units, "amnezia-node-transport.path"), "[Unit]\nDescription=Mine\n");
+  await ok.request({ id: "req-units", image: NEW_IMAGE });
+  const run = ok.run();
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(await readFile(join(units, "amnezia-node-transport.service"), "utf8"), unit);
+  assert.equal((await lstat(join(units, "amnezia-node-transport.service"))).mode & 0o777, 0o644);
+  assert.match(await readFile(join(units, "amnezia-node-transport.path"), "utf8"), /Mine/);
+
+  const bad = await make("unhealthy");
+  t.after(bad.cleanup);
+  await bad.request({ id: "req-units-bad", image: NEW_IMAGE });
+  bad.run({ NODE_UPDATE_HEALTH_ATTEMPTS: "1" });
+  assert.equal((await bad.result()).ok, false);
+  assert.equal(await exists(join(bad.nodeDir, "systemd", "amnezia-node-transport.service")), false);
+});
+
 test("missing systemd/amnezia-egressd.service is installed into node dir and removed on rollback", executing, async (t) => {
   const unitV2 = "[Unit]\nDescription=Test egressd\n[Service]\nExecStart=/usr/local/bin/amnezia-egressd\n";
   const f = await fixture({

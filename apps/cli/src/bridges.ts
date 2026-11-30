@@ -1260,6 +1260,7 @@ type ApplyRouteTransportResultView = {
   mode: "apply" | "stop";
   nodeTargetIp: string;
   rolledBack?: boolean;
+  connected?: boolean | null;
   steps: Array<{
     target: "bridge" | "node";
     action: string;
@@ -1282,6 +1283,9 @@ function printApplySteps(result: ApplyRouteTransportResultView): void {
       (result.nodeTargetIp ? ` (node target ${result.nodeTargetIp})` : "") +
       (result.rolledBack ? " [ROLLED BACK to frpc]" : ""),
   );
+  if (result.connected === false) {
+    console.log("  warning: applied, but not connected yet; check the route status");
+  }
   for (const step of result.steps) {
     console.log(
       `  [${step.ok ? "ok" : "FAIL"}] ${step.target}:${step.action} (${step.durationMs}ms): ${step.message}`,

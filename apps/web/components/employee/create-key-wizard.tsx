@@ -136,6 +136,17 @@ export type CreateKeyPayload = {
   awgMtu?: number;
 };
 
+/**
+ * The address a new key asks for. The control API refuses any address while
+ * the policy turns server selection off, so none is sent then.
+ */
+export const requestedEndpointId = (
+  allowNodeSelection: boolean | undefined,
+  protocol: ProtocolKind,
+  option: { endpointId: string | null } | undefined,
+): string | null =>
+  allowNodeSelection && protocol === "awg3" ? (option?.endpointId ?? null) : null;
+
 export function CreateKeyWizard({
   open,
   onOpenChange,
@@ -269,7 +280,7 @@ export function CreateKeyWizard({
   }, [open, canPickNode, nodeId, flatOptions, quotaByNode]);
 
   const selectedNode = nodes.find((node) => node.id === nodeId) ?? nodes[0];
-  const endpointId = protocol === "awg3" ? (selectedOption?.endpointId ?? null) : null;
+  const endpointId = requestedEndpointId(me.policy.allowNodeSelection, protocol, selectedOption);
   const selectedFull =
     canPickNode && selectedNode
       ? (quotaByNode.get(selectedNode.id)?.full ?? false)

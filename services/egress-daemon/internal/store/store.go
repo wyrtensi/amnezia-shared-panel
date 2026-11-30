@@ -15,6 +15,8 @@ const maxStateFileBytes = 4 * 1024 * 1024
 // Store manages atomic persistence of DesiredState on the host filesystem.
 type Store struct {
 	path string
+	// memoryPending holds pending flushes when no path is configured.
+	memoryPending []string
 }
 
 // New creates a Store backed by path (e.g. /etc/amnezia-egress/state.json).
@@ -71,19 +73,24 @@ func (s *Store) Save(state types.DesiredState) error {
 	if err := types.NormalizeAndValidateDesiredState(&state); err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create state dir: %w", err)
-	}
-	if info, err := os.Lstat(s.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to write through symlink state file: %s", s.path)
-	}
-
 	encoded, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state JSON: %w", err)
 	}
 	encoded = append(encoded, '\n')
+
+	return writeFileAtomic(s.path, encoded)
+}
+
+// writeFileAtomic replaces path with a 0600 file inside a 0700 directory.
+func writeFileAtomic(path string, encoded []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create state dir: %w", err)
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write through symlink state file: %s", path)
+	}
 
 	tmp, err := os.CreateTemp(dir, ".state-*.json.tmp")
 	if err != nil {
@@ -112,9 +119,61 @@ func (s *Store) Save(state types.DesiredState) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp state file: %w", err)
 	}
-	if err := os.Rename(tmpName, s.path); err != nil {
+	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("rename state file: %w", err)
 	}
 	cleanup = false
 	return nil
+}
+
+func (s *Store) pendingFlushPath() string {
+	return s.path + ".pending-flush"
+}
+
+// LoadPendingFlush returns the conntrack sources still waiting to be flushed.
+// They live beside the state file, so the DesiredState format is unchanged.
+func (s *Store) LoadPendingFlush() ([]string, error) {
+	if s.path == "" {
+		return append([]string(nil), s.memoryPending...), nil
+	}
+	path := s.pendingFlushPath()
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat pending flush file: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxStateFileBytes {
+		return nil, fmt.Errorf("pending flush file is not a regular file of a valid size: %s", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read pending flush file: %w", err)
+	}
+	var pending []string
+	if err := json.Unmarshal(raw, &pending); err != nil {
+		return nil, fmt.Errorf("parse pending flush file: %w", err)
+	}
+	return pending, nil
+}
+
+// SavePendingFlush atomically replaces the pending sources; none removes the file.
+func (s *Store) SavePendingFlush(pending []string) error {
+	if s.path == "" {
+		s.memoryPending = append([]string(nil), pending...)
+		return nil
+	}
+	path := s.pendingFlushPath()
+	if len(pending) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove pending flush file: %w", err)
+		}
+		return nil
+	}
+	encoded, err := json.Marshal(pending)
+	if err != nil {
+		return fmt.Errorf("marshal pending flush: %w", err)
+	}
+	return writeFileAtomic(path, append(encoded, '\n'))
 }

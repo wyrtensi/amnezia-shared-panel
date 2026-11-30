@@ -6,11 +6,14 @@ import type { AdminNode } from "@/components/admin/admin-data";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { messages } from "@/lib/i18n/messages";
 import {
+  currentVerifyResult,
   formatSubnetProximityWarning,
   NodeTopologyDialog,
   NodeTopologyDialogBody,
   parseOptionalRoutingTableId,
   summarizeNodeEgress,
+  variantChanges,
+  type VariantForm,
 } from "./node-topology-dialog";
 
 const tRu = (key: string, vars?: Record<string, string | number>): string => {
@@ -149,6 +152,53 @@ const makeNode = (over: Partial<AdminNode> = {}): AdminNode => ({
     },
   ],
   ...over,
+});
+
+describe("variantChanges", () => {
+  const original: VariantForm = {
+    entryName: "Amsterdam",
+    customName: "",
+    egressIpId: "ip-1",
+    enabledProtocols: null,
+    egressAutoRotateEnabled: true,
+    egressAutoRotatePoolIds: ["ip-1", "ip-2"],
+  };
+
+  it("sends only the name for a rename, so a newer exit is kept", () => {
+    expect(variantChanges(original, { ...original, customName: " Fast " }, false)).toEqual({
+      customName: "Fast",
+    });
+    expect(variantChanges(original, { ...original }, false)).toEqual({});
+  });
+
+  it("sends deliberate changes, including back to the default exit", () => {
+    expect(variantChanges(original, { ...original, egressIpId: null }, false)).toEqual({
+      egressIpId: null,
+    });
+    expect(
+      variantChanges(original, { ...original, enabledProtocols: ["awg3"] }, false),
+    ).toEqual({ enabledProtocols: ["awg3"] });
+    expect(variantChanges(original, { ...original, egressAutoRotateEnabled: false }, false)).toEqual({
+      egressAutoRotateEnabled: false,
+      egressAutoRotatePoolIds: ["ip-1", "ip-2"],
+    });
+  });
+
+  it("always names the group it renames", () => {
+    expect(variantChanges(original, { ...original }, true)).toEqual({
+      entryName: "Amsterdam",
+      renameEntryGroup: true,
+    });
+  });
+});
+
+describe("currentVerifyResult", () => {
+  it("hides a result measured for the exit's previous IP", () => {
+    const results = { "ip-1": { egressIpv4: "198.51.100.20" } };
+    expect(currentVerifyResult(results, { id: "ip-1", ipv4: "198.51.100.20" })).toBeDefined();
+    expect(currentVerifyResult(results, { id: "ip-1", ipv4: "198.51.100.21" })).toBeUndefined();
+    expect(currentVerifyResult(results, { id: "ip-2", ipv4: "198.51.100.20" })).toBeUndefined();
+  });
 });
 
 describe("summarizeNodeEgress & NodeTopologyDialog", () => {

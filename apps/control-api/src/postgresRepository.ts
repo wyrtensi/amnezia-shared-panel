@@ -204,6 +204,7 @@ import {
   type Database,
   type EncryptionKeyring,
 } from "@amnezia/db";
+import { countEndpointKeys } from "./endpointKeyCounts.js";
 import type { NodeEgressVerifyTarget } from "./nodeEgressVerifier.js";
 import {
   configRefreshToken,
@@ -2176,6 +2177,7 @@ export class PostgresControlRepository implements ControlRepository {
         .select({
           id: nodes.id, protocol: nodes.protocol, capabilities: nodes.capabilities,
           awgGenerator: nodes.awgGenerator, awgMtu: nodes.awgMtu, reachabilityEnabled: nodes.reachabilityEnabled,
+          egressMode: nodes.egressMode, egressDefaultIpId: nodes.egressDefaultIpId,
         })
         .from(nodes)
         .where(eq(nodes.id, nodeId))
@@ -2209,6 +2211,8 @@ export class PostgresControlRepository implements ControlRepository {
       remeasure = checked && (
         generatorChanged || mtuChanged ||
         endpointChange?.remeasure === true ||
+        (current.egressMode === "routed" && request.egressDefaultIpId !== undefined &&
+          request.egressDefaultIpId !== current.egressDefaultIpId) ||
         (request.reachabilityEnabled === true && !current.reachabilityEnabled)
       );
       if (generatorChanged || mtuChanged) {
@@ -2478,7 +2482,22 @@ export class PostgresControlRepository implements ControlRepository {
       const reassigned = await tx
         .update(vpnKeys)
         .set({ endpointId: fallback.id, updatedAt: new Date() })
-        .where(and(eq(vpnKeys.nodeId, nodeId), eq(vpnKeys.endpointId, current.id)))
+        .where(
+          and(
+            eq(vpnKeys.nodeId, nodeId),
+            or(
+              eq(vpnKeys.endpointId, current.id),
+              // A key without an endpoint uses the primary one, and its saved
+              // config still names the address that is being removed.
+              current.ordinal === 1
+                ? and(
+                    isNull(vpnKeys.endpointId),
+                    inArray(vpnKeys.protocol, PROTOCOL_KINDS.filter(protocolSupportsEndpoints)),
+                  )
+                : undefined,
+            ),
+          ),
+        )
         .returning({ id: vpnKeys.id });
       await this.scrubRemovedIdsFromPolicies(tx, new Set([current.id]));
       await tx.delete(nodeVpnEndpoints).where(eq(nodeVpnEndpoints.id, current.id));
@@ -2749,13 +2768,15 @@ export class PostgresControlRepository implements ControlRepository {
     request: Omit<UpdateNodeRequest, "vpnBridgeRouteId" | "expectedVpnEndpointRevision">,
   ) => {
     let previousDefaultIpId: string | null = null;
+    let routed = false;
     if (request.egressDefaultIpId !== undefined) {
       const [existingNode] = await tx
-        .select({ egressDefaultIpId: nodes.egressDefaultIpId })
+        .select({ egressDefaultIpId: nodes.egressDefaultIpId, egressMode: nodes.egressMode })
         .from(nodes)
         .where(eq(nodes.id, nodeId))
         .limit(1);
       previousDefaultIpId = existingNode?.egressDefaultIpId ?? null;
+      routed = existingNode?.egressMode === "routed";
     }
     const changes: Partial<typeof nodes.$inferInsert> = {
       updatedAt: new Date(),
@@ -2883,7 +2904,10 @@ export class PostgresControlRepository implements ControlRepository {
     ) {
       await this.enqueueNodeSyncEgress(tx, nodeId);
     }
+    // Only routed traffic uses the default exit. An open incident stays, so it
+    // still ends with one recovery message and is never alerted twice.
     if (
+      routed &&
       request.egressDefaultIpId !== undefined &&
       request.egressDefaultIpId !== previousDefaultIpId
     ) {
@@ -2898,8 +2922,6 @@ export class PostgresControlRepository implements ControlRepository {
           probeConsecutiveFailures: 0,
           probeFailingSince: null,
           probeDetail: null,
-          probeAlertedAt: null,
-          probeAlertKind: null,
           revision: sql`${nodeVpnEndpoints.revision} + 1`,
         })
         .where(and(eq(nodeVpnEndpoints.nodeId, nodeId), isNull(nodeVpnEndpoints.egressIpId)));
@@ -3778,9 +3800,9 @@ export class PostgresControlRepository implements ControlRepository {
             endpointOrder,
             allowedEndpointSet,
           );
-          if (preferred && preferred.ordinal !== 1) {
-            endpointId = preferred.id;
-          }
+          // The primary is saved explicitly too (as 0072 did for older keys),
+          // so the key does not depend on the host its saved config names.
+          if (preferred) endpointId = preferred.id;
         }
         let vpnBridgeRouteId: string | null = null;
         if (bridgeMode === "route") {
@@ -5153,6 +5175,7 @@ export class PostgresControlRepository implements ControlRepository {
         .select({
           nodeId: vpnKeys.nodeId,
           endpointId: vpnKeys.endpointId,
+          protocol: vpnKeys.protocol,
           state: vpnKeys.state,
         })
         .from(vpnKeys)
@@ -5238,18 +5261,11 @@ export class PostgresControlRepository implements ControlRepository {
         bumpBucket(onlineByEgressIp, exitIp.id, peer.protocol);
       }
     }
-    const assignedByEndpoint = new Map<string, number>();
-    const activeByEndpoint = new Map<string, number>();
-    for (const k of endpointKeyRows) {
-      const ep =
-        (k.endpointId ? endpointById.get(k.endpointId) : undefined) ??
-        primaryEndpointByNode.get(k.nodeId);
-      if (!ep) continue;
-      assignedByEndpoint.set(ep.id, (assignedByEndpoint.get(ep.id) ?? 0) + 1);
-      if (k.state === "active") {
-        activeByEndpoint.set(ep.id, (activeByEndpoint.get(ep.id) ?? 0) + 1);
-      }
-    }
+    const { assigned: assignedByEndpoint, active: activeByEndpoint } = countEndpointKeys(
+      endpointKeyRows,
+      endpointById,
+      primaryEndpointByNode,
+    );
 
     const now = Date.now();
     return nodeRows.map((row) => {
@@ -8584,6 +8600,7 @@ export class PostgresControlRepository implements ControlRepository {
         await tx
           .delete(nodeEgressServiceCheckResults)
           .where(eq(nodeEgressServiceCheckResults.egressIpId, ipId));
+        // An open incident stays, so it still ends with one recovery message.
         const touchedEndpoints = await tx
           .update(nodeVpnEndpoints)
           .set({
@@ -8595,8 +8612,6 @@ export class PostgresControlRepository implements ControlRepository {
             probeConsecutiveFailures: 0,
             probeFailingSince: null,
             probeDetail: null,
-            probeAlertedAt: null,
-            probeAlertKind: null,
             revision: sql`${nodeVpnEndpoints.revision} + 1`,
           })
           .where(

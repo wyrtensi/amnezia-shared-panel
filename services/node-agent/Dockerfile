@@ -89,7 +89,9 @@ COPY --from=deploy \
   scripts/install-capacity-applier.sh \
   scripts/install-egressd.sh \
   scripts/install-host-services.sh \
+  scripts/install-transport-applier.sh \
   scripts/install-wytunnel-node.sh \
+  scripts/transport-apply.sh \
   scripts/set-capacity.sh \
   scripts/switch-egress-mode.sh \
   scripts/common.sh \
@@ -102,6 +104,8 @@ COPY --from=deploy \
   systemd/amnezia-egressd.service \
   systemd/amnezia-node-capacity.service \
   systemd/amnezia-node-agent-update.service \
+  systemd/amnezia-node-transport.service \
+  systemd/amnezia-node-transport.path \
   /opt/node-agent/deploy/systemd/
 
 EXPOSE 4001

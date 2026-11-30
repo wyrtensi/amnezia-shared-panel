@@ -27,6 +27,7 @@ import {
   prepareBridgeRouteRequestSchema,
   publicIpv4Schema,
   updateBridgeRequestSchema,
+  updateBridgeRouteTransportRequestSchema,
   updateNodeRequestSchema,
   WYTUNNEL_DEFAULT_REPO,
   wytunnelReleaseSchema,
@@ -428,6 +429,61 @@ describe("wytunnelTransportConfigSchema handshake mimicry", () => {
         handshakePath: "missing-leading-slash",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("WyTunnel settings in requests", () => {
+  const saved = wytunnelTransportConfigSchema.parse({
+    poolSize: 20,
+    poolRotateIntervalSec: 600,
+    poolRotateDrainSec: 9,
+    keepaliveSec: 40,
+    fec: { k: 20, m: 1 },
+    handshakeMode: "custom",
+    handshakePacketData: "AAAA",
+    ebpfEnabled: false,
+  });
+
+  it("does not materialize defaults in a partial update or prepare request", () => {
+    expect(
+      updateBridgeRouteTransportRequestSchema.parse({ transportConfig: { keepaliveSec: 30 } }),
+    ).toEqual({ transportConfig: { keepaliveSec: 30 } });
+    expect(
+      prepareBridgeRouteRequestSchema.parse({
+        bridgeId: "11111111-1111-4111-8111-111111111111",
+        transportConfig: { keepaliveSec: 30 },
+      }).transportConfig,
+    ).toEqual({ keepaliveSec: 30 });
+  });
+
+  it("changes only the named setting when merged into the saved config", () => {
+    const { transportConfig } = updateBridgeRouteTransportRequestSchema.parse({
+      transportConfig: { keepaliveSec: 30 },
+    });
+    expect(wytunnelTransportConfigSchema.parse({ ...saved, ...transportConfig })).toEqual({
+      ...saved,
+      keepaliveSec: 30,
+    });
+  });
+
+  it("still lets a request turn FEC off", () => {
+    expect(
+      updateBridgeRouteTransportRequestSchema.parse({ transportConfig: { fec: null } }),
+    ).toEqual({ transportConfig: { fec: null } });
+  });
+
+  it("accepts only FEC values both hosts support in new requests", () => {
+    const accepts = (k: number, m: number) =>
+      updateBridgeRouteTransportRequestSchema.safeParse({ transportConfig: { fec: { k, m } } })
+        .success;
+    expect(accepts(64, 16)).toBe(true);
+    expect(accepts(65, 16)).toBe(false);
+    expect(accepts(64, 17)).toBe(false);
+  });
+
+  it("keeps the whole saved config when its FEC is above the request limits", () => {
+    const old = { ...saved, fec: { k: 100, m: 20 } };
+    expect(normalizeWytunnelTransportConfig(old)).toEqual(old);
   });
 });
 

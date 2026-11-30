@@ -107,6 +107,27 @@ describe("overview status strip & attention shelf", () => {
     expect(shelfHtml).toBe("");
   });
 
+  it("never reports a healthy fleet while data is unknown or a bridge is down", () => {
+    const summary = summarizeFleetHealth({
+      overview: null,
+      nodes: [baseNode()],
+      reachability: null,
+      serviceChecks: [],
+      pendingQuotaCount: 0,
+      monitoringUnknown: true,
+    });
+    const render = (over: Partial<typeof summary>) =>
+      renderToStaticMarkup(<OverviewStatusStrip summary={{ ...summary, ...over }} t={t} />);
+
+    expect(render({})).toContain(messages.en["ov.pulse.unknown"]);
+    expect(render({})).not.toContain(messages.en["ov.pulse.allGood"]);
+    expect(render({ monitoringUnknown: false })).toContain(messages.en["ov.pulse.allGood"]);
+
+    const bridgeDown = render({ monitoringUnknown: false, bridgesOnline: 0, bridgesTotal: 1 });
+    expect(bridgeDown).not.toContain(messages.en["ov.pulse.allGood"]);
+    expect(bridgeDown).not.toContain(messages.en["ov.pulse.unknown"]);
+  });
+
   it("collects modeDrift, missing_ip exits, pre-alerts, deduplicated service failures, and renders clickable links", () => {
     const summary = summarizeFleetHealth({
       overview: {

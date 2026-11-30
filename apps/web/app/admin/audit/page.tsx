@@ -171,32 +171,32 @@ const EXACT: Record<string, { textKey: string; tone: Tone }> = {
     textKey: "audit.exact.admin.nodes.reconcile",
     tone: "neutral",
   },
-  "node.egress_ip_added": {
-    textKey: "audit.exact.node.egress_ip_added",
+  "node.egress_created": {
+    textKey: "audit.exact.node.egress_created",
     tone: "success",
   },
-  "node.egress_ip_updated": {
-    textKey: "audit.exact.node.egress_ip_updated",
+  "node.egress_updated": {
+    textKey: "audit.exact.node.egress_updated",
     tone: "neutral",
   },
-  "node.egress_ip_removed": {
-    textKey: "audit.exact.node.egress_ip_removed",
+  "node.egress_deleted": {
+    textKey: "audit.exact.node.egress_deleted",
     tone: "warning",
   },
-  "node.egress_ip_swapped": {
-    textKey: "audit.exact.node.egress_ip_swapped",
+  "node.egress_swapped": {
+    textKey: "audit.exact.node.egress_swapped",
     tone: "warning",
   },
-  "node.egress_mode_switch_requested": {
-    textKey: "audit.exact.node.egress_mode_switch_requested",
+  "node.egress_mode_requested": {
+    textKey: "audit.exact.node.egress_mode_requested",
     tone: "warning",
   },
   "node.egress_mode_adopted": {
     textKey: "audit.exact.node.egress_mode_adopted",
     tone: "success",
   },
-  "vpn_key.endpoint_reassigned": {
-    textKey: "audit.exact.vpn_key.endpoint_reassigned",
+  "admin.keys.endpoint_reassigned": {
+    textKey: "audit.exact.admin.keys.endpoint_reassigned",
     tone: "neutral",
   },
 };

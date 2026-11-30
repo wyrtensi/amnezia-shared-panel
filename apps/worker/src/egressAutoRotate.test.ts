@@ -76,6 +76,27 @@ describe("shouldTriggerEgressAutoRotate", () => {
     ).toBe(false);
   });
 
+  it("retries the first rotation while the alert stays open", () => {
+    const trigger = (over: { massFailure?: boolean; consecutiveFailures?: number } = {}) =>
+      shouldTriggerEgressAutoRotate({
+        massFailure: over.massFailure ?? false,
+        nodeEgressMode: "routed",
+        endpoint: { enabled: true, egressAutoRotateEnabled: true, egressAutoRotatedAt: null },
+        outcome: {
+          status: "failed",
+          state: {
+            consecutiveFailures: over.consecutiveFailures ?? 3,
+            alertedAt: new Date(now.getTime() - 10 * 60_000),
+          },
+        },
+        failThreshold: 2,
+        now,
+      });
+    expect(trigger()).toBe(true);
+    expect(trigger({ massFailure: true })).toBe(false);
+    expect(trigger({ consecutiveFailures: 1 })).toBe(false);
+  });
+
   it("supports chained rotation after cooldown when an ongoing incident fails again", () => {
     const earlierAlert = new Date(now.getTime() - 10 * 60_000);
     const withinCooldown = new Date(now.getTime() - 10_000);

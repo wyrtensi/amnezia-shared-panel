@@ -109,6 +109,7 @@ export const hostNetworkReportSchema = {
         },
       },
     },
+    ipv4AddressesTruncated: { type: "boolean" },
     exits: {
       type: "array",
       items: {

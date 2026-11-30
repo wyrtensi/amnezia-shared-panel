@@ -132,6 +132,10 @@ if [ -e "$restored_egress_state" ]; then
     -e "JSON.parse(require('fs').readFileSync('/egress/state.json','utf8'))"
 fi
 
+# The safety backup triggers cleanup, which must not remove the archive being
+# restored: it is the only way to retry if this rollback fails.
+# shellcheck disable=SC2034
+PROTECTED_BACKUP="$archive"
 safety_backup=''
 if [ -s "$STATE_DIR/awg0.conf" ] || [ -s "$STATE_DIR_AWG3/awg0.conf" ]; then
   safety_backup="$(create_backup 0)" || fail "could not create pre-rollback safety backup"

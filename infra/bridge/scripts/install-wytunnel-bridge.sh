@@ -13,7 +13,7 @@
 set -euo pipefail
 
 WYTUNNEL_REPO="${WYTUNNEL_REPO:-wyrtensi/wytunnel}"
-WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.1.1}"
+WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.2.0}"
 WYTUNNEL_SHA256="${WYTUNNEL_SHA256:-}"
 WYTUNNEL_BIN="${WYTUNNEL_BIN:-/usr/local/bin/wytunnel_client}"
 WYTUNNEL_OPT_DIR="${WYTUNNEL_OPT_DIR:-/opt/amnezia-wytunnel}"
@@ -22,6 +22,7 @@ RUN_DIR="${WYTUNNEL_RUN_DIR:-/run/amnezia-wytunnel}"
 FW_HELPER="${WYTUNNEL_FW_HELPER:-/usr/local/libexec/amnezia-wytunnel-bridge-fw.sh}"
 SYSTEMD_DIR="${WYTUNNEL_SYSTEMD_DIR:-/etc/systemd/system}"
 TMPFILES_DIR="${WYTUNNEL_TMPFILES_DIR:-/etc/tmpfiles.d}"
+PROC_DIR="${WYTUNNEL_PROC_DIR:-/proc}"
 TOGGLE_FRPS_SCRIPT="${WYTUNNEL_TOGGLE_FRPS:-$(cd "$(dirname "$0")" && pwd)/toggle-frps.sh}"
 
 ROUTE_ID=""
@@ -78,7 +79,7 @@ Options:
   --no-ebpf                       Disable eBPF NIC offload in direct mode
   --wan-if <iface>                Override detected outbound WAN interface
   --repo <owner/repo>             GitHub repository for releases (default: wyrtensi/wytunnel)
-  --version <tag>                 WyTunnel release tag (default: v0.1.1)
+  --version <tag>                 WyTunnel release tag (default: v0.2.0)
   --sha256 <hex>                  Expected SHA-256 of release tarball (else fetched from SHA256SUMS)
   --binary-dir <dir>              Install wytunnel_client from local directory
   --download-only                 Stage & verify wytunnel_client binary without touching units
@@ -342,8 +343,13 @@ elif [ -e "$WYTUNNEL_BIN" ]; then
   PREV_BIN_TARGET="$WYTUNNEL_BIN"
 fi
 
+# The versioned binary this run uses; install_binary sets it.
+target_bin=""
+
+# Downloads the binary without making it live: staging must not change what the
+# next restart of a route runs, and must leave apply a change to detect.
 install_binary() {
-  local version_dir target_bin expected_sha actual_sha arch tarball base_url tmp_bin tmp_link
+  local version_dir expected_sha actual_sha arch tarball base_url tmp_bin tmp_link
   mkdir -p "$(dirname -- "$WYTUNNEL_BIN")" "$WYTUNNEL_OPT_DIR"
 
   if [ -n "$BINARY_DIR" ]; then
@@ -355,12 +361,6 @@ install_binary() {
       tmp_bin="$(mktemp "${version_dir}/.wytunnel_client.XXXXXX")"
       install -m 0755 "${BINARY_DIR}/wytunnel_client" "$tmp_bin"
       mv -f "$tmp_bin" "$target_bin"
-      BINARY_CHANGED=1
-    fi
-    if [ "$PREV_BIN_TARGET" != "$target_bin" ]; then
-      tmp_link="$(mktemp "$(dirname -- "$WYTUNNEL_BIN")/.wytunnel_client.link.XXXXXX")"
-      ln -sf "$target_bin" "$tmp_link"
-      mv -Tf "$tmp_link" "$WYTUNNEL_BIN"
       BINARY_CHANGED=1
     fi
     return
@@ -376,12 +376,6 @@ install_binary() {
   target_bin="${version_dir}/wytunnel_client"
   if [ -x "$target_bin" ] && [ -f "${target_bin}.sha256" ]; then
     if [ -z "$WYTUNNEL_SHA256" ] || [ "$(tr 'A-F' 'a-f' <"${target_bin}.sha256")" = "$(printf '%s' "$WYTUNNEL_SHA256" | tr 'A-F' 'a-f')" ]; then
-      if [ "$PREV_BIN_TARGET" != "$target_bin" ]; then
-        tmp_link="$(mktemp "$(dirname -- "$WYTUNNEL_BIN")/.wytunnel_client.link.XXXXXX")"
-        ln -sf "$target_bin" "$tmp_link"
-        mv -Tf "$tmp_link" "$WYTUNNEL_BIN"
-        BINARY_CHANGED=1
-      fi
       return
     fi
   fi
@@ -413,11 +407,69 @@ install_binary() {
   install -m 0755 "${TMP_WORK}/wytunnel_client" "$tmp_bin"
   mv -f "$tmp_bin" "$target_bin"
   printf '%s\n' "$expected_sha" | atomic_write "${target_bin}.sha256" 0644
-
-  tmp_link="$(mktemp "$(dirname -- "$WYTUNNEL_BIN")/.wytunnel_client.link.XXXXXX")"
-  ln -sf "$target_bin" "$tmp_link"
-  mv -Tf "$tmp_link" "$WYTUNNEL_BIN"
   BINARY_CHANGED=1
+}
+
+activate_binary() {
+  local tmp_link saved
+  # A regular file is about to be replaced by the link, so keep a copy: rolling
+  # back to its own path would leave a link that points to itself.
+  if [ -f "$WYTUNNEL_BIN" ] && [ ! -L "$WYTUNNEL_BIN" ]; then
+    saved="${WYTUNNEL_OPT_DIR}/previous/$(basename -- "$WYTUNNEL_BIN")"
+    mkdir -p "$(dirname -- "$saved")"
+    cp -pf -- "$WYTUNNEL_BIN" "${saved}.new"
+    mv -f -- "${saved}.new" "$saved"
+    PREV_BIN_TARGET="$saved"
+  fi
+  if [ "$PREV_BIN_TARGET" != "$(readlink -f -- "$target_bin")" ]; then
+    tmp_link="$(mktemp "$(dirname -- "$WYTUNNEL_BIN")/.wytunnel_client.link.XXXXXX")"
+    ln -sf "$target_bin" "$tmp_link"
+    mv -Tf "$tmp_link" "$WYTUNNEL_BIN"
+    BINARY_CHANGED=1
+  fi
+}
+
+# Whether the service's process was started from target_bin. The link alone
+# cannot tell: it may have moved without a restart.
+runs_target_binary() {
+  local pid
+  pid="$(systemctl show -p MainPID --value "$1" 2>/dev/null || true)"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  [ "$(readlink -- "${PROC_DIR}/${pid}/exe" 2>/dev/null)" = "$(readlink -f -- "$target_bin")" ]
+}
+
+route_healthy() {
+  local service="$1" sock_path="${RUN_DIR}/client-$2.sock"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if systemctl is-active --quiet "$service" && [ -S "$sock_path" ]; then
+      if curl -fsS --max-time 2 --unix-socket "$sock_path" http://localhost/status 2>/dev/null | grep -Fq '"role":"client"'; then
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# Other routes restarted onto the new binary, for the rollback.
+RESTARTED_SERVICES=()
+
+# All routes run the same binary, so each one still on an old version is
+# restarted and checked in turn. This briefly interrupts that route.
+update_other_routes() {
+  local service route_id
+  while read -r service; do
+    [[ "$service" =~ ^amnezia-wytunnel-client@([0-9a-f-]+)\.service$ ]] || continue
+    route_id="${BASH_REMATCH[1]}"
+    if [ "$service" = "$SERVICE_NAME" ] || runs_target_binary "$service"; then
+      continue
+    fi
+    RESTARTED_SERVICES+=("$service")
+    if ! systemctl restart "$service" || ! route_healthy "$service" "$route_id"; then
+      echo "Error: WyTunnel route ${route_id} failed on the new binary" >&2
+      return 1
+    fi
+  done < <(systemctl list-units --plain --no-legend --state=active 'amnezia-wytunnel-client@*.service' 2>/dev/null | awk '{print $1}')
 }
 
 install_binary
@@ -431,6 +483,8 @@ if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
   echo "WyTunnel bridge client ${WYTUNNEL_VERSION} staged."
   exit 0
 fi
+
+activate_binary
 
 SERVICE_NAME="amnezia-wytunnel-client@${ROUTE_ID}.service"
 ENV_FILE="${ETC_DIR}/${ROUTE_ID}.env"
@@ -461,27 +515,47 @@ if [ "$ACTION" = "meta" ]; then
 fi
 ROLE="${2:?bridge}"
 ROUTE_ID="${3:?}"
-TUN_IF="${4:?}"
-TUN_PEER="${5:?}"
-PEER_IP="${6:?}"
-TRANSPORT_PORT="${7:?}"
-WAN_IF="${8:?}"
 COMMENT="amnezia-wt-${ROUTE_ID}"
+shift 3
+[ "$ROLE" = "bridge" ] || exit 0
+
+# One rule per line, for the 5 settings of a route. No field contains spaces.
+route_rules() {
+  local tun_if="$1" tun_peer="$2" peer_ip="$3" port="$4" wan_if="$5"
+  echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j MASQUERADE -m comment --comment ${COMMENT}"
+  echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --dport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
+  echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --sport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
+}
 
 del_rule() {
   local table="$1"; shift
   while iptables -w 5 -t "$table" -D "$@" 2>/dev/null; do :; done
 }
 
-if [ "$ROLE" = "bridge" ]; then
-  del_rule nat POSTROUTING -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -o "$WAN_IF" -j MASQUERADE -m comment --comment "$COMMENT"
-  del_rule filter FORWARD -i "$TUN_IF" -o "$WAN_IF" -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -p tcp --dport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-  del_rule filter FORWARD -i "$WAN_IF" -o "$TUN_IF" -s "${PEER_IP}/32" -d "${TUN_PEER}/32" -p tcp --sport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-  if [ "$ACTION" = "up" ]; then
-    iptables -w 5 -t nat -I POSTROUTING 1 -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -o "$WAN_IF" -j MASQUERADE -m comment --comment "$COMMENT"
-    iptables -w 5 -I FORWARD 1 -i "$TUN_IF" -o "$WAN_IF" -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -p tcp --dport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-    iptables -w 5 -I FORWARD 1 -i "$WAN_IF" -o "$TUN_IF" -s "${PEER_IP}/32" -d "${TUN_PEER}/32" -p tcp --sport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-  fi
+if [ "$ACTION" = "prune" ]; then
+  # prune <old settings> <current settings>: removes the rules only the old
+  # settings use. A rule both use is never deleted, not even for a moment.
+  [ "$#" -eq 10 ] || exit 2
+  current="$(route_rules "${@:6:5}")"
+  while read -r rule; do
+    if ! grep -Fxq -e "$rule" <<<"$current"; then
+      read -ra args <<<"$rule"
+      del_rule "${args[@]}"
+    fi
+  done < <(route_rules "${@:1:5}")
+  exit 0
+fi
+
+[ "$#" -eq 5 ] || exit 2
+while read -r rule; do
+  read -ra args <<<"$rule"
+  del_rule "${args[@]}"
+done < <(route_rules "$@")
+if [ "$ACTION" = "up" ]; then
+  while read -r rule; do
+    read -ra args <<<"$rule"
+    iptables -w 5 -t "${args[0]}" -I "${args[1]}" 1 "${args[@]:2}"
+  done < <(route_rules "$@")
 fi
 FWEOF
 
@@ -539,6 +613,23 @@ if [ ! -f "$ENV_FILE" ] || ! cmp -s "$NEW_ENV" "$ENV_FILE"; then
   CONFIG_CHANGED=1
 fi
 
+# Removes the firewall rules that only the settings in $1 use, not those in $2.
+# systemd reads the env file again to stop a route, so after a settings change
+# the stop uses the new settings and leaves the old rules behind.
+prune_rules() {
+  local file key value settings=()
+  for file in "$1" "$2"; do
+    for key in TUN_NAME TUN_PEER NODE_IP TRANSPORT_PORT WAN_IF; do
+      value="$(sed -n "s/^${key}=//p" "$file" | tail -n 1)"
+      # Incomplete settings cannot be compared safely, so keep every rule.
+      [ -n "$value" ] || return 0
+      settings+=("$value")
+    done
+  done
+  "$FW_HELPER" prune bridge "$ROUTE_ID" "${settings[@]}" ||
+    echo "Warning: could not remove old firewall rules of WyTunnel route ${ROUTE_ID}" >&2
+}
+
 rollback_bridge_route() {
   echo "Error: WyTunnel route ${ROUTE_ID} failed health verification; rolling back..." >&2
   [ -f "$OLD_ENV_BAK" ] && atomic_write "$ENV_FILE" 0640 <"$OLD_ENV_BAK" || true
@@ -550,14 +641,18 @@ rollback_bridge_route() {
   systemctl daemon-reload || true
   if [ -f "$OLD_ENV_BAK" ]; then
     systemctl restart "$SERVICE_NAME" || true
+    prune_rules "$NEW_ENV" "$ENV_FILE"
   else
     systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
   fi
+  for service in ${RESTARTED_SERVICES[@]+"${RESTARTED_SERVICES[@]}"}; do
+    systemctl restart "$service" || true
+  done
   rm -rf -- "$TMP_BACKUP"
   exit 1
 }
 
-if [ "$CONFIG_CHANGED" -eq 1 ] || [ "$BINARY_CHANGED" -eq 1 ] || ! systemctl is-active --quiet "$SERVICE_NAME"; then
+if [ "$CONFIG_CHANGED" -eq 1 ] || [ "$BINARY_CHANGED" -eq 1 ] || ! systemctl is-active --quiet "$SERVICE_NAME" || ! runs_target_binary "$SERVICE_NAME"; then
   # Wait briefly for a stopping listener (e.g. frps releasing REMOTE_PORT after stop_frpc)
   if command -v ss >/dev/null 2>&1; then
     for _ in $(seq 1 25); do
@@ -568,22 +663,16 @@ if [ "$CONFIG_CHANGED" -eq 1 ] || [ "$BINARY_CHANGED" -eq 1 ] || ! systemctl is-
       sleep 0.2
     done
   fi
-  systemctl daemon-reload
-  systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || systemctl enable "$SERVICE_NAME"
-  systemctl restart "$SERVICE_NAME"
-
-  sock_path="${RUN_DIR}/client-${ROUTE_ID}.sock"
-  healthy=0
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if systemctl is-active --quiet "$SERVICE_NAME" && [ -S "$sock_path" ]; then
-      if curl -fsS --max-time 2 --unix-socket "$sock_path" http://localhost/status 2>/dev/null | grep -Fq '"role":"client"'; then
-        healthy=1
-        break
-      fi
-    fi
-    sleep 1
-  done
-  [ "$healthy" -eq 1 ] || rollback_bridge_route
+  # set -e would exit on a failure here and skip the rollback.
+  systemctl daemon-reload || rollback_bridge_route
+  systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || systemctl enable "$SERVICE_NAME" || rollback_bridge_route
+  systemctl restart "$SERVICE_NAME" || rollback_bridge_route
+  route_healthy "$SERVICE_NAME" "$ROUTE_ID" || rollback_bridge_route
+fi
+update_other_routes || rollback_bridge_route
+# Only now: until here a rollback may still need the old rules.
+if [ -f "$OLD_ENV_BAK" ]; then
+  prune_rules "$OLD_ENV_BAK" "$ENV_FILE"
 fi
 rm -rf -- "$TMP_BACKUP"
 

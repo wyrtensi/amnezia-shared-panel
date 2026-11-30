@@ -548,6 +548,26 @@ describe("PostgresControlRepository quota race", () => {
     nameDisplay: defaultKeyNameDisplay,
   });
 
+  runDatabaseTest("saves the primary endpoint explicitly on a default AWG 3.1 key", async () => {
+    if (!database) return;
+    const repository = new PostgresControlRepository({ db: database.db, keyring });
+    const [primary] = await seedQuotaEndpoints("default-endpoint", ["192.0.2.60", "192.0.2.61"]);
+    if (!primary) throw new Error("Failed to seed the primary endpoint");
+    const owner = await seedQuotaUser("default-endpoint@example.com", {});
+    await repository.createProvisioningKey(owner, {
+      nodeId: primary.nodeId,
+      protocol: "awg3",
+      deviceType: "other",
+      deviceLabel: "default address",
+      routeProfile: "full_tunnel",
+      nameDisplay: defaultKeyNameDisplay,
+    });
+    expect(
+      await database.db.select({ endpointId: vpnKeys.endpointId }).from(vpnKeys)
+        .where(eq(vpnKeys.ownerId, owner.id)),
+    ).toEqual([{ endpointId: primary.id }]);
+  });
+
   runDatabaseTest("counts explicit public IP selections together per node and globally", async () => {
     if (!database) return;
     const repository = new PostgresControlRepository({ db: database.db, keyring });
@@ -9812,6 +9832,74 @@ describe("PostgresControlRepository egress management (Milestone B)", () => {
     ).rejects.toMatchObject({ statusCode: 409, code: "EGRESS_MODE_SWITCHING" });
   });
 
+  runDatabaseTest("removing the primary address moves its implicit AWG 3.1 keys and no AWG 2.0 key", async () => {
+    if (!database) return;
+    const nodeId = await seedNode();
+    const [primary, next] = await database.db
+      .insert(nodeVpnEndpoints)
+      .values([
+        { nodeId, ordinal: 1, name: "Old", address: "203.0.113.70" },
+        { nodeId, ordinal: 2, name: "New", address: "203.0.113.71" },
+      ])
+      .returning();
+    if (!primary || !next) throw new Error("Failed to seed endpoints");
+    const implicit = await seedKey(admin.id, nodeId);
+    const explicit = await seedKey(admin.id, nodeId, { endpointId: primary.id });
+    const awg2 = await seedKey(admin.id, nodeId, { protocol: "awg2" });
+
+    await repository().updateNode(admin, nodeId, {
+      publicEndpoint: { action: "remove", id: primary.id },
+    });
+
+    const rows = await database.db.select().from(vpnKeys).where(eq(vpnKeys.nodeId, nodeId));
+    const endpointOf = (id: string) => rows.find((row) => row.id === id)?.endpointId;
+    expect(endpointOf(implicit.id)).toBe(next.id);
+    expect(endpointOf(explicit.id)).toBe(next.id);
+    expect(endpointOf(awg2.id)).toBeNull();
+  });
+
+  runDatabaseTest.each([["routed"], ["masquerade"]] as const)(
+    "a default exit change keeps open incidents and resets evidence only where it applies (%s)",
+    async (egressMode) => {
+      if (!database) return;
+      const nodeId = await seedNode({ egressMode });
+      const [exitIp] = await database.db
+        .insert(nodeEgressIps)
+        .values({ nodeId, ipv4: "198.51.100.80" })
+        .returning();
+      const openedAt = new Date(Date.now() - 60_000);
+      const [endpoint] = await database.db
+        .insert(nodeVpnEndpoints)
+        .values({
+          nodeId,
+          ordinal: 1,
+          name: "Alerted",
+          address: "203.0.113.80",
+          probeStatus: "failed",
+          probeConsecutiveFailures: 4,
+          probeFailingSince: openedAt,
+          probeAlertedAt: openedAt,
+          probeAlertKind: "node",
+        })
+        .returning();
+      if (!exitIp || !endpoint) throw new Error("Failed to seed exit IP or endpoint");
+
+      await repository().updateNode(admin, nodeId, { egressDefaultIpId: exitIp.id });
+
+      const [after] = await database.db
+        .select()
+        .from(nodeVpnEndpoints)
+        .where(eq(nodeVpnEndpoints.id, endpoint.id));
+      expect(after).toMatchObject({
+        probeAlertedAt: openedAt,
+        probeAlertKind: "node",
+        ...(egressMode === "routed"
+          ? { probeStatus: null, probeConsecutiveFailures: 0, revision: endpoint.revision + 1 }
+          : { probeStatus: "failed", probeConsecutiveFailures: 4, revision: endpoint.revision }),
+      });
+    },
+  );
+
   runDatabaseTest("swapNodeEgressIp clears stale check results and resets endpoint probe state", async () => {
     if (!database) return;
     const nodeId = await seedNode();
@@ -9906,8 +9994,9 @@ describe("PostgresControlRepository egress management (Milestone B)", () => {
       probeConsecutiveFailures: 0,
       probeFailingSince: null,
       probeDetail: null,
-      probeAlertedAt: null,
-      probeAlertKind: null,
+      // An open incident stays, so it still ends with one recovery message.
+      probeAlertedAt: openedAt,
+      probeAlertKind: "node",
       probeObservedEgressIp: null,
       probeEgressMatch: null,
       revision: ep.revision + 1,

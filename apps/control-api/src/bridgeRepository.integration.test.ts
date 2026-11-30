@@ -453,7 +453,7 @@ describe("bridge registry (real PostgreSQL)", () => {
       await repository.updateNode(admin, nodeId, {
         publicEndpoint: { action: "update", id: backup.id, enabled: false },
       });
-      expect(await issue()).toEqual({ endpointId: null });
+      expect(await issue()).toEqual({ endpointId: primary.id });
     } finally {
       await repository.adminAction(admin, "users", admin.id, "set-policy", { useBridge: true });
       await repository.adminAction(admin, "portal-policy", "global", "update", { endpointOrder: [] });

@@ -104,6 +104,7 @@ async function executeApplyRouteTransport(
           : t("bridge.transport.applyFailed"),
     );
   }
+  if (res.connected === false) toast.warning(t("bridge.transport.notConnected"));
   return mode === "stop"
     ? t("bridge.transport.stopped")
     : t("bridge.transport.applied", {

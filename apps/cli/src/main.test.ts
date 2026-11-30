@@ -3428,6 +3428,19 @@ describe("CLI multi-exit routing and key endpoint reassignment", () => {
     ],
   };
 
+  it.each([
+    ["an empty target", ["de-01", "--exit="]],
+    ["an empty endpoint", ["de-01", "--endpoint="]],
+    ["a space instead of =", ["de-01", "--exit", "1.1.1.1"]],
+    ["an extra argument", ["de-01", "1.1.1.1"]],
+    ["a misspelled option", ["de-01", "--exits=1.1.1.1"]],
+    ["a value on --clear", ["de-01", "--clear=true"]],
+  ])("node-notify-key-update makes no request for %s", async (_name, args) => {
+    const calls = stubFetch([{ body: [nodeStub] }, { body: { affectedActiveKeys: 5 } }]);
+    await expect(run(["node-notify-key-update", ...args])).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+  });
+
   it("node-egress displays drift status and exit IP table", async () => {
     stubFetch([{ body: [nodeStub] }]);
     const out = await run(["node-egress", "de-01"]);
@@ -3759,6 +3772,28 @@ describe("host-IP discovery and attach CLI (node-host-ips, node-ip-attach)", () 
       gatewayIpv4: "198.51.100.1",
     });
     expect(liveOut).toContain(`exit=created(${createdExitId})`);
+  });
+
+  it("node-ip-attach reports a half-attached IP, exits non-zero and prints how to finish it", async () => {
+    const calls = stubFetch([
+      { body: [makeNode()] },
+      { body: { id: createdExitId } },
+      { status: 503, body: { error: "unavailable" } },
+    ]);
+    const previousExitCode = process.exitCode;
+    try {
+      const out = await run([
+        "node-ip-attach", "de-01", "--all-unassigned", "--role=both", "--label=Bob's exit",
+      ]);
+      expect(process.exitCode).toBe(1);
+      expect(out).toContain(`exit=created(${createdExitId}), entry=failed`);
+      const ip = (sentBody(calls[1]!) as { ipv4: string }).ipv4;
+      expect(out).toContain(
+        `finish with: node-ip-attach de-01 --ip=${ip} --role=both '--label=Bob'\\''s exit'`,
+      );
+    } finally {
+      process.exitCode = previousExitCode;
+    }
   });
 
   it("node-ip-attach validates flags and rejects undiscovered IPs before mutating", async () => {

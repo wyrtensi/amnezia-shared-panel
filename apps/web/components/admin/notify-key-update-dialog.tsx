@@ -41,9 +41,14 @@ export function NotifyKeyUpdateDialog({
   const [note, setNote] = React.useState("");
   const [busy, setBusy] = React.useState(false);
 
-  React.useEffect(() => {
+  // Filled in when the dialog opens. `target` can be a new object on every
+  // render of the page, which must not replace what is being typed.
+  const open = target !== null;
+  const [wasOpen, setWasOpen] = React.useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
     setNote(target?.note ?? "");
-  }, [target]);
+  }
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault();

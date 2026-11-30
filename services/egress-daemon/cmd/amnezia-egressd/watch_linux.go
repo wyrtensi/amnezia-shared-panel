@@ -48,27 +48,8 @@ func watchOnce(ctx context.Context, periodicC <-chan time.Time, onChange func())
 		routeCh = nil
 	}
 
-	var timer *time.Timer
-	var timerCh <-chan time.Time
-	resetTimer := func() {
-		if timer == nil {
-			timer = time.NewTimer(1 * time.Second)
-			timerCh = timer.C
-			return
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(1 * time.Second)
-	}
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
+	debounce := newDebouncer(1 * time.Second)
+	defer debounce.Stop()
 
 	for {
 		if addrCh == nil && linkCh == nil && routeCh == nil {
@@ -81,21 +62,21 @@ func watchOnce(ctx context.Context, periodicC <-chan time.Time, onChange func())
 			if !ok {
 				return
 			}
-			resetTimer()
+			debounce.Trigger()
 		case _, ok := <-linkCh:
 			if !ok {
 				return
 			}
-			resetTimer()
+			debounce.Trigger()
 		case _, ok := <-routeCh:
 			if !ok {
 				return
 			}
-			resetTimer()
+			debounce.Trigger()
 		case <-periodicC:
 			onChange()
-		case <-timerCh:
-			timerCh = nil
+		case <-debounce.C:
+			debounce.Fired()
 			onChange()
 		}
 	}

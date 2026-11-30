@@ -62,6 +62,7 @@ import {
   type Database,
   type EncryptionKeyring,
 } from "@amnezia/db";
+import { selectEndpointToPromote } from "./primaryEndpoint.js";
 import type {
   AccessReconcileResult,
   OutboxJob,
@@ -159,14 +160,20 @@ const syncResolvedPrimaryEndpoint = async (
   address: string,
 ): Promise<boolean> => {
   const endpoints = await tx
-    .select({ id: nodeVpnEndpoints.id, ordinal: nodeVpnEndpoints.ordinal, address: nodeVpnEndpoints.address })
+    .select({
+      id: nodeVpnEndpoints.id,
+      ordinal: nodeVpnEndpoints.ordinal,
+      address: nodeVpnEndpoints.address,
+      enabled: nodeVpnEndpoints.enabled,
+      variantOrdinal: nodeVpnEndpoints.variantOrdinal,
+    })
     .from(nodeVpnEndpoints)
     .where(eq(nodeVpnEndpoints.nodeId, node.id))
     .orderBy(desc(nodeVpnEndpoints.ordinal));
   const primary = endpoints.find((endpoint) => endpoint.ordinal === 1);
   if (primary?.address === address) return false;
 
-  const matching = endpoints.find((endpoint) => endpoint.address === address);
+  const matching = selectEndpointToPromote(endpoints, address);
   // The old measurement goes and the failure streak restarts; an open
   // incident stays, so it still ends with one recovery message.
   const resetEvidence = {
@@ -1652,6 +1659,11 @@ export class PostgresWorkerRepository
       if (supportedProtocols.includes("awg3") && snapshot.publicIp && isIpv4Literal(snapshot.publicIp)) {
         const moved = await syncResolvedPrimaryEndpoint(tx, node, snapshot.publicIp);
         addressMoved = moved && node.reachabilityEnabled;
+        // Implicit exits and entry marks are built from endpoint addresses, so
+        // the host must learn the new one whether or not checks are on.
+        if (moved && node.egressMode === "routed") {
+          await this.enqueueNodeSyncEgressInTx(tx, node.id);
+        }
       }
 
       if (node.egressModeState !== "switching") {
@@ -2118,6 +2130,7 @@ export class PostgresWorkerRepository
           );
         }
         if (result.state === "idle" && finalMode !== node.egressMode) {
+          // An open incident stays, so it still ends with one recovery message.
           await tx
             .update(nodeVpnEndpoints)
             .set({
@@ -2129,8 +2142,6 @@ export class PostgresWorkerRepository
               probeConsecutiveFailures: 0,
               probeFailingSince: null,
               probeDetail: null,
-              probeAlertedAt: null,
-              probeAlertKind: null,
               revision: sql`${nodeVpnEndpoints.revision} + 1`,
             })
             .where(eq(nodeVpnEndpoints.nodeId, result.nodeId));

@@ -78,6 +78,7 @@ export type HostNetworkReport = {
   awg3ContainerIpv4?: string;
   tunnelSubnetConflict: boolean;
   ipv4Addresses: DetectedIPv4[];
+  ipv4AddressesTruncated?: boolean;
   exits: ExitStatus[];
   observedAt: string;
 };

@@ -6,14 +6,19 @@ import {
   bridgeAgentTransportStatusSchema,
   deriveWytunnelTransportPort,
   isAllowedBridgeManagementUrl,
+  isWytunnelFecSupported,
   normalizeWytunnelTransportConfig,
+  WYTUNNEL_FEC_MAX_K,
+  WYTUNNEL_FEC_MAX_M,
   readBridgeAgentIdentity,
   readBridgeAgentStatus,
   type ApplyBridgeFrpsResult,
   type ApplyBridgeRouteTransportRequest,
   type ApplyBridgeRouteTransportResult,
+  type BridgeAgentPollOutcome,
   type ApplyBridgeRouteTransportStep,
   type WytunnelRelease,
+  WYTUNNEL_FALLBACK_TAG,
 } from "@amnezia/contracts";
 import {
   applyBridgePollResult,
@@ -87,11 +92,30 @@ type LoadedRouteContext = {
   };
 };
 
+/** Whether the bridge reports the route's WyTunnel client online; null when unknown. */
+const wytunnelConnected = (
+  status: BridgeAgentPollOutcome | null,
+  routeId: string,
+): boolean | null => {
+  if (
+    status?.kind !== "ok" ||
+    !status.wytunnelInstances ||
+    status.unreadableWytunnelRouteIds?.includes(routeId)
+  ) {
+    return null;
+  }
+  return status.wytunnelInstances.some(
+    (instance) => instance.routeId === routeId && instance.online,
+  );
+};
+
 export class BridgeTransportController {
   private readonly fetchImpl: typeof fetch;
   private readonly pollIntervalMs: number;
   private readonly operationTimeoutMs: number;
   private readonly postApplyPollDelayMs: number;
+  /** Bridges with a transport or frps change running (one control-api instance). */
+  private readonly busyBridges = new Set<string>();
 
   constructor(private readonly options: BridgeTransportControllerOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -99,6 +123,68 @@ export class BridgeTransportController {
     this.operationTimeoutMs = options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
     this.postApplyPollDelayMs =
       options.postApplyPollDelayMs ?? DEFAULT_POST_APPLY_POLL_DELAY_MS;
+  }
+
+  /**
+   * Runs one change per bridge. A second one is refused rather than queued, so
+   * it cannot run minutes after the administrator's request has timed out.
+   */
+  private async withBridge<T>(bridgeId: string, change: () => Promise<T>): Promise<T> {
+    if (this.busyBridges.has(bridgeId)) {
+      throw new ApiError(
+        409,
+        "Another transport change is running on this bridge; try again when it finishes",
+        "BRIDGE_TRANSPORT_BUSY",
+      );
+    }
+    this.busyBridges.add(bridgeId);
+    try {
+      return await change();
+    } finally {
+      this.busyBridges.delete(bridgeId);
+    }
+  }
+
+  /**
+   * Refuses to stop frps while it may carry traffic. The saved transport is not
+   * enough: it changes before the hosts do, and stays when they fall back to frpc.
+   */
+  private async assertFrpsUnused(
+    bridgeId: string,
+    bridgeEndpoint: { baseUrl: string; apiKey: string },
+    activeRoutes: ReadonlyArray<{ id: string; publicUdpPort: number }>,
+  ): Promise<void> {
+    const status = await readBridgeAgentStatus(bridgeId, {
+      baseUrl: bridgeEndpoint.baseUrl,
+      apiKey: bridgeEndpoint.apiKey,
+      fetchImpl: this.fetchImpl,
+      timeoutMs: BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
+    });
+    if (
+      status.kind !== "ok" ||
+      (status.frpsEnabled !== false &&
+        (!status.frpsReachable || status.errorCode === "PROXY_ENTRY_INVALID"))
+    ) {
+      throw new ApiError(
+        409,
+        "The bridge's live status could not be read, so frps may still be in use",
+        "BRIDGE_STATUS_UNAVAILABLE",
+      );
+    }
+    const onWytunnel = (route: { id: string; publicUdpPort: number }) =>
+      status.wytunnelInstances?.some(
+        (instance) =>
+          instance.routeId === route.id &&
+          instance.online &&
+          instance.remotePort === route.publicUdpPort,
+      ) === true;
+    if (status.proxies.some((proxy) => proxy.online) || !activeRoutes.every(onWytunnel)) {
+      throw new ApiError(
+        409,
+        "frps still carries a route, or an active route is not confirmed online through WyTunnel",
+        "BRIDGE_FRPS_IN_USE",
+      );
+    }
   }
 
   private resolveBridgeEndpoint(bridge: LoadedRouteContext["bridge"]): {
@@ -390,8 +476,9 @@ export class BridgeTransportController {
   private async refreshBridgeStatusBestEffort(
     bridge: LoadedRouteContext["bridge"],
     bridgeEndpoint: { baseUrl: string; apiKey: string },
-  ): Promise<void> {
-    if (!bridge.managementEnrolledAt) return;
+  ): Promise<BridgeAgentPollOutcome | null> {
+    if (!bridge.managementEnrolledAt) return null;
+    let read: BridgeAgentPollOutcome | null = null;
     try {
       const startedAt = new Date();
       const outcome = await readBridgeAgentStatus(bridge.id, {
@@ -400,6 +487,7 @@ export class BridgeTransportController {
         fetchImpl: this.fetchImpl,
         timeoutMs: BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
       });
+      read = outcome;
       await this.options.db.transaction((tx) =>
         applyBridgePollResult(tx, {
           bridgeId: bridge.id,
@@ -411,6 +499,7 @@ export class BridgeTransportController {
     } catch {
       // Worker's regular 60s poll will pick up telemetry if immediate read failed.
     }
+    return read;
   }
 
   private async loadRouteContext(routeId: string): Promise<LoadedRouteContext> {
@@ -496,6 +585,18 @@ export class BridgeTransportController {
     routeId: string,
     request: ApplyBridgeRouteTransportRequest,
   ): Promise<ApplyBridgeRouteTransportResult> => {
+    const { bridge } = await this.loadRouteContext(routeId);
+    return this.withBridge(bridge.id, () =>
+      this.applyRouteTransportExclusive(actor, routeId, request),
+    );
+  };
+
+  private applyRouteTransportExclusive = async (
+    actor: Actor,
+    routeId: string,
+    request: ApplyBridgeRouteTransportRequest,
+  ): Promise<ApplyBridgeRouteTransportResult> => {
+    // Loaded again: another change may have finished before this one started.
     const ctx = await this.loadRouteContext(routeId);
     const bridgeEndpoint = this.resolveBridgeEndpoint(ctx.bridge);
     const nodeEndpoint = this.resolveNodeEndpoint(ctx.node);
@@ -521,6 +622,18 @@ export class BridgeTransportController {
       );
     }
 
+    if (
+      mode === "apply" &&
+      ctx.route.transport === "wytunnel" &&
+      !isWytunnelFecSupported(cfg.fec)
+    ) {
+      throw new ApiError(
+        409,
+        `Saved FEC ${cfg.fec?.k}:${cfg.fec?.m} exceeds the supported ${WYTUNNEL_FEC_MAX_K}:${WYTUNNEL_FEC_MAX_M}; change it before applying`,
+        "WYTUNNEL_FEC_UNSUPPORTED",
+      );
+    }
+
     const steps: ApplyBridgeRouteTransportStep[] = [];
     let rolledBack = false;
     let overallOk = true;
@@ -541,7 +654,7 @@ export class BridgeTransportController {
       const wtRelease = this.options.wytunnelRelease
         ? await this.options.wytunnelRelease()
         : null;
-      const version = wtRelease?.tag ?? "v0.1.1";
+      const version = wtRelease?.tag ?? WYTUNNEL_FALLBACK_TAG;
       const repo = wtRelease?.repository;
       const udpPoolStart = ctx.bridge.udpPortStart || BRIDGE_DEFAULT_UDP_PORT_START;
       const transportPort =
@@ -663,7 +776,9 @@ export class BridgeTransportController {
     if (overallOk && mode === "apply" && this.postApplyPollDelayMs > 0) {
       await delay(this.postApplyPollDelayMs);
     }
-    await this.refreshBridgeStatusBestEffort(ctx.bridge, bridgeEndpoint);
+    const status = await this.refreshBridgeStatusBestEffort(ctx.bridge, bridgeEndpoint);
+    const appliedWytunnel =
+      overallOk && mode === "apply" && ctx.route.transport === "wytunnel";
 
     await this.options.db.insert(auditEvents).values({
       actorUserId: actor.id,
@@ -689,6 +804,9 @@ export class BridgeTransportController {
       mode,
       nodeTargetIp,
       ...(rolledBack ? { rolledBack } : {}),
+      ...(appliedWytunnel
+        ? { connected: cfg.poolSize > 0 ? wytunnelConnected(status, ctx.route.id) : null }
+        : {}),
       steps,
     };
   };
@@ -696,11 +814,19 @@ export class BridgeTransportController {
   /**
    * Persist and live-apply `frps` enabled state (`amnezia-frps.service`) on a bridge host.
    */
-  applyBridgeFrps = async (
+  applyBridgeFrps = (
+    actor: Actor,
+    bridgeId: string,
+    enabled: boolean,
+  ): Promise<ApplyBridgeFrpsResult> =>
+    this.withBridge(bridgeId, () => this.applyBridgeFrpsExclusive(actor, bridgeId, enabled));
+
+  private applyBridgeFrpsExclusive = async (
     actor: Actor,
     bridgeId: string,
     enabled: boolean,
   ): Promise<ApplyBridgeFrpsResult> => {
+    let activeRoutes: Array<{ id: string; publicUdpPort: number }> = [];
     const bridge = await this.options.db.transaction(async (tx) => {
       const [current] = await tx
         .select({
@@ -748,6 +874,14 @@ export class BridgeTransportController {
             "BRIDGE_FRPS_ROUTES_EXIST",
           );
         }
+        // A bridge has at most one route per public UDP port.
+        activeRoutes = await tx
+          .select({ id: vpnBridgeRoutes.id, publicUdpPort: vpnBridgeRoutes.publicUdpPort })
+          .from(vpnBridgeRoutes)
+          .where(
+            and(eq(vpnBridgeRoutes.bridgeId, bridgeId), eq(vpnBridgeRoutes.state, "active")),
+          )
+          .limit(65_535);
       }
       return current;
     });
@@ -767,6 +901,7 @@ export class BridgeTransportController {
     });
 
     await this.ensureBridgeTransportCapable(bridge.id, bridgeEndpoint);
+    if (!enabled) await this.assertFrpsUnused(bridge.id, bridgeEndpoint, activeRoutes);
 
     const res = await this.dispatchBridgeTransport(bridgeEndpoint, {
       action: "set_frps",
