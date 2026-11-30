@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Amnezia API",
-    "version": "1.1.23",
+    "version": "1.2.0",
     "description": "Self-hosted REST API for automating Amnezia VPN servers.",
     "license": {
       "name": "MIT"
@@ -1404,6 +1404,9 @@
                               }
                             }
                           }
+                        },
+                        "ipv4AddressesTruncated": {
+                          "type": "boolean"
                         },
                         "exits": {
                           "type": "array",
@@ -3150,6 +3153,9 @@
                             }
                           }
                         },
+                        "ipv4AddressesTruncated": {
+                          "type": "boolean"
+                        },
                         "exits": {
                           "type": "array",
                           "items": {
@@ -4324,6 +4330,9 @@
                             }
                           }
                         },
+                        "ipv4AddressesTruncated": {
+                          "type": "boolean"
+                        },
                         "exits": {
                           "type": "array",
                           "items": {
@@ -4761,6 +4770,9 @@
                               }
                             }
                           }
+                        },
+                        "ipv4AddressesTruncated": {
+                          "type": "boolean"
                         },
                         "exits": {
                           "type": "array",
