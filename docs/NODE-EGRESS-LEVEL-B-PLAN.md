@@ -190,9 +190,9 @@ table ip6 amnezia_egress_v6 {
 - Standalone services & Linux checks passed: `services/node-agent` (273 passed + build + `openapi:check`), `services/reachability-probe` (127/127 + build on Linux), `services/bridge-agent` (109/109 + build on Linux), `services/egress-daemon` (`go vet`, `go test -race`, `linux/amd64` build), Debian `infra/{node,bridge,prod}/tests/*.mjs` (292/292), `shellcheck -s sh -x` on `infra/node/scripts/*`.
 - Local browser smoke check across `/`, `/admin`, `/admin/nodes`, and `/admin/users` passed with 0 console/page errors and 0 HTTP 4xx/5xx responses.
 
-### Remaining Before Merge / Production Rollout
+### Remaining Before Production Rollout
 - Live Linux test VM / staging host verification of kernel `nftables` + policy routing cutover (`masquerade <-> routed`), hot-swap `SNAT` + `conntrack` flush, and `rollback.sh`.
-- Full `ubuntu-latest` GitHub Actions CI run on this PR.
+- WyTunnel v0.2.0 on real hosts: eBPF loading, direct mode, throughput, and memory and flood tests with AmneziaWG.
 
 ---
 

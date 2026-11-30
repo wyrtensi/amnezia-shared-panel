@@ -94,13 +94,19 @@ What that buys an operator, concretely:
 - **Fleet visibility.** Host metrics, agent version, peer counts and traffic per
   node and per key, with a one-command agent update that swaps only the agent
   container and never restarts a tunnel.
+- **Optional multi-exit routing.** An AWG 3.1 node can send each key out through
+  its own public IP, separate from the address clients connect to. Exits can be
+  swapped without re-issuing keys, and a host daemon (`amnezia-egressd`) blocks
+  the traffic of an exit that is not working instead of letting it leak. Off by default; see
+  [multi-exit routing](docs/OPERATIONS.md#multi-exit-routing-egress-daemon).
 - **Optional AWG bridge.** A public bridge host can forward UDP to several AWG 3.1
   nodes, one port per node; node assignments live in **Policies → Node routes**
   under **Server order**. Users route through active bridges only when opted in
   globally (`useBridge`, off by default) or per user (`user-bridge`), and admins
   can override bridge routing per key (`inherit` / `direct` / pinned route) with
   admin-only route badges. Bridges also track optional panel DNS forwarding
-  (`panelDns`). Native AWG 2 stays direct. See the
+  (`panelDns`). Each route uses FRP or [WyTunnel](https://github.com/wyrtensi/wytunnel).
+  Native AWG 2 stays direct. See the
   [AWG bridge runbook](docs/runbooks/AWG-BRIDGES.md).
 - **Offboarding that finishes.** Disabling an account revokes its keys on the
   nodes, and the panel refuses to delete a row while a peer might still exist —
@@ -236,10 +242,11 @@ like any other disabled account.
 - `services/node-agent` — reviewed fork of `kyoresuas/amnezia-api`; the HTTP agent
   that fronts an AmneziaWG container on each node.
 - `services/bridge-agent` — lightweight status and self-update agent for optional AWG 3.1 bridge hosts.
+- `services/egress-daemon` — `amnezia-egressd`, the Go host daemon for multi-exit routing, shipped in the node-agent image.
 - `infra/dev` — local Docker Compose environment.
 - `infra/prod` — production Compose stack (tiny-host, pulls the image from GHCR).
 - `infra/node` — VPN-node deployment assets.
-- `infra/bridge` — optional AWG 3.1 FRP bridge host assets.
+- `infra/bridge` — optional AWG 3.1 bridge host assets (FRP and WyTunnel).
 - `infra/probe` — external reachability probe container and setup scripts.
 
 Sensitive local material belongs in the git-ignored `secrets/` directory.

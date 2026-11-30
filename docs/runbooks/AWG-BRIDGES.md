@@ -184,6 +184,11 @@ In addition to `frp_tcp` (`frps` / `frpc` over TLS/TCP), bridges and routes opti
   1. **Zero-downtime new route:** `amnezia-panel bridge-route-prepare <node-id> <bridge-id> --transport=wytunnel --pool-size=10 --confirm`, run the printed node and bridge WyTunnel installers, wait for `registration: online`, verify via probe or `bridge-route-test-config`, then `bridge-route-activate`.
   2. **In-place same-port cutover:** pre-install `install-wytunnel-node.sh`, run `amnezia-panel bridge-route-transport <route-id> --transport=wytunnel --confirm` and execute the printed node/bridge cutover and `disableFrpc` commands. Roll back in seconds by switching `--transport=frp_tcp` and re-enabling `frpc`.
 
+- **Use WyTunnel v0.2.0 or newer, and update the node before the bridge.** v0.1.x has no session limit, a pool deadlock, and a half-open connection limit that a few spoofed SYNs can fill, and the first two matter most on the node. v0.2.0 works with v0.1.1 in pool mode in both directions, so a route keeps working between the two updates. Each update briefly interrupts the routes that share the binary. For the new limits and status counters, see the [WyTunnel README](https://github.com/wyrtensi/wytunnel#readme).
+- **Applying a transport:** one transport or `frps` change runs at a time per bridge. A successful pool-mode apply also reports whether the route is connected: "applied, but not connected yet" does not undo the change, so check the route before relying on it. After a settings change, old firewall rules are removed only once the new route is healthy, and only if no current rule matches them.
+- **Turning off `frps`** (after a confirmation in the UI) is refused if a saved route still uses FRP, the bridge's live status cannot be read, an FRP proxy is online, or an active WyTunnel route is not confirmed online.
+- **FEC** accepts at most `64:16` in new requests. A larger saved value can still be read, but applying it fails with `WYTUNNEL_FEC_UNSUPPORTED`; lower it first. A partial update changes only the settings it names.
+
 ### Panel door through a bridge (optional)
 
 Users who cannot reach the panel's own hostname can open it through a bridge
