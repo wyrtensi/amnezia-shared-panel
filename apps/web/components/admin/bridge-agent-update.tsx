@@ -36,12 +36,10 @@ export function BridgeAgentUpdateFacts({
   bridge,
   t,
   lang,
-  onUpdate,
 }: {
   bridge: Bridge;
   t: Translate;
   lang: Lang;
-  onUpdate?: () => void;
 }) {
   if (!bridge.management?.enrolled) return null;
   const summary = bridge.agentUpdate;
@@ -51,17 +49,6 @@ export function BridgeAgentUpdateFacts({
     <div className="space-y-1.5 rounded-md border px-2 py-1.5">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-medium">{t("bridge.upd.title")}</p>
-        {onUpdate ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!offered}
-            onClick={onUpdate}
-          >
-            {t("bridge.upd.button")}
-          </Button>
-        ) : null}
       </div>
       <dl className="space-y-1 text-xs">
         <div className="flex items-baseline justify-between gap-3">

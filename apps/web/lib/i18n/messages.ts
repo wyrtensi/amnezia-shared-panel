@@ -2417,6 +2417,8 @@ const ru = {
   "bridge.transport.wytunnel": "WyTunnel (FakeTCP)",
   "bridge.transport.defaultLabel": "Транспорт новых маршрутов",
   "bridge.transport.configure": "Транспорт",
+  "bridge.transport.configureTip":
+    "Настроить транспорт (WyTunnel или FRP TCP) и его параметры для этого маршрута",
   "bridge.transport.title": "Настройка транспорта маршрута",
   "bridge.transport.desc":
     "Выберите транспорт между мостом и нодой. WyTunnel использует FakeTCP с постоянным пулом туннелей и незаметной авто-ротацией; неактивный frpc на ноде можно отключить, чтобы он не тратил RAM и CPU.",
@@ -2430,7 +2432,11 @@ const ru = {
   "bridge.transport.savedNotApplied": "Настройки сохранены, но не применены",
   "bridge.transport.rolledBack": "Подключение на мосте не поднялось — frpc автоматически возвращён.",
   "bridge.transport.applyNow": "Применить",
+  "bridge.transport.applyNowTip":
+    "Применить выбранный транспорт и перезапустить туннель на мосту и ноде",
   "bridge.transport.stopNow": "Выкл",
+  "bridge.transport.stopNowTip":
+    "Остановить транспортный туннель этого маршрута на мосту и ноде",
   "bridge.transport.stopConfirm": "Остановить туннель этого маршрута на ноде и мосте? Трафик через мост прекратится до повторного включения.",
   "bridge.transport.stopped": "Туннель маршрута остановлен на ноде и мосте",
   "bridge.transport.frpDesc": "Классический TCP-туннель через frpc/frps.",
@@ -4888,6 +4894,8 @@ const en = {
   "bridge.transport.wytunnel": "WyTunnel (FakeTCP)",
   "bridge.transport.defaultLabel": "Default route transport",
   "bridge.transport.configure": "Transport",
+  "bridge.transport.configureTip":
+    "Configure the transport (WyTunnel or FRP TCP) and its parameters for this route",
   "bridge.transport.title": "Route transport settings",
   "bridge.transport.desc":
     "Choose the transport between bridge and node. WyTunnel uses FakeTCP with a persistent multi-tunnel pool and seamless auto-rotation; inactive frpc can be stopped so it consumes 0 RAM/CPU.",
@@ -4901,7 +4909,11 @@ const en = {
   "bridge.transport.savedNotApplied": "Settings were saved but not applied",
   "bridge.transport.rolledBack": "Bridge cutover failed — frpc was restored automatically.",
   "bridge.transport.applyNow": "Apply",
+  "bridge.transport.applyNowTip":
+    "Apply the selected transport and restart the tunnel on the bridge and node",
   "bridge.transport.stopNow": "Stop",
+  "bridge.transport.stopNowTip":
+    "Stop the transport tunnel for this route on the bridge and node",
   "bridge.transport.stopConfirm": "Stop this route tunnel on both the node and bridge? Bridge traffic will stop until re-applied.",
   "bridge.transport.stopped": "Route tunnel stopped on node and bridge",
   "bridge.transport.frpDesc": "Classic TCP tunnel over frpc/frps.",

@@ -6,6 +6,7 @@ import {
   ArrowDownUp,
   Cable,
   Cpu,
+  Download,
   Gauge,
   Pencil,
   Play,
@@ -39,6 +40,12 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Callout } from "@/components/ui/hint";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -155,7 +162,7 @@ export function BridgeCardView({
 }) {
   const free = Math.max(0, bridge.capacity - bridge.heldPorts);
   const content = (
-    <>
+    <TooltipProvider>
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-start gap-2.5">
             <span className={cn(
@@ -178,26 +185,6 @@ export function BridgeCardView({
                 ) : null}
               </div>
             </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={t("bridge.rename")}
-              onClick={onRename}
-            >
-              <Pencil className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={t("bridge.delete")}
-              onClick={onDelete}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
           </div>
         </div>
 
@@ -224,7 +211,7 @@ export function BridgeCardView({
           </div>
         ) : null}
         <BridgeManagementView bridge={bridge} t={t} lang={lang} />
-        <BridgeAgentUpdateFacts bridge={bridge} t={t} lang={lang} onUpdate={onUpdateAgent} />
+        <BridgeAgentUpdateFacts bridge={bridge} t={t} lang={lang} />
 
         <dl className="space-y-1.5 text-xs text-muted-foreground">
           <div className="flex items-baseline justify-between gap-3 rounded-md border border-border/60 bg-well px-2 py-1 shadow-[var(--inset-shadow)]">
@@ -315,56 +302,75 @@ export function BridgeCardView({
                   <BridgeDownloadBadge verification={route.verification} t={t} />
                   <EvidenceTime at={verificationTime(route.verification)} lang={lang} />
                   {onEditRouteTransport ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 gap-1 px-1.5 text-[11px]"
-                      onClick={() =>
-                        onEditRouteTransport({
-                          id: route.id,
-                          publicUdpPort: route.publicUdpPort,
-                          transport: route.transport,
-                          transportPort: route.transportPort,
-                          transportConfig: route.transportConfig,
-                          label: `${route.nodeName} :${route.publicUdpPort}`,
-                        })
-                      }
-                    >
-                      <SlidersHorizontal className="size-3" />
-                      {t("bridge.transport.configure")}
-                    </Button>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 gap-1 px-1.5 text-[11px]"
+                          onClick={() =>
+                            onEditRouteTransport({
+                              id: route.id,
+                              publicUdpPort: route.publicUdpPort,
+                              transport: route.transport,
+                              transportPort: route.transportPort,
+                              transportConfig: route.transportConfig,
+                              label: `${route.nodeName} :${route.publicUdpPort}`,
+                            })
+                          }
+                        >
+                          <SlidersHorizontal className="size-3" />
+                          {t("bridge.transport.configure")}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>{t("bridge.transport.configureTip")}</TooltipContent>
+                    </Tooltip>
                   ) : null}
                   {onApplyRouteTransport ? (
                     <>
-                      <Button
-                        type="button"
-                        variant={route.registration.status !== "online" ? "secondary" : "ghost"}
-                        size="sm"
-                        className="h-6 gap-1 px-1.5 text-[11px]"
-                        disabled={applyingRouteId === route.id}
-                        onClick={() => onApplyRouteTransport(route.id, "apply")}
-                      >
-                        <Play className="size-3" />
-                        {applyingRouteId === route.id
-                          ? t("bridge.transport.applying")
-                          : t("bridge.transport.applyNow")}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
-                        disabled={applyingRouteId === route.id}
-                        onClick={() => {
-                          if (window.confirm(t("bridge.transport.stopConfirm"))) {
-                            onApplyRouteTransport(route.id, "stop");
-                          }
-                        }}
-                      >
-                        <Square className="size-3" />
-                        {t("bridge.transport.stopNow")}
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span>
+                            <Button
+                              type="button"
+                              variant={route.registration.status !== "online" ? "secondary" : "ghost"}
+                              size="sm"
+                              className="h-6 gap-1 px-1.5 text-[11px]"
+                              disabled={applyingRouteId === route.id}
+                              onClick={() => onApplyRouteTransport(route.id, "apply")}
+                            >
+                              <Play className="size-3" />
+                              {applyingRouteId === route.id
+                                ? t("bridge.transport.applying")
+                                : t("bridge.transport.applyNow")}
+                            </Button>
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>{t("bridge.transport.applyNowTip")}</TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+                              disabled={applyingRouteId === route.id}
+                              onClick={() => {
+                                if (window.confirm(t("bridge.transport.stopConfirm"))) {
+                                  onApplyRouteTransport(route.id, "stop");
+                                }
+                              }}
+                            >
+                              <Square className="size-3" />
+                              {t("bridge.transport.stopNow")}
+                            </Button>
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>{t("bridge.transport.stopNowTip")}</TooltipContent>
+                      </Tooltip>
                     </>
                   ) : null}
                   <Link
@@ -404,7 +410,54 @@ export function BridgeCardView({
             </div>
           </details>
         ) : null}
-    </>
+
+        <div className="flex flex-wrap items-center gap-1.5 border-t pt-3">
+          {bridge.management?.enrolled && onUpdateAgent ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!bridge.agentUpdate?.offered}
+                    onClick={onUpdateAgent}
+                  >
+                    <Download className="h-4 w-4" /> {t("bridge.upd.button")}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                {bridge.agentUpdate?.offered
+                  ? t("nodes.agentUpdateTip", {
+                      version: bridge.agentUpdate.offered.version,
+                    })
+                  : t("bridge.upd.noOffer")}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
+          <Button type="button" variant="secondary" size="sm" onClick={onRename}>
+            <Pencil className="h-4 w-4" /> {t("nodes.edit")}
+          </Button>
+          <div className="ml-auto">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="text-muted-foreground hover:text-destructive"
+                  aria-label={t("bridge.delete")}
+                  onClick={onDelete}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("bridge.delete")}</TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+    </TooltipProvider>
   );
 
   if (embedded) {
