@@ -1811,6 +1811,8 @@ const ru = {
     "Не подключён: подключите агент командой bridge-enroll",
   "bridge.mgmt.frps":
     "frps",
+  "bridge.mgmt.wytunnel":
+    "WyTunnel",
   "bridge.mgmt.frpsReachable":
     "{version}, отвечает",
   "bridge.mgmt.frpsUnreachable":
@@ -4288,6 +4290,8 @@ const en = {
     "Not enrolled: connect the agent with bridge-enroll",
   "bridge.mgmt.frps":
     "frps",
+  "bridge.mgmt.wytunnel":
+    "WyTunnel",
   "bridge.mgmt.frpsReachable":
     "{version}, reachable",
   "bridge.mgmt.frpsUnreachable":

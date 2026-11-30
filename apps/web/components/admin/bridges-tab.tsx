@@ -11,7 +11,6 @@ import {
   Pencil,
   Play,
   Plus,
-  RefreshCw,
   SlidersHorizontal,
   Square,
   Trash2,
@@ -624,6 +623,16 @@ export function BridgeManagementView({
         : management.frpsReachable
           ? t("bridge.mgmt.frpsReachable", { version: management.frpsVersion ?? "frps" })
           : t("bridge.mgmt.frpsUnreachable");
+  const wtVersions = Array.from(
+    new Set(
+      bridge.routes
+        .filter((r) => r.transport === "wytunnel" && r.telemetry?.version)
+        .map((r) => r.telemetry!.version!),
+    ),
+  );
+  const hasWytunnel =
+    bridge.defaultTransport === "wytunnel" ||
+    bridge.routes.some((r) => r.transport === "wytunnel");
   return (
     <dl className="space-y-1.5 text-xs text-muted-foreground">
       <div className="flex items-baseline justify-between gap-3 rounded-md border border-border/60 bg-well px-2 py-1 shadow-[var(--inset-shadow)]">
@@ -634,6 +643,16 @@ export function BridgeManagementView({
         <dt>{t("bridge.mgmt.frps")}</dt>
         <dd className="truncate text-right text-foreground">{frps}</dd>
       </div>
+      {hasWytunnel ? (
+        <div className="flex items-baseline justify-between gap-3 rounded-md border border-border/60 bg-well px-2 py-1 shadow-[var(--inset-shadow)]">
+          <dt>{t("bridge.mgmt.wytunnel")}</dt>
+          <dd className="truncate text-right font-mono text-foreground">
+            {wtVersions.length > 0
+              ? wtVersions.map((v) => (v.startsWith("v") ? v : `v${v}`)).join(", ")
+              : t("bridge.unknown")}
+          </dd>
+        </div>
+      ) : null}
       <div className="flex items-baseline justify-between gap-3 rounded-md border border-border/60 bg-well px-2 py-1 shadow-[var(--inset-shadow)]">
         <dt>{t("bridge.mgmt.lastOk")}</dt>
         <dd className="truncate text-right text-foreground">{when(bridge.lastObservedAt)}</dd>
@@ -710,46 +729,11 @@ export function BridgesSection({ infra, reachabilityBusy, onSetReachability }: {
   const [editingRouteTransport, setEditingRouteTransport] =
     React.useState<EditableRouteTransportTarget | null>(null);
   const [applyingRouteId, setApplyingRouteId] = React.useState<string | null>(null);
-  const [refreshingWt, setRefreshingWt] = React.useState(false);
-
-  const handleRefreshWytunnel = async () => {
-    setRefreshingWt(true);
-    try {
-      const rel = await infra.refreshWytunnelRelease?.();
-      if (rel) {
-        toast.success(t("bridge.wytunnel.releaseRefreshed", { tag: rel.tag }));
-      }
-    } finally {
-      setRefreshingWt(false);
-    }
-  };
 
   return (
     <section id={BRIDGES_ANCHOR} aria-labelledby="bridges-title" tabIndex={-1} className="min-w-0 scroll-mt-4 space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <h3 id="bridges-title" className="mr-auto text-base font-semibold">{t("bridge.title")}</h3>
-        {infra.wytunnelRelease ? (
-          <div className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-well px-2 py-0.5 text-xs">
-            <a
-              href={infra.wytunnelRelease.htmlUrl}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="font-mono text-foreground underline-offset-2 hover:underline"
-            >
-              {t("bridge.wytunnel.releaseLabel", { tag: infra.wytunnelRelease.tag })}
-            </a>
-            <button
-              type="button"
-              disabled={refreshingWt}
-              aria-label={t("bridge.wytunnel.releaseRefreshAria")}
-              title={t("bridge.wytunnel.releaseRefreshAria")}
-              onClick={() => void handleRefreshWytunnel()}
-              className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
-            >
-              <RefreshCw className={cn("size-3", refreshingWt && "animate-spin")} />
-            </button>
-          </div>
-        ) : null}
         <Button size="sm" onClick={() => setShowAdd(true)}>
           <Plus /> {t("bridge.add")}
         </Button>
