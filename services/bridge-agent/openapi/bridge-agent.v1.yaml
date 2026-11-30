@@ -85,6 +85,43 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/UpdateError" }
         "500": { $ref: "#/components/responses/UpdateError" }
+  /v1/transport:
+    post:
+      summary: Queue a host bridge-route transport or frps operation via the transport spool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TransportRequest" }
+      responses:
+        "200":
+          description: Replay of the same operationId and action
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransportStatus" }
+        "202":
+          description: Operation recorded in the spool
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransportStatus" }
+        "400": { $ref: "#/components/responses/UpdateError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: Transport spool not mounted on this host
+        "409": { $ref: "#/components/responses/UpdateError" }
+    get:
+      summary: Read status of a queued or completed transport operation
+      parameters:
+        - { name: operationId, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Known operation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TransportStatus" }
+        "400": { $ref: "#/components/responses/UpdateError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/UpdateError" }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
@@ -123,7 +160,7 @@ components:
         bridgeId: { type: string, format: uuid }
         agentVersion: { type: string }
         apiVersion: { type: integer, enum: [1] }
-        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1"] }
+        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1"] }
     UpdateRequest:
       type: object
       required: [operationId, imageRepository, imageDigest, notAfter]
@@ -140,6 +177,23 @@ components:
         state: { type: string, enum: [queued, picked_up, staging, replacing, health_check, succeeded, rolled_back, rollback_failed, failed, expired] }
         updatedAt: { type: string, maxLength: 64 }
         errorCode: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$" }
+    TransportRequest:
+      type: object
+      required: [operationId, action]
+      properties:
+        operationId: { type: string, format: uuid }
+        action: { type: string, enum: [stage_wytunnel, apply_wytunnel, stop_wytunnel, set_frps] }
+    TransportStatus:
+      type: object
+      required: [operationId, state]
+      properties:
+        operationId: { type: string, format: uuid }
+        action: { type: string, enum: [stage_wytunnel, apply_wytunnel, stop_wytunnel, set_frps] }
+        state: { type: string, enum: [queued, running, succeeded, failed] }
+        ok: { type: boolean }
+        message: { type: string, maxLength: 500 }
+        requestedAt: { type: string, maxLength: 64 }
+        finishedAt: { type: string, nullable: true, maxLength: 64 }
     Status:
       type: object
       required: [bridgeId, agentVersion, apiVersion, observedAt, frps, applied, proxies, errors]
@@ -151,8 +205,9 @@ components:
         frps:
           type: object
           required: [reachable, version]
-          description: reachable is true only when both frps reads succeeded; otherwise proxies is empty and proves nothing.
+          description: reachable is true only when both frps reads succeeded; enabled is false when frps is intentionally disabled.
           properties:
+            enabled: { type: boolean }
             reachable: { type: boolean }
             version: { type: string, nullable: true }
         frpsTls:
@@ -211,6 +266,36 @@ components:
                 type: string
                 nullable: true
                 pattern: "^[0-9a-f]{32}$"
+        wytunnel:
+          type: array
+          description: Observed WyTunnel client instances discovered on /run/amnezia-wytunnel.
+          items:
+            type: object
+            required: [routeId, remotePort, online, registrationMarker]
+            properties:
+              routeId: { type: string, format: uuid }
+              remotePort: { type: integer, nullable: true, minimum: 1, maximum: 65535 }
+              online: { type: boolean }
+              registrationMarker: { type: string, nullable: true, pattern: "^[0-9a-f]{32}$" }
+              telemetry:
+                type: object
+                properties:
+                  version: { type: string, nullable: true, maxLength: 64 }
+                  mode: { type: string, enum: [direct, pool] }
+                  ebpfMode: { type: string, enum: [nic, userspace_fallback] }
+                  uptimeSec: { type: integer, minimum: 0 }
+                  activeSessions: { type: integer, minimum: 0 }
+                  healthyStreams: { type: integer, minimum: 0 }
+                  targetStreams: { type: integer, minimum: 0 }
+                  drainingStreams: { type: integer, minimum: 0 }
+                  poolRttMs: { type: number, nullable: true, minimum: 0 }
+                  rxPackets: { type: integer, minimum: 0 }
+                  txPackets: { type: integer, minimum: 0 }
+                  fecRecovered: { type: integer, minimum: 0 }
+                  fecLostGroups: { type: integer, minimum: 0 }
+                  keepaliveResets: { type: integer, minimum: 0 }
+                  failoversTotal: { type: integer, minimum: 0 }
+                  rotationsTotal: { type: integer, minimum: 0 }
         errors:
           type: array
           maxItems: 8

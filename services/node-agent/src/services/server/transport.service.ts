@@ -1,0 +1,280 @@
+import { randomUUID } from "crypto";
+import { accessSync, constants } from "fs";
+import fs from "fs/promises";
+import { isIP } from "net";
+import path from "path";
+
+import appConfig from "@/constants/appConfig";
+import { appLogger } from "@/config/winstonLogger";
+import {
+  NodeTransportAction,
+  NodeTransportRequestPayload,
+  NodeTransportState,
+  NodeTransportStatus,
+} from "@/types/server";
+import { APIError } from "@/utils/APIError";
+import { MAX_LOG_BYTES, readLogTail } from "@/utils/logTail";
+import { ClientErrorCode, ServerErrorCode } from "@/types/shared";
+
+const REQUEST_FILE = "request.json";
+const PENDING_FILE = "pending.json";
+const RESULT_FILE = "result.json";
+const LOG_FILE = "apply.log";
+
+const TRANSPORT_DEADLINE_MS = 5 * 60 * 1000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SNI_RE =
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+const PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
+const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
+const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
+const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+
+const VALID_ACTIONS = new Set<NodeTransportAction>([
+  "stage_wytunnel",
+  "stop_frpc",
+  "start_frpc",
+  "stop_wytunnel",
+  "stop_all",
+]);
+
+const isIpv4 = (ip: string | undefined): ip is string =>
+  typeof ip === "string" &&
+  isIP(ip) === 4 &&
+  /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(ip);
+
+const isPort = (port: number | undefined): port is number =>
+  typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535;
+
+interface SpoolResult {
+  id?: string;
+  action?: NodeTransportAction;
+  finishedAt?: string;
+  ok?: boolean;
+  message?: string;
+}
+
+interface PendingRequest {
+  id?: string;
+  action?: NodeTransportAction;
+  requestedAt?: string;
+}
+
+/**
+ * Node-agent half of host bridge-route transport operations (`/server/transport`).
+ * Writes validated requests into `NODE_AGENT_TRANSPORT_SPOOL` and reads results
+ * written by `infra/node/scripts/transport-apply.sh` under `amnezia-node-transport.path`.
+ */
+export class TransportService {
+  static key = "transportService";
+
+  private readonly spoolDir: string;
+
+  constructor(options: { spoolDir?: string } = {}) {
+    const spoolDir = options.spoolDir ?? appConfig.NODE_AGENT_TRANSPORT_SPOOL;
+    this.spoolDir = spoolDir?.trim() ?? "";
+  }
+
+  isAvailable(): boolean {
+    if (!this.spoolDir) return false;
+    try {
+      accessSync(this.spoolDir, constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async requestTransport(payload: NodeTransportRequestPayload): Promise<{
+    id: string;
+    action: NodeTransportAction;
+  }> {
+    this.assertAvailable();
+    this.validatePayload(payload);
+
+    if (await this.exists(REQUEST_FILE)) {
+      const pending = await this.readJson<PendingRequest>(PENDING_FILE);
+      if (!this.isPastDeadline(pending?.requestedAt)) {
+        throw new APIError(ClientErrorCode.CONFLICT, {
+          msg: "services.server.TRANSPORT_IN_FLIGHT",
+        });
+      }
+    }
+
+    const request = {
+      ...payload,
+      id: randomUUID(),
+      requestedAt: new Date().toISOString(),
+    };
+    const body = `${JSON.stringify(request)}\n`;
+
+    await this.writeAtomic(PENDING_FILE, body);
+    await this.writeAtomic(REQUEST_FILE, body);
+
+    appLogger.info(
+      `Запрошена транспортная операция ${request.action} для маршрута ${request.routeId}`,
+    );
+
+    return { id: request.id, action: request.action };
+  }
+
+  async getStatus(): Promise<NodeTransportStatus> {
+    if (!this.isAvailable()) {
+      return {
+        id: null,
+        action: null,
+        state: "idle",
+        log: "",
+        updatedAt: null,
+        message: null,
+      };
+    }
+
+    const [hasRequest, pending, result, log] = await Promise.all([
+      this.exists(REQUEST_FILE),
+      this.readJson<PendingRequest>(PENDING_FILE),
+      this.readJson<SpoolResult>(RESULT_FILE),
+      readLogTail(this.spoolPath(LOG_FILE), MAX_LOG_BYTES),
+    ]);
+
+    const resultMatchesPending = Boolean(
+      pending?.id && result?.id && pending.id === result.id,
+    );
+
+    let state: NodeTransportState = "idle";
+    let id: string | null = result?.id ?? pending?.id ?? null;
+    let action: NodeTransportAction | null = result?.action ?? pending?.action ?? null;
+    let message: string | null = null;
+    let updatedAt: string | null = null;
+
+    if (pending?.id && !resultMatchesPending) {
+      id = pending.id;
+      action = pending.action ?? null;
+      if (this.isPastDeadline(pending.requestedAt)) {
+        state = "failed";
+        message = "The host transport applier exited without writing a result before the deadline.";
+        updatedAt = new Date().toISOString();
+      } else {
+        state = hasRequest ? "requested" : "running";
+      }
+    } else if (result) {
+      state = result.ok ? "succeeded" : "failed";
+      message = result.message ?? null;
+      updatedAt = result.finishedAt ?? null;
+    }
+
+    return { id, action, state, log, updatedAt, message };
+  }
+
+  private validatePayload(payload: NodeTransportRequestPayload): void {
+    const invalid = () =>
+      new APIError(ClientErrorCode.BAD_REQUEST, {
+        msg: "services.server.TRANSPORT_INVALID",
+      });
+
+    if (!payload || !VALID_ACTIONS.has(payload.action) || !UUID_RE.test(payload.routeId)) {
+      throw invalid();
+    }
+
+    if (payload.action === "stage_wytunnel") {
+      if (
+        !isIpv4(payload.bridgeIp) ||
+        (payload.nodePrimaryIp !== undefined && !isIpv4(payload.nodePrimaryIp)) ||
+        !isPort(payload.remotePort) ||
+        !isPort(payload.transportPort) ||
+        !isPort(payload.udpPoolStart)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.keepaliveSec !== undefined &&
+        (!Number.isInteger(payload.keepaliveSec) ||
+          (payload.keepaliveSec !== 0 &&
+            (payload.keepaliveSec < 5 || payload.keepaliveSec > 300)))
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.handshakeMode &&
+        !["none", "tls_client_hello", "http_ws_upgrade", "custom"].includes(
+          payload.handshakeMode,
+        )
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.handshakeSni !== undefined &&
+        (payload.handshakeSni.length > 253 || !SNI_RE.test(payload.handshakeSni))
+      ) {
+        throw invalid();
+      }
+      if (payload.handshakePath !== undefined && !PATH_RE.test(payload.handshakePath)) {
+        throw invalid();
+      }
+      if (
+        payload.handshakePacketData !== undefined &&
+        (payload.handshakePacketData.length < 2 ||
+          payload.handshakePacketData.length > 808 ||
+          !B64_RE.test(payload.handshakePacketData))
+      ) {
+        throw invalid();
+      }
+      if (payload.handshakeMode === "custom" && !payload.handshakePacketData) {
+        throw invalid();
+      }
+      if (payload.version !== undefined && !VERSION_RE.test(payload.version)) {
+        throw invalid();
+      }
+      if (payload.repo !== undefined && !REPO_RE.test(payload.repo)) {
+        throw invalid();
+      }
+    }
+  }
+
+  private isPastDeadline(requestedAt: string | undefined): boolean {
+    const deadline = Date.parse(requestedAt ?? "") + TRANSPORT_DEADLINE_MS;
+    return !(Date.now() < deadline);
+  }
+
+  private assertAvailable(): void {
+    if (this.isAvailable()) return;
+    throw new APIError(ServerErrorCode.NOT_IMPLEMENTED, {
+      msg: "services.server.TRANSPORT_UNAVAILABLE",
+    });
+  }
+
+  private spoolPath(name: string): string {
+    return path.join(this.spoolDir, name);
+  }
+
+  private async writeAtomic(name: string, body: string): Promise<void> {
+    const target = this.spoolPath(name);
+    const tmp = `${target}.${randomUUID()}.tmp`;
+    await fs.writeFile(tmp, body, { mode: 0o600 });
+    try {
+      await fs.rename(tmp, target);
+    } catch (error) {
+      await fs.rm(tmp, { force: true });
+      throw error;
+    }
+  }
+
+  private async exists(name: string): Promise<boolean> {
+    try {
+      await fs.access(this.spoolPath(name));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async readJson<T>(name: string): Promise<T | null> {
+    try {
+      const raw = await fs.readFile(this.spoolPath(name), "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? (parsed as T) : null;
+    } catch {
+      return null;
+    }
+  }
+}

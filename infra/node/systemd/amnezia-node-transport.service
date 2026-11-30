@@ -1,0 +1,12 @@
+[Unit]
+Description=Amnezia node transport applier (WyTunnel and frpc host actions on request)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=AMNEZIA_NODE_DIR=/opt/amnezia-node
+Environment=NODE_TRANSPORT_SPOOL_DIR=/var/lib/amnezia-node/transport
+Environment=NODE_TRANSPORT_LOCK_DIR=/run/amnezia-node-transport
+ExecStart=/bin/bash /opt/amnezia-node/scripts/transport-apply.sh
+TimeoutStartSec=240

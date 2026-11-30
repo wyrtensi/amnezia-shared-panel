@@ -2,11 +2,13 @@ import { asClass } from "awilix";
 import { di } from "./awilixManager";
 import { appLogger } from "../winstonLogger";
 import { CronService } from "@/services/cron";
+import { EgressService } from "@/services/egress";
 import { XrayService } from "@/services/xray";
 import {
   AgentUpdateService,
   CapacityService,
   ServerService,
+  TransportService,
 } from "@/services/server";
 import { ClientsService } from "@/services/clients";
 import { AmneziaWgService } from "@/services/amneziaWg";
@@ -32,10 +34,12 @@ export const setupDIContainer = (): void => {
 
     // Сервисы
     [CronService.key]: asClass(CronService).singleton(),
+    [EgressService.key]: asClass(EgressService).singleton(),
     [XrayService.key]: asClass(XrayService).singleton(),
     [ServerService.key]: asClass(ServerService).singleton(),
     [AgentUpdateService.key]: asClass(AgentUpdateService).singleton(),
     [CapacityService.key]: asClass(CapacityService).singleton(),
+    [TransportService.key]: asClass(TransportService).singleton(),
     [ClientsService.key]: asClass(ClientsService).singleton(),
     [AmneziaWgService.key]: asClass(AmneziaWgService).singleton(),
     [AmneziaWg2Service.key]: asClass(AmneziaWg2Service).singleton(),

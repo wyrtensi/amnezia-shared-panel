@@ -1,0 +1,71 @@
+import i18next from "i18next";
+import { AppFastifySchema } from "@/types/shared";
+import { SwaggerContract } from "@/contracts/swagger";
+
+export const requestServerTransportSchema = {
+  tags: [SwaggerContract.Tags.SERVER],
+  summary: "Запросить операцию управления транспортом моста (WyTunnel / frpc)",
+  description:
+    "Записывает валидированный запрос в спул NODE_AGENT_TRANSPORT_SPOOL для исполнения host-юнитом amnezia-node-transport.path.",
+  body: {
+    type: "object",
+    required: ["action", "routeId"],
+    additionalProperties: false,
+    properties: {
+      action: {
+        type: "string",
+        enum: ["stage_wytunnel", "stop_frpc", "start_frpc", "stop_wytunnel", "stop_all"],
+      },
+      routeId: { type: "string", format: "uuid" },
+      bridgeIp: { type: "string" },
+      nodePrimaryIp: { type: "string" },
+      remotePort: { type: "integer", minimum: 1, maximum: 65535 },
+      transportPort: { type: "integer", minimum: 1, maximum: 65535 },
+      udpPoolStart: { type: "integer", minimum: 1, maximum: 65535 },
+      poolMode: { type: "boolean" },
+      keepaliveSec: { type: "integer", minimum: 0, maximum: 300 },
+      handshakeMode: {
+        type: "string",
+        enum: ["none", "tls_client_hello", "http_ws_upgrade", "custom"],
+      },
+      handshakeSni: { type: "string", minLength: 1, maxLength: 253 },
+      handshakePath: { type: "string", minLength: 1, maxLength: 128 },
+      handshakePacketData: { type: "string", minLength: 2, maxLength: 808 },
+      fec: {
+        type: "object",
+        nullable: true,
+        required: ["k", "m"],
+        additionalProperties: false,
+        properties: {
+          k: { type: "integer", minimum: 1, maximum: 64 },
+          m: { type: "integer", minimum: 1, maximum: 16 },
+        },
+      },
+      ebpfEnabled: { type: "boolean" },
+      version: { type: "string", maxLength: 64 },
+      repo: { type: "string", maxLength: 128 },
+      removeWytunnel: { type: "boolean" },
+    },
+  },
+  response: {
+    202: {
+      type: "object",
+      required: ["id", "action", "message"],
+      properties: {
+        id: { type: "string", example: SwaggerContract.UUIDExample },
+        action: { type: "string" },
+        message: {
+          type: "string",
+          example: i18next.t("services.server.TRANSPORT_REQUESTED"),
+        },
+      },
+    },
+    400: SwaggerContract.ClientErrorResponseFactory(400),
+    401: SwaggerContract.ClientErrorResponseFactory(401),
+    403: SwaggerContract.ClientErrorResponseFactory(403),
+    409: SwaggerContract.ClientErrorResponseFactory(409),
+    501: SwaggerContract.ServerErrorResponseFactory(501),
+  },
+} as const satisfies AppFastifySchema;
+
+export type RequestServerTransportType = typeof requestServerTransportSchema;

@@ -12,6 +12,8 @@ const route: NodeBridgeRoute = {
   bridgeId: "00000000-0000-4000-8000-000000000003",
   publicUdpPort: 41001,
   state: "draft",
+  transport: "frp_tcp",
+  transportPort: null,
   frpProxyName: "awg-test",
   observedOnline: true,
   observedRegistrationMarker: "test-marker",
@@ -63,7 +65,10 @@ describe("CandidateRoute", () => {
     expect(html).toContain(route.setupCommands?.dryRun);
     expect(html).toContain(route.setupCommands?.checkTls);
     expect(html).toContain(`/etc/amnezia-node/frp/${route.bridgeId}/`);
+    expect(html).toContain(copy["bridge.nodeSetup"]);
     expect(html.indexOf(copy["bridge.nodeSetup"])).toBeLessThan(html.indexOf("<details"));
+    expect(html).toContain(copy["bridge.transport.applyNow"]);
+    expect(html).toContain(copy["bridge.transport.stopNow"]);
     expect(html).not.toContain(copy["bridge.verifyProbe"]);
     expect(html).not.toContain(confirmLabel);
     expect(html).not.toContain(activateLabel);

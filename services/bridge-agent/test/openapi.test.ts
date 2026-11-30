@@ -8,7 +8,7 @@ const yaml = readFileSync(new URL("../openapi/bridge-agent.v1.yaml", import.meta
 
 describe("openapi/bridge-agent.v1.yaml", () => {
   it("lists exactly the served paths", () => {
-    expect([...yaml.matchAll(/^ {2}(\/[\w/]+):$/gm)].map((m) => m[1])).toEqual(["/healthz", "/v1/identity", "/v1/status", "/v1/update"]);
+    expect([...yaml.matchAll(/^ {2}(\/[\w/]+):$/gm)].map((m) => m[1])).toEqual(["/healthz", "/v1/identity", "/v1/status", "/v1/update", "/v1/transport"]);
   });
 
   it("lists the same update states as the code", () => {

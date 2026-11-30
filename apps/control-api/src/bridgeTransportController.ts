@@ -1,0 +1,950 @@
+import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import {
+  BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
+  BRIDGE_DEFAULT_UDP_PORT_START,
+  bridgeAgentTransportStatusSchema,
+  deriveWytunnelTransportPort,
+  isAllowedBridgeManagementUrl,
+  isWytunnelFecSupported,
+  normalizeWytunnelTransportConfig,
+  WYTUNNEL_FEC_MAX_K,
+  WYTUNNEL_FEC_MAX_M,
+  readBridgeAgentIdentity,
+  readBridgeAgentStatus,
+  type ApplyBridgeFrpsResult,
+  type ApplyBridgeRouteTransportRequest,
+  type ApplyBridgeRouteTransportResult,
+  type BridgeAgentPollOutcome,
+  type ApplyBridgeRouteTransportStep,
+  type WytunnelRelease,
+  WYTUNNEL_FALLBACK_TAG,
+} from "@amnezia/contracts";
+import {
+  applyBridgePollResult,
+  auditEvents,
+  decryptSecret,
+  nodes,
+  vpnBridgeRoutes,
+  vpnBridges,
+  type Database,
+  type EncryptionKeyring,
+} from "@amnezia/db";
+
+import { ApiError, type Actor } from "./service.js";
+
+const DEFAULT_POLL_INTERVAL_MS = 400;
+const DEFAULT_OPERATION_TIMEOUT_MS = 180_000;
+const DEFAULT_POST_APPLY_POLL_DELAY_MS = 1_200;
+
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+export type NodeTransportDispatchResult = {
+  ok: boolean;
+  message: string;
+  durationMs: number;
+};
+
+export type BridgeTransportControllerOptions = {
+  db: Database;
+  keyring: EncryptionKeyring;
+  managementHosts: readonly string[];
+  wytunnelRelease?: () => Promise<WytunnelRelease>;
+  fetchImpl?: typeof fetch;
+  pollIntervalMs?: number;
+  operationTimeoutMs?: number;
+  postApplyPollDelayMs?: number;
+};
+
+type LoadedRouteContext = {
+  route: {
+    id: string;
+    nodeId: string;
+    bridgeId: string;
+    publicUdpPort: number;
+    transport: "frp_tcp" | "wytunnel";
+    transportPort: number | null;
+    transportConfigJson: unknown;
+  };
+  bridge: {
+    id: string;
+    name: string;
+    publicIpv4: string;
+    udpPortStart: number;
+    frpsEnabled: boolean;
+    managementApiUrl: string | null;
+    managementCredentialCiphertext: string | null;
+    managementCredentialNonce: string | null;
+    managementCredentialAuthTag: string | null;
+    managementCredentialKeyVersion: number | null;
+    managementEnrolledAt: Date | null;
+  };
+  node: {
+    id: string;
+    name: string;
+    publicHost: string | null;
+    apiBaseUrl: string;
+    credentialsCiphertext: string;
+    credentialsNonce: string;
+    credentialsAuthTag: string;
+    credentialsKeyVersion: number;
+  };
+};
+
+/** Whether the bridge reports the route's WyTunnel client online; null when unknown. */
+const wytunnelConnected = (
+  status: BridgeAgentPollOutcome | null,
+  routeId: string,
+): boolean | null => {
+  if (
+    status?.kind !== "ok" ||
+    !status.wytunnelInstances ||
+    status.unreadableWytunnelRouteIds?.includes(routeId)
+  ) {
+    return null;
+  }
+  return status.wytunnelInstances.some(
+    (instance) => instance.routeId === routeId && instance.online,
+  );
+};
+
+export class BridgeTransportController {
+  private readonly fetchImpl: typeof fetch;
+  private readonly pollIntervalMs: number;
+  private readonly operationTimeoutMs: number;
+  private readonly postApplyPollDelayMs: number;
+  /** Bridges with a transport or frps change running (one control-api instance). */
+  private readonly busyBridges = new Set<string>();
+
+  constructor(private readonly options: BridgeTransportControllerOptions) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.operationTimeoutMs = options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
+    this.postApplyPollDelayMs =
+      options.postApplyPollDelayMs ?? DEFAULT_POST_APPLY_POLL_DELAY_MS;
+  }
+
+  /**
+   * Runs one change per bridge. A second one is refused rather than queued, so
+   * it cannot run minutes after the administrator's request has timed out.
+   */
+  private async withBridge<T>(bridgeId: string, change: () => Promise<T>): Promise<T> {
+    if (this.busyBridges.has(bridgeId)) {
+      throw new ApiError(
+        409,
+        "Another transport change is running on this bridge; try again when it finishes",
+        "BRIDGE_TRANSPORT_BUSY",
+      );
+    }
+    this.busyBridges.add(bridgeId);
+    try {
+      return await change();
+    } finally {
+      this.busyBridges.delete(bridgeId);
+    }
+  }
+
+  /**
+   * Refuses to stop frps while it may carry traffic. The saved transport is not
+   * enough: it changes before the hosts do, and stays when they fall back to frpc.
+   */
+  private async assertFrpsUnused(
+    bridgeId: string,
+    bridgeEndpoint: { baseUrl: string; apiKey: string },
+    activeRoutes: ReadonlyArray<{ id: string; publicUdpPort: number }>,
+  ): Promise<void> {
+    const status = await readBridgeAgentStatus(bridgeId, {
+      baseUrl: bridgeEndpoint.baseUrl,
+      apiKey: bridgeEndpoint.apiKey,
+      fetchImpl: this.fetchImpl,
+      timeoutMs: BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
+    });
+    if (
+      status.kind !== "ok" ||
+      (status.frpsEnabled !== false &&
+        (!status.frpsReachable || status.errorCode === "PROXY_ENTRY_INVALID"))
+    ) {
+      throw new ApiError(
+        409,
+        "The bridge's live status could not be read, so frps may still be in use",
+        "BRIDGE_STATUS_UNAVAILABLE",
+      );
+    }
+    const onWytunnel = (route: { id: string; publicUdpPort: number }) =>
+      status.wytunnelInstances?.some(
+        (instance) =>
+          instance.routeId === route.id &&
+          instance.online &&
+          instance.remotePort === route.publicUdpPort,
+      ) === true;
+    if (status.proxies.some((proxy) => proxy.online) || !activeRoutes.every(onWytunnel)) {
+      throw new ApiError(
+        409,
+        "frps still carries a route, or an active route is not confirmed online through WyTunnel",
+        "BRIDGE_FRPS_IN_USE",
+      );
+    }
+  }
+
+  private resolveBridgeEndpoint(bridge: LoadedRouteContext["bridge"]): {
+    baseUrl: string;
+    apiKey: string;
+  } {
+    if (
+      !bridge.managementApiUrl ||
+      !bridge.managementCredentialCiphertext ||
+      !bridge.managementCredentialNonce ||
+      !bridge.managementCredentialAuthTag ||
+      bridge.managementCredentialKeyVersion === null
+    ) {
+      throw new ApiError(
+        409,
+        "Bridge has no enrolled management endpoint",
+        "BRIDGE_UPDATE_NOT_ENROLLED",
+      );
+    }
+    if (!isAllowedBridgeManagementUrl(bridge.managementApiUrl, this.options.managementHosts)) {
+      throw new ApiError(
+        400,
+        "Bridge management URL is not an allowed destination",
+        "BRIDGE_MANAGEMENT_URL_NOT_ALLOWED",
+      );
+    }
+    const apiKey = decryptSecret(
+      {
+        ciphertext: bridge.managementCredentialCiphertext,
+        nonce: bridge.managementCredentialNonce,
+        authTag: bridge.managementCredentialAuthTag,
+        keyVersion: bridge.managementCredentialKeyVersion,
+      },
+      this.options.keyring,
+    );
+    return { baseUrl: bridge.managementApiUrl.replace(/\/$/, ""), apiKey };
+  }
+
+  private resolveNodeEndpoint(node: LoadedRouteContext["node"]): {
+    baseUrl: string;
+    apiKey: string;
+  } {
+    const apiKey = decryptSecret(
+      {
+        ciphertext: node.credentialsCiphertext,
+        nonce: node.credentialsNonce,
+        authTag: node.credentialsAuthTag,
+        keyVersion: node.credentialsKeyVersion,
+      },
+      this.options.keyring,
+    );
+    return { baseUrl: node.apiBaseUrl.replace(/\/$/, ""), apiKey };
+  }
+
+  private async ensureNodeTransportAvailable(nodeEndpoint: {
+    baseUrl: string;
+    apiKey: string;
+  }): Promise<void> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${nodeEndpoint.baseUrl}/server/transport`, {
+        method: "GET",
+        headers: { "x-api-key": nodeEndpoint.apiKey },
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      throw new ApiError(502, "Could not reach node agent", "NODE_AGENT_UNREACHABLE");
+    }
+    if (!res.ok) {
+      throw new ApiError(
+        409,
+        `Node transport control endpoint returned HTTP ${res.status}`,
+        "NODE_TRANSPORT_UNSUPPORTED",
+      );
+    }
+    const body = (await res.json().catch(() => null)) as { available?: unknown } | null;
+    if (!body || body.available !== true) {
+      throw new ApiError(
+        409,
+        "Node agent does not have host transport applier installed",
+        "NODE_TRANSPORT_UNSUPPORTED",
+      );
+    }
+  }
+
+  private async ensureBridgeTransportCapable(
+    bridgeId: string,
+    bridgeEndpoint: { baseUrl: string; apiKey: string },
+  ): Promise<void> {
+    const idCheck = await readBridgeAgentIdentity(bridgeId, {
+      baseUrl: bridgeEndpoint.baseUrl,
+      apiKey: bridgeEndpoint.apiKey,
+      fetchImpl: this.fetchImpl,
+      timeoutMs: BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
+    });
+    if (idCheck.kind !== "ok") {
+      throw new ApiError(
+        502,
+        `Bridge agent unreachable (${idCheck.kind})`,
+        "BRIDGE_AGENT_UNREACHABLE",
+      );
+    }
+    if (!idCheck.identity.capabilities.includes("transport.v1")) {
+      throw new ApiError(
+        409,
+        "Bridge agent does not support transport.v1 remote control",
+        "BRIDGE_TRANSPORT_UNSUPPORTED",
+      );
+    }
+  }
+
+  private async dispatchNodeTransport(
+    nodeEndpoint: { baseUrl: string; apiKey: string },
+    payload: Record<string, unknown>,
+  ): Promise<NodeTransportDispatchResult> {
+    const startedAt = Date.now();
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${nodeEndpoint.baseUrl}/server/transport`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": nodeEndpoint.apiKey,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      return {
+        ok: false,
+        message: "Timed out or failed reaching node-agent /server/transport",
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    if (res.status === 501) {
+      throw new ApiError(
+        409,
+        "Node agent does not have host transport applier installed",
+        "NODE_TRANSPORT_UNSUPPORTED",
+      );
+    }
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      return {
+        ok: false,
+        message: `node-agent HTTP ${res.status}: ${errText.slice(0, 200)}`,
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    const accepted = (await res.json().catch(() => null)) as { id?: string } | null;
+    const opId = accepted?.id;
+    if (!opId) {
+      return {
+        ok: false,
+        message: "Invalid response from node-agent /server/transport",
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    const deadline = Date.now() + this.operationTimeoutMs;
+    while (Date.now() < deadline) {
+      if (this.pollIntervalMs > 0) await delay(this.pollIntervalMs);
+      let statusRes: Response;
+      try {
+        statusRes = await this.fetchImpl(`${nodeEndpoint.baseUrl}/server/transport`, {
+          method: "GET",
+          headers: { "x-api-key": nodeEndpoint.apiKey },
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch {
+        continue;
+      }
+      if (!statusRes.ok) continue;
+      const st = (await statusRes.json().catch(() => null)) as {
+        id?: string | null;
+        state?: string;
+        message?: string | null;
+      } | null;
+      if (!st || st.id !== opId) continue;
+      if (st.state === "succeeded") {
+        return {
+          ok: true,
+          message: st.message ?? "ok",
+          durationMs: Date.now() - startedAt,
+        };
+      }
+      if (st.state === "failed") {
+        return {
+          ok: false,
+          message: st.message ?? "node transport operation failed",
+          durationMs: Date.now() - startedAt,
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      message: "Timed out waiting for node transport operation result",
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  private async dispatchBridgeTransport(
+    bridgeEndpoint: { baseUrl: string; apiKey: string },
+    payload: Record<string, unknown>,
+  ): Promise<NodeTransportDispatchResult> {
+    const startedAt = Date.now();
+    const operationId = randomUUID();
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${bridgeEndpoint.baseUrl}/v1/transport`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${bridgeEndpoint.apiKey}`,
+        },
+        body: JSON.stringify({ ...payload, operationId }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      return {
+        ok: false,
+        message: "Timed out or failed reaching bridge-agent /v1/transport",
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    if (res.status === 404) {
+      throw new ApiError(
+        409,
+        "Bridge agent does not support transport.v1 remote control",
+        "BRIDGE_TRANSPORT_UNSUPPORTED",
+      );
+    }
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      return {
+        ok: false,
+        message: `bridge-agent HTTP ${res.status}: ${errBody.slice(0, 200)}`,
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
+    const deadline = Date.now() + this.operationTimeoutMs;
+    while (Date.now() < deadline) {
+      if (this.pollIntervalMs > 0) await delay(this.pollIntervalMs);
+      let statusRes: Response;
+      try {
+        statusRes = await this.fetchImpl(
+          `${bridgeEndpoint.baseUrl}/v1/transport?operationId=${encodeURIComponent(operationId)}`,
+          {
+            method: "GET",
+            headers: { authorization: `Bearer ${bridgeEndpoint.apiKey}` },
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+      } catch {
+        continue;
+      }
+      if (!statusRes.ok) continue;
+      const raw: unknown = await statusRes.json().catch(() => null);
+      const parsed = bridgeAgentTransportStatusSchema.safeParse(raw);
+      if (!parsed.success) continue;
+      if (parsed.data.state === "succeeded") {
+        return {
+          ok: true,
+          message: parsed.data.message ?? "ok",
+          durationMs: Date.now() - startedAt,
+        };
+      }
+      if (parsed.data.state === "failed") {
+        return {
+          ok: false,
+          message: parsed.data.message ?? "bridge transport operation failed",
+          durationMs: Date.now() - startedAt,
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      message: "Timed out waiting for bridge transport operation result",
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  private async refreshBridgeStatusBestEffort(
+    bridge: LoadedRouteContext["bridge"],
+    bridgeEndpoint: { baseUrl: string; apiKey: string },
+  ): Promise<BridgeAgentPollOutcome | null> {
+    if (!bridge.managementEnrolledAt) return null;
+    let read: BridgeAgentPollOutcome | null = null;
+    try {
+      const startedAt = new Date();
+      const outcome = await readBridgeAgentStatus(bridge.id, {
+        baseUrl: bridgeEndpoint.baseUrl,
+        apiKey: bridgeEndpoint.apiKey,
+        fetchImpl: this.fetchImpl,
+        timeoutMs: BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
+      });
+      read = outcome;
+      await this.options.db.transaction((tx) =>
+        applyBridgePollResult(tx, {
+          bridgeId: bridge.id,
+          enrolledAt: bridge.managementEnrolledAt!,
+          startedAt,
+          outcome,
+        }),
+      );
+    } catch {
+      // Worker's regular 60s poll will pick up telemetry if immediate read failed.
+    }
+    return read;
+  }
+
+  private async loadRouteContext(routeId: string): Promise<LoadedRouteContext> {
+    const [row] = await this.options.db
+      .select({
+        routeId: vpnBridgeRoutes.id,
+        nodeId: vpnBridgeRoutes.nodeId,
+        bridgeId: vpnBridgeRoutes.bridgeId,
+        publicUdpPort: vpnBridgeRoutes.publicUdpPort,
+        routeTransport: vpnBridgeRoutes.transport,
+        transportPort: vpnBridgeRoutes.transportPort,
+        transportConfigJson: vpnBridgeRoutes.transportConfigJson,
+        bridgeName: vpnBridges.name,
+        bridgePublicIpv4: vpnBridges.publicIpv4,
+        udpPortStart: vpnBridges.udpPortStart,
+        frpsEnabled: vpnBridges.frpsEnabled,
+        managementApiUrl: vpnBridges.managementApiUrl,
+        managementCredentialCiphertext: vpnBridges.managementCredentialCiphertext,
+        managementCredentialNonce: vpnBridges.managementCredentialNonce,
+        managementCredentialAuthTag: vpnBridges.managementCredentialAuthTag,
+        managementCredentialKeyVersion: vpnBridges.managementCredentialKeyVersion,
+        managementEnrolledAt: vpnBridges.managementEnrolledAt,
+        nodeName: nodes.name,
+        nodePublicHost: nodes.publicHost,
+        nodeApiBaseUrl: nodes.apiBaseUrl,
+        nodeCredCiphertext: nodes.credentialsCiphertext,
+        nodeCredNonce: nodes.credentialsNonce,
+        nodeCredAuthTag: nodes.credentialsAuthTag,
+        nodeCredKeyVersion: nodes.credentialsKeyVersion,
+      })
+      .from(vpnBridgeRoutes)
+      .innerJoin(vpnBridges, eq(vpnBridges.id, vpnBridgeRoutes.bridgeId))
+      .innerJoin(nodes, eq(nodes.id, vpnBridgeRoutes.nodeId))
+      .where(eq(vpnBridgeRoutes.id, routeId))
+      .limit(1);
+
+    if (!row) {
+      throw new ApiError(404, "Bridge route not found", "BRIDGE_ROUTE_NOT_FOUND");
+    }
+
+    return {
+      route: {
+        id: row.routeId,
+        nodeId: row.nodeId,
+        bridgeId: row.bridgeId,
+        publicUdpPort: row.publicUdpPort,
+        transport: row.routeTransport === "wytunnel" ? "wytunnel" : "frp_tcp",
+        transportPort: row.transportPort,
+        transportConfigJson: row.transportConfigJson,
+      },
+      bridge: {
+        id: row.bridgeId,
+        name: row.bridgeName,
+        publicIpv4: row.bridgePublicIpv4,
+        udpPortStart: row.udpPortStart,
+        frpsEnabled: row.frpsEnabled,
+        managementApiUrl: row.managementApiUrl,
+        managementCredentialCiphertext: row.managementCredentialCiphertext,
+        managementCredentialNonce: row.managementCredentialNonce,
+        managementCredentialAuthTag: row.managementCredentialAuthTag,
+        managementCredentialKeyVersion: row.managementCredentialKeyVersion,
+        managementEnrolledAt: row.managementEnrolledAt,
+      },
+      node: {
+        id: row.nodeId,
+        name: row.nodeName,
+        publicHost: row.nodePublicHost,
+        apiBaseUrl: row.nodeApiBaseUrl,
+        credentialsCiphertext: row.nodeCredCiphertext,
+        credentialsNonce: row.nodeCredNonce,
+        credentialsAuthTag: row.nodeCredAuthTag,
+        credentialsKeyVersion: row.nodeCredKeyVersion,
+      },
+    };
+  }
+
+  /**
+   * Apply or stop the configured transport (`wytunnel` or `frp_tcp`) on both the
+   * VPN node and bridge host with zero-key-change UDP port handoff.
+   */
+  applyRouteTransport = async (
+    actor: Actor,
+    routeId: string,
+    request: ApplyBridgeRouteTransportRequest,
+  ): Promise<ApplyBridgeRouteTransportResult> => {
+    const { bridge } = await this.loadRouteContext(routeId);
+    return this.withBridge(bridge.id, () =>
+      this.applyRouteTransportExclusive(actor, routeId, request),
+    );
+  };
+
+  private applyRouteTransportExclusive = async (
+    actor: Actor,
+    routeId: string,
+    request: ApplyBridgeRouteTransportRequest,
+  ): Promise<ApplyBridgeRouteTransportResult> => {
+    // Loaded again: another change may have finished before this one started.
+    const ctx = await this.loadRouteContext(routeId);
+    const bridgeEndpoint = this.resolveBridgeEndpoint(ctx.bridge);
+    const nodeEndpoint = this.resolveNodeEndpoint(ctx.node);
+
+    await Promise.all([
+      this.ensureNodeTransportAvailable(nodeEndpoint),
+      this.ensureBridgeTransportCapable(ctx.bridge.id, bridgeEndpoint),
+    ]);
+
+    const cfg = normalizeWytunnelTransportConfig(ctx.route.transportConfigJson);
+    const mode = request.mode ?? "apply";
+    const nodeTargetIp =
+      request.nodeTargetIp ?? cfg.nodeTargetIp ?? ctx.node.publicHost ?? "";
+    if (
+      mode === "apply" &&
+      ctx.route.transport === "wytunnel" &&
+      !/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(nodeTargetIp)
+    ) {
+      throw new ApiError(
+        409,
+        "Node public host is not an IPv4 literal; specify nodeTargetIp explicitly",
+        "NODE_TRANSPORT_INVALID_TARGET_IP",
+      );
+    }
+
+    if (
+      mode === "apply" &&
+      ctx.route.transport === "wytunnel" &&
+      !isWytunnelFecSupported(cfg.fec)
+    ) {
+      throw new ApiError(
+        409,
+        `Saved FEC ${cfg.fec?.k}:${cfg.fec?.m} exceeds the supported ${WYTUNNEL_FEC_MAX_K}:${WYTUNNEL_FEC_MAX_M}; change it before applying`,
+        "WYTUNNEL_FEC_UNSUPPORTED",
+      );
+    }
+
+    const steps: ApplyBridgeRouteTransportStep[] = [];
+    let rolledBack = false;
+    let overallOk = true;
+
+    if (mode === "stop") {
+      const bridgeStop = await this.dispatchBridgeTransport(bridgeEndpoint, {
+        action: "stop_wytunnel",
+        routeId: ctx.route.id,
+      });
+      steps.push({ target: "bridge", action: "stop_wytunnel", ...bridgeStop });
+      const nodeStop = await this.dispatchNodeTransport(nodeEndpoint, {
+        action: "stop_all",
+        routeId: ctx.route.id,
+      });
+      steps.push({ target: "node", action: "stop_all", ...nodeStop });
+      overallOk = bridgeStop.ok && nodeStop.ok;
+    } else if (ctx.route.transport === "wytunnel") {
+      const wtRelease = this.options.wytunnelRelease
+        ? await this.options.wytunnelRelease()
+        : null;
+      const version = wtRelease?.tag ?? WYTUNNEL_FALLBACK_TAG;
+      const repo = wtRelease?.repository;
+      const udpPoolStart = ctx.bridge.udpPortStart || BRIDGE_DEFAULT_UDP_PORT_START;
+      const transportPort =
+        ctx.route.transportPort ??
+        deriveWytunnelTransportPort(ctx.route.publicUdpPort, udpPoolStart);
+
+      const nodeStage = await this.dispatchNodeTransport(nodeEndpoint, {
+        action: "stage_wytunnel",
+        routeId: ctx.route.id,
+        bridgeIp: ctx.bridge.publicIpv4,
+        nodePrimaryIp: nodeTargetIp,
+        remotePort: ctx.route.publicUdpPort,
+        transportPort,
+        udpPoolStart,
+        poolMode: cfg.poolSize > 0,
+        keepaliveSec: cfg.keepaliveSec,
+        handshakeMode: cfg.handshakeMode,
+        ...(cfg.handshakeSni ? { handshakeSni: cfg.handshakeSni } : {}),
+        ...(cfg.handshakePath ? { handshakePath: cfg.handshakePath } : {}),
+        ...(cfg.handshakePacketData ? { handshakePacketData: cfg.handshakePacketData } : {}),
+        ...(cfg.fec ? { fec: cfg.fec } : {}),
+        ebpfEnabled: cfg.ebpfEnabled,
+        version,
+        ...(repo ? { repo } : {}),
+      });
+      steps.push({ target: "node", action: "stage_wytunnel", ...nodeStage });
+
+      if (!nodeStage.ok) {
+        overallOk = false;
+      } else {
+        const bridgeStage = await this.dispatchBridgeTransport(bridgeEndpoint, {
+          action: "stage_wytunnel",
+          version,
+          ...(repo ? { repo } : {}),
+        });
+        steps.push({ target: "bridge", action: "stage_wytunnel", ...bridgeStage });
+        if (!bridgeStage.ok) {
+          overallOk = false;
+        } else {
+          const stopFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
+            action: "stop_frpc",
+            routeId: ctx.route.id,
+          });
+          steps.push({ target: "node", action: "stop_frpc", ...stopFrpc });
+          if (!stopFrpc.ok) {
+            overallOk = false;
+          } else {
+            const bridgeApply = await this.dispatchBridgeTransport(bridgeEndpoint, {
+              action: "apply_wytunnel",
+              routeId: ctx.route.id,
+              remotePort: ctx.route.publicUdpPort,
+              nodeIp: nodeTargetIp,
+              transportPort,
+              udpPoolStart,
+              poolSize: cfg.poolSize,
+              poolRotateIntervalSec: cfg.poolRotateIntervalSec,
+              poolRotateDrainSec: cfg.poolRotateDrainSec,
+              keepaliveSec: cfg.keepaliveSec,
+              handshakeMode: cfg.handshakeMode,
+              ...(cfg.handshakeSni ? { handshakeSni: cfg.handshakeSni } : {}),
+              ...(cfg.handshakePath ? { handshakePath: cfg.handshakePath } : {}),
+              ...(cfg.handshakePacketData ? { handshakePacketData: cfg.handshakePacketData } : {}),
+              ...(cfg.fec ? { fec: cfg.fec } : {}),
+              ebpfEnabled: cfg.ebpfEnabled,
+              version,
+              ...(repo ? { repo } : {}),
+            });
+            steps.push({ target: "bridge", action: "apply_wytunnel", ...bridgeApply });
+            if (!bridgeApply.ok) {
+              overallOk = false;
+              const restoreFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
+                action: "start_frpc",
+                routeId: ctx.route.id,
+                removeWytunnel: false,
+              });
+              steps.push({ target: "node", action: "rollback_start_frpc", ...restoreFrpc });
+              rolledBack = restoreFrpc.ok;
+            }
+          }
+        }
+      }
+    } else {
+      // Target: frp_tcp
+      const stopWt = await this.dispatchBridgeTransport(bridgeEndpoint, {
+        action: "stop_wytunnel",
+        routeId: ctx.route.id,
+      });
+      steps.push({ target: "bridge", action: "stop_wytunnel", ...stopWt });
+      if (!stopWt.ok) {
+        overallOk = false;
+      } else {
+        if (!ctx.bridge.frpsEnabled) {
+          const enableFrps = await this.dispatchBridgeTransport(bridgeEndpoint, {
+            action: "set_frps",
+            enabled: true,
+          });
+          steps.push({ target: "bridge", action: "set_frps", ...enableFrps });
+          if (!enableFrps.ok) {
+            overallOk = false;
+          } else {
+            await this.options.db
+              .update(vpnBridges)
+              .set({ frpsEnabled: true, updatedAt: new Date() })
+              .where(eq(vpnBridges.id, ctx.bridge.id));
+          }
+        }
+        if (overallOk) {
+          const startFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
+            action: "start_frpc",
+            routeId: ctx.route.id,
+            removeWytunnel: true,
+          });
+          steps.push({ target: "node", action: "start_frpc", ...startFrpc });
+          overallOk = startFrpc.ok;
+        }
+      }
+    }
+
+    if (overallOk && mode === "apply" && this.postApplyPollDelayMs > 0) {
+      await delay(this.postApplyPollDelayMs);
+    }
+    const status = await this.refreshBridgeStatusBestEffort(ctx.bridge, bridgeEndpoint);
+    const appliedWytunnel =
+      overallOk && mode === "apply" && ctx.route.transport === "wytunnel";
+
+    await this.options.db.insert(auditEvents).values({
+      actorUserId: actor.id,
+      actorType: "user",
+      action: "admin.bridge-route.transport-apply",
+      targetType: "vpn_bridge_route",
+      targetId: routeId,
+      metadata: {
+        bridgeId: ctx.bridge.id,
+        nodeId: ctx.node.id,
+        transport: ctx.route.transport,
+        mode,
+        nodeTargetIp,
+        ok: overallOk,
+        rolledBack,
+      },
+    });
+
+    return {
+      ok: overallOk,
+      routeId: ctx.route.id,
+      transport: ctx.route.transport,
+      mode,
+      nodeTargetIp,
+      ...(rolledBack ? { rolledBack } : {}),
+      ...(appliedWytunnel
+        ? { connected: cfg.poolSize > 0 ? wytunnelConnected(status, ctx.route.id) : null }
+        : {}),
+      steps,
+    };
+  };
+
+  /**
+   * Persist and live-apply `frps` enabled state (`amnezia-frps.service`) on a bridge host.
+   */
+  applyBridgeFrps = (
+    actor: Actor,
+    bridgeId: string,
+    enabled: boolean,
+  ): Promise<ApplyBridgeFrpsResult> =>
+    this.withBridge(bridgeId, () => this.applyBridgeFrpsExclusive(actor, bridgeId, enabled));
+
+  private applyBridgeFrpsExclusive = async (
+    actor: Actor,
+    bridgeId: string,
+    enabled: boolean,
+  ): Promise<ApplyBridgeFrpsResult> => {
+    let activeRoutes: Array<{ id: string; publicUdpPort: number }> = [];
+    const bridge = await this.options.db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({
+          id: vpnBridges.id,
+          name: vpnBridges.name,
+          publicIpv4: vpnBridges.publicIpv4,
+          udpPortStart: vpnBridges.udpPortStart,
+          defaultTransport: vpnBridges.defaultTransport,
+          frpsEnabled: vpnBridges.frpsEnabled,
+          managementApiUrl: vpnBridges.managementApiUrl,
+          managementCredentialCiphertext: vpnBridges.managementCredentialCiphertext,
+          managementCredentialNonce: vpnBridges.managementCredentialNonce,
+          managementCredentialAuthTag: vpnBridges.managementCredentialAuthTag,
+          managementCredentialKeyVersion: vpnBridges.managementCredentialKeyVersion,
+          managementEnrolledAt: vpnBridges.managementEnrolledAt,
+        })
+        .from(vpnBridges)
+        .where(eq(vpnBridges.id, bridgeId))
+        .for("update");
+      if (!current) {
+        throw new ApiError(404, "Bridge not found", "BRIDGE_NOT_FOUND");
+      }
+      if (!enabled) {
+        if (current.defaultTransport === "frp_tcp") {
+          throw new ApiError(
+            409,
+            "Switch bridge default transport to WyTunnel before disabling frps",
+            "BRIDGE_FRPS_DISABLED_CONFLICT",
+          );
+        }
+        const [frpRoute] = await tx
+          .select({ id: vpnBridgeRoutes.id })
+          .from(vpnBridgeRoutes)
+          .where(
+            and(
+              eq(vpnBridgeRoutes.bridgeId, bridgeId),
+              eq(vpnBridgeRoutes.transport, "frp_tcp"),
+            ),
+          )
+          .limit(1);
+        if (frpRoute) {
+          throw new ApiError(
+            409,
+            "Switch all FRP routes on this bridge to WyTunnel before disabling frps",
+            "BRIDGE_FRPS_ROUTES_EXIST",
+          );
+        }
+        // A bridge has at most one route per public UDP port.
+        activeRoutes = await tx
+          .select({ id: vpnBridgeRoutes.id, publicUdpPort: vpnBridgeRoutes.publicUdpPort })
+          .from(vpnBridgeRoutes)
+          .where(
+            and(eq(vpnBridgeRoutes.bridgeId, bridgeId), eq(vpnBridgeRoutes.state, "active")),
+          )
+          .limit(65_535);
+      }
+      return current;
+    });
+
+    const bridgeEndpoint = this.resolveBridgeEndpoint({
+      id: bridge.id,
+      name: bridge.name,
+      publicIpv4: bridge.publicIpv4,
+      udpPortStart: bridge.udpPortStart,
+      frpsEnabled: bridge.frpsEnabled,
+      managementApiUrl: bridge.managementApiUrl,
+      managementCredentialCiphertext: bridge.managementCredentialCiphertext,
+      managementCredentialNonce: bridge.managementCredentialNonce,
+      managementCredentialAuthTag: bridge.managementCredentialAuthTag,
+      managementCredentialKeyVersion: bridge.managementCredentialKeyVersion,
+      managementEnrolledAt: bridge.managementEnrolledAt,
+    });
+
+    await this.ensureBridgeTransportCapable(bridge.id, bridgeEndpoint);
+    if (!enabled) await this.assertFrpsUnused(bridge.id, bridgeEndpoint, activeRoutes);
+
+    const res = await this.dispatchBridgeTransport(bridgeEndpoint, {
+      action: "set_frps",
+      enabled,
+    });
+
+    if (res.ok) {
+      await this.options.db
+        .update(vpnBridges)
+        .set({ frpsEnabled: enabled, updatedAt: new Date() })
+        .where(eq(vpnBridges.id, bridgeId));
+      await this.refreshBridgeStatusBestEffort(
+        {
+          id: bridge.id,
+          name: bridge.name,
+          publicIpv4: bridge.publicIpv4,
+          udpPortStart: bridge.udpPortStart,
+          frpsEnabled: enabled,
+          managementApiUrl: bridge.managementApiUrl,
+          managementCredentialCiphertext: bridge.managementCredentialCiphertext,
+          managementCredentialNonce: bridge.managementCredentialNonce,
+          managementCredentialAuthTag: bridge.managementCredentialAuthTag,
+          managementCredentialKeyVersion: bridge.managementCredentialKeyVersion,
+          managementEnrolledAt: bridge.managementEnrolledAt,
+        },
+        bridgeEndpoint,
+      );
+    }
+
+    await this.options.db.insert(auditEvents).values({
+      actorUserId: actor.id,
+      actorType: "user",
+      action: "admin.bridge.frps-apply",
+      targetType: "vpn_bridge",
+      targetId: bridgeId,
+      metadata: { enabled, ok: res.ok, message: res.message },
+    });
+
+    return {
+      ok: res.ok,
+      bridgeId,
+      frpsEnabled: res.ok ? enabled : bridge.frpsEnabled,
+      message: res.message,
+    };
+  };
+}

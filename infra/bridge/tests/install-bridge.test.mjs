@@ -465,19 +465,25 @@ withHost("a dry run plans the spool and the units and creates neither", async (h
   assert.doesNotMatch(await h.calls(), /systemctl/);
 });
 
-withHost("the agent gets exactly one read-write mount (the request spool) and no Docker socket", async () => {
+withHost("the agent gets only the request spool mounts read-write and no Docker socket", async () => {
   const compose = await readFile(composePath, "utf8");
   const mounts = compose.match(/^\s+- \$\{[A-Z_]+[^\n]*:\/[^\n]*$/gm) ?? [];
-  assert.equal(mounts.length, 5, mounts.join("\n"));
+  assert.equal(mounts.length, 8, mounts.join("\n"));
   const writable = mounts.filter((line) => !line.endsWith(":ro"));
   assert.deepEqual(
     writable.map((line) => line.trim()),
-    ["- ${BRIDGE_UPDATE_SPOOL:-/var/lib/amnezia-bridge/update}/requests:/var/lib/amnezia-bridge/update/requests"],
+    [
+      "- ${BRIDGE_UPDATE_SPOOL:-/var/lib/amnezia-bridge/update}/requests:/var/lib/amnezia-bridge/update/requests",
+      "- ${BRIDGE_TRANSPORT_SPOOL:-/var/lib/amnezia-bridge/transport}/requests:/var/lib/amnezia-bridge/transport/requests",
+    ],
   );
   assert.match(compose, /\/results:\/var\/lib\/amnezia-bridge\/update\/results:ro$/m);
+  assert.match(compose, /\/results:\/var\/lib\/amnezia-bridge\/transport\/results:ro$/m);
+  assert.match(compose, /\/run\/amnezia-wytunnel\}:\/run\/amnezia-wytunnel:ro$/m);
   assert.doesNotMatch(compose, /docker\.sock/);
   assert.match(compose, /BRIDGE_AGENT_IMAGE_REPOSITORY: \$\{BRIDGE_AGENT_IMAGE_REPOSITORY:-\}/);
   assert.match(compose, /BRIDGE_UPDATE_SPOOL_DIR: \/var\/lib\/amnezia-bridge\/update$/m);
+  assert.match(compose, /BRIDGE_TRANSPORT_SPOOL_DIR: \/var\/lib\/amnezia-bridge\/transport$/m);
 });
 
 withHost("forwards --no-network-tuning to install-frps.sh only when requested", async (h) => {

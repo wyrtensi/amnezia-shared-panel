@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyBridgeFrps,
+  applyRouteTransport,
   createBridge,
   getAgentUpdate,
   requestAgentUpdate,
@@ -95,6 +97,16 @@ describe("route requests", () => {
     await renameBridge(b.request, "id", "B");
     expect(b.calls[0]?.path).toBe("/api/admin/vpn-bridges/id");
     expect(bodyOf(b.calls[0])).toEqual({ name: "B" });
+
+    const c = recorder();
+    await applyRouteTransport(c.request, "r1", { mode: "apply", nodeTargetIp: "45.10.20.40" });
+    expect(c.calls[0]?.path).toBe("/api/admin/vpn-bridge-routes/r1/transport/apply");
+    expect(bodyOf(c.calls[0])).toEqual({ mode: "apply", nodeTargetIp: "45.10.20.40" });
+
+    const d = recorder();
+    await applyBridgeFrps(d.request, "b1", false);
+    expect(d.calls[0]?.path).toBe("/api/admin/vpn-bridges/b1/frps/apply");
+    expect(bodyOf(d.calls[0])).toEqual({ enabled: false });
   });
 });
 

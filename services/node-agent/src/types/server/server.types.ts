@@ -1,5 +1,6 @@
 import { Protocol } from "@/types/shared";
 import { ClientTableEntry } from "@/types/amnezia";
+import { DesiredState, HostNetworkReport } from "@/types/egress";
 
 export type AmneziaBackupData = {
   wgConfig: string;
@@ -93,6 +94,12 @@ export type ServerBackupPayload = {
   amneziaWg2?: AmneziaBackupData;
   amneziaWg3?: AmneziaBackupData;
   xray?: XrayBackupData;
+  egress?: DesiredState | null;
+};
+
+export type ImportBackupResult = {
+  egressReconcileRequired?: boolean;
+  egressWarnings?: string[];
 };
 
 /** Live and persisted status of the AWG 3.1 IPv6 active-reject stub. */
@@ -128,6 +135,8 @@ export type ServerStatusPayload = {
   // Status of the optional per-node AWG 3.1 IPv6 active-reject stub (`prohibit 2000::/3`).
   // Null when amneziawg3 is not enabled or unreachable on this node.
   ipv6RejectStub: Ipv6RejectStubStatus | null;
+  // Compact host egress report observed by amnezia-egressd (null when absent).
+  egressReport?: HostNetworkReport | null;
 };
 
 // The lifecycle of an in-panel agent update, derived from the spool rather than
@@ -169,6 +178,50 @@ export type CapacityState =
 export type CapacityStatus = {
   state: CapacityState;
   requestedMaxPeers: number | null;
+  log: string;
+  updatedAt: string | null;
+  message: string | null;
+};
+
+export type NodeTransportAction =
+  | "stage_wytunnel"
+  | "stop_frpc"
+  | "start_frpc"
+  | "stop_wytunnel"
+  | "stop_all";
+
+export type NodeTransportState =
+  | "idle"
+  | "requested"
+  | "running"
+  | "succeeded"
+  | "failed";
+
+export type NodeTransportRequestPayload = {
+  action: NodeTransportAction;
+  routeId: string;
+  bridgeIp?: string;
+  nodePrimaryIp?: string;
+  remotePort?: number;
+  transportPort?: number;
+  udpPoolStart?: number;
+  poolMode?: boolean;
+  keepaliveSec?: number;
+  handshakeMode?: "none" | "tls_client_hello" | "http_ws_upgrade" | "custom";
+  handshakeSni?: string;
+  handshakePath?: string;
+  handshakePacketData?: string;
+  fec?: { k: number; m: number } | null;
+  ebpfEnabled?: boolean;
+  version?: string;
+  repo?: string;
+  removeWytunnel?: boolean;
+};
+
+export type NodeTransportStatus = {
+  id: string | null;
+  action: NodeTransportAction | null;
+  state: NodeTransportState;
   log: string;
   updatedAt: string | null;
   message: string | null;

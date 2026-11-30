@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 
 import type { AppliedPorts } from "./types.js";
 import { REPOSITORY, spoolOf, type UpdateSpool } from "./update.js";
+import { DEFAULT_WYTUNNEL_RUN_DIR, DEFAULT_WYTUNNEL_TIMEOUT_MS } from "./wytunnel.js";
 
 export const MIN_TOKEN_LENGTH = 32;
 export const DEFAULT_LISTEN = "127.0.0.1:7600";
@@ -12,6 +13,7 @@ export const DEFAULT_DASHBOARD_ENV_FILE = "/etc/amnezia-bridge/frp/dashboard.env
 export const DEFAULT_FRPS_TIMEOUT_MS = 3000;
 export const DEFAULT_FRPS_MAX_BYTES = 1024 * 1024;
 export const DEFAULT_UPDATE_SPOOL_DIR = "/var/lib/amnezia-bridge/update";
+export const DEFAULT_TRANSPORT_SPOOL_DIR = "/var/lib/amnezia-bridge/transport";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -20,16 +22,23 @@ export type Config = {
   listen: { host: string; port: number };
   apiToken: string;
   tokenFile: string;
+  /** Null when BRIDGE_FRPS_ENABLED=false on a WyTunnel-only bridge (0 frps overhead). */
   frps: {
     baseUrl: string;
     user: string;
     password: string;
     timeoutMs: number;
     maxBytes: number;
+  } | null;
+  wytunnel: {
+    runDir: string;
+    timeoutMs: number;
   };
   applied: AppliedPorts;
   /** Null when no approved repository is configured: no `update.v1`, no `/v1/update`. */
   update: { approvedRepository: string; spool: UpdateSpool } | null;
+  /** Null when the host transport spool is not mounted/usable: no `transport.v1`, no `/v1/transport`. */
+  transport: UpdateSpool | null;
 };
 
 /** True for an IP literal in 127.0.0.0/8 or `::1`. Host names are not accepted: they resolve elsewhere. */
@@ -153,6 +162,26 @@ export const loadUpdateConfig = (env: NodeJS.ProcessEnv): Config["update"] => {
   return { approvedRepository, spool };
 };
 
+/**
+ * Transport control spool (optional): usable only when <spool>/requests is
+ * writable and <spool>/results is readable; returns null on legacy hosts.
+ */
+export const loadTransportConfig = (env: NodeJS.ProcessEnv): Config["transport"] => {
+  const explicit = env.BRIDGE_TRANSPORT_SPOOL_DIR?.trim();
+  const spoolDir = explicit || DEFAULT_TRANSPORT_SPOOL_DIR;
+  if (!isAbsolute(spoolDir)) {
+    throw new Error("BRIDGE_TRANSPORT_SPOOL_DIR must be an absolute path");
+  }
+  const spool = spoolOf(spoolDir);
+  try {
+    accessSync(spool.requestsDir, constants.W_OK | constants.X_OK);
+    accessSync(spool.resultsDir, constants.R_OK | constants.X_OK);
+    return spool;
+  } catch {
+    return null;
+  }
+};
+
 /** Throws a secret-free Error describing the first invalid setting. */
 export const loadConfig = (env: NodeJS.ProcessEnv): Config => {
   const bridgeId = env.BRIDGE_ID?.trim() ?? "";
@@ -171,24 +200,44 @@ export const loadConfig = (env: NodeJS.ProcessEnv): Config => {
   }
 
   const listen = parseListen(env.BRIDGE_AGENT_LISTEN);
-  const baseUrl = parseFrpsUrl(env.BRIDGE_FRPS_URL);
   const apiToken = loadApiToken(tokenFile);
-  const credentials = loadDashboardCredentials(
-    env.BRIDGE_FRPS_DASHBOARD_ENV_FILE?.trim() || DEFAULT_DASHBOARD_ENV_FILE,
-  );
+  const frpsEnabledRaw = env.BRIDGE_FRPS_ENABLED?.trim().toLowerCase();
+  if (frpsEnabledRaw && frpsEnabledRaw !== "true" && frpsEnabledRaw !== "false") {
+    throw new Error("BRIDGE_FRPS_ENABLED must be true or false");
+  }
+  const frpsEnabled = frpsEnabledRaw !== "false";
+
+  let frps: Config["frps"] = null;
+  if (frpsEnabled) {
+    const baseUrl = parseFrpsUrl(env.BRIDGE_FRPS_URL);
+    const credentials = loadDashboardCredentials(
+      env.BRIDGE_FRPS_DASHBOARD_ENV_FILE?.trim() || DEFAULT_DASHBOARD_ENV_FILE,
+    );
+    frps = {
+      baseUrl,
+      ...credentials,
+      timeoutMs: positiveInt(env, "BRIDGE_FRPS_TIMEOUT_MS", DEFAULT_FRPS_TIMEOUT_MS, 60_000),
+      maxBytes: positiveInt(env, "BRIDGE_FRPS_MAX_BYTES", DEFAULT_FRPS_MAX_BYTES, 16 * 1024 * 1024),
+    };
+  }
+
+  const wytunnelRunDir = env.BRIDGE_WYTUNNEL_RUN_DIR?.trim() || DEFAULT_WYTUNNEL_RUN_DIR;
+  if (!isAbsolute(wytunnelRunDir)) {
+    throw new Error("BRIDGE_WYTUNNEL_RUN_DIR must be an absolute path");
+  }
 
   return {
     bridgeId,
     listen,
     apiToken,
     tokenFile,
-    frps: {
-      baseUrl,
-      ...credentials,
-      timeoutMs: positiveInt(env, "BRIDGE_FRPS_TIMEOUT_MS", DEFAULT_FRPS_TIMEOUT_MS, 60_000),
-      maxBytes: positiveInt(env, "BRIDGE_FRPS_MAX_BYTES", DEFAULT_FRPS_MAX_BYTES, 16 * 1024 * 1024),
+    frps,
+    wytunnel: {
+      runDir: wytunnelRunDir,
+      timeoutMs: positiveInt(env, "BRIDGE_WYTUNNEL_TIMEOUT_MS", DEFAULT_WYTUNNEL_TIMEOUT_MS, 10_000),
     },
     applied,
     update: loadUpdateConfig(env),
+    transport: loadTransportConfig(env),
   };
 };

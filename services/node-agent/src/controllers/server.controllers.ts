@@ -17,8 +17,18 @@ import {
   getServerCapacitySchema,
   RequestServerCapacityType,
   requestServerCapacitySchema,
+  GetServerTransportType,
+  getServerTransportSchema,
+  RequestServerTransportType,
+  requestServerTransportSchema,
   SetServerIpv6RejectStubType,
   setServerIpv6RejectStubSchema,
+  PutServerEgressType,
+  putServerEgressSchema,
+  PostServerEgressVerifyType,
+  postServerEgressVerifySchema,
+  PostServerEgressModeType,
+  postServerEgressModeSchema,
 } from "@/schemas";
 import {
   getServerHandler,
@@ -30,7 +40,12 @@ import {
   requestServerUpdateHandler,
   getServerCapacityHandler,
   requestServerCapacityHandler,
+  getServerTransportHandler,
+  requestServerTransportHandler,
   setServerIpv6RejectStubHandler,
+  putServerEgressHandler,
+  postServerEgressVerifyHandler,
+  postServerEgressModeHandler,
 } from "@/handlers/server";
 import { authPreHandler } from "@/middleware/auth";
 import { defineController } from "@/helpers/registerControllers";
@@ -148,4 +163,63 @@ export const setServerIpv6RejectStubController =
     schema: setServerIpv6RejectStubSchema,
     preHandler: authPreHandler(),
     handler: setServerIpv6RejectStubHandler,
+  });
+
+/**
+ * Apply desired multi-exit host egress state
+ */
+export const putServerEgressController = defineController<PutServerEgressType>({
+  url: "/server/egress",
+  method: "PUT",
+  schema: putServerEgressSchema,
+  preHandler: authPreHandler(),
+  handler: putServerEgressHandler,
+});
+
+/**
+ * Verify source-bound HTTP egress IP and DNS resolution for an Exit IP
+ */
+export const postServerEgressVerifyController =
+  defineController<PostServerEgressVerifyType>({
+    url: "/server/egress/verify",
+    method: "POST",
+    schema: postServerEgressVerifySchema,
+    preHandler: authPreHandler(),
+    handler: postServerEgressVerifyHandler,
+  });
+
+/**
+ * Atomically switch AWG3 egress mode between masquerade and routed
+ */
+export const postServerEgressModeController =
+  defineController<PostServerEgressModeType>({
+    url: "/server/egress/mode",
+    method: "POST",
+    schema: postServerEgressModeSchema,
+    preHandler: authPreHandler(),
+    handler: postServerEgressModeHandler,
+  });
+
+/**
+ * Состояние транспортной операции на узле
+ */
+export const getServerTransportController =
+  defineController<GetServerTransportType>({
+    url: "/server/transport",
+    method: "GET",
+    schema: getServerTransportSchema,
+    preHandler: authPreHandler(),
+    handler: getServerTransportHandler,
+  });
+
+/**
+ * Запросить операцию управления транспортом моста на узле (WyTunnel / frpc)
+ */
+export const requestServerTransportController =
+  defineController<RequestServerTransportType>({
+    url: "/server/transport",
+    method: "POST",
+    schema: requestServerTransportSchema,
+    preHandler: authPreHandler(),
+    handler: requestServerTransportHandler,
   });

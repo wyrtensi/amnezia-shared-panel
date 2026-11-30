@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# Host-side worker for panel-initiated bridge route transport & frps operations.
+# Triggered by amnezia-bridge-transport.path whenever bridge-agent writes a
+# validated JSON request under /var/lib/amnezia-bridge/transport/requests/<opId>.json.
+set -uo pipefail
+
+BRIDGE_DIR="${AMNEZIA_BRIDGE_DIR:-/opt/amnezia-bridge}"
+SPOOL_DIR="${BRIDGE_TRANSPORT_SPOOL_DIR:-/var/lib/amnezia-bridge/transport}"
+LOCK_DIR="${BRIDGE_TRANSPORT_LOCK_DIR:-/run/amnezia-bridge-transport}"
+REQUESTS_DIR="${SPOOL_DIR}/requests"
+RESULTS_DIR="${SPOOL_DIR}/results"
+
+UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+
+log() { printf 'bridge-transport-apply: %s\n' "$*"; }
+
+atomic_write() {
+  local dest="$1" mode="$2" tmp
+  tmp="$(mktemp "$(dirname -- "$dest")/.$(basename -- "$dest").XXXXXX")" || return 1
+  if ! cat >"$tmp" || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$dest"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/ }"
+  s="${s//$'\r'/ }"
+  printf '%s' "$s"
+}
+
+write_result() {
+  local op_id="$1" action="$2" state="$3" ok="$4" msg="$5" ts
+  [ -d "$RESULTS_DIR" ] || mkdir -p "$RESULTS_DIR"
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"operationId":"%s","action":"%s","state":"%s","ok":%s,"message":"%s","finishedAt":"%s"}\n' \
+    "$op_id" "$(json_escape "$action")" "$state" "$ok" "$(json_escape "${msg:0:450}")" "$ts" |
+    atomic_write "${RESULTS_DIR}/${op_id}.json" 0644 || true
+}
+
+is_ipv4() {
+  local ip="$1" o1 o2 o3 o4
+  [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  o1="${BASH_REMATCH[1]}" o2="${BASH_REMATCH[2]}" o3="${BASH_REMATCH[3]}" o4="${BASH_REMATCH[4]}"
+  [ "$o1" -le 255 ] && [ "$o2" -le 255 ] && [ "$o3" -le 255 ] && [ "$o4" -le 255 ]
+}
+
+is_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+mkdir -p "$LOCK_DIR" "$RESULTS_DIR"
+chmod 0700 "$LOCK_DIR"
+exec 9<"$LOCK_DIR"
+if ! flock -n 9; then
+  log "another run holds the lock; deferring"
+  exit 0
+fi
+
+[ -d "$REQUESTS_DIR" ] || exit 0
+REQ_DIR_REAL="$(readlink -f -- "$REQUESTS_DIR" 2>/dev/null || true)"
+[ -n "$REQ_DIR_REAL" ] || exit 1
+
+shopt -s nullglob
+for req in "${REQUESTS_DIR}"/*.json; do
+  fname="$(basename -- "$req")"
+  stem="${fname%.json}"
+  if [[ ! "$stem" =~ $UUID_RE ]]; then
+    log "ignoring non-UUID request file ${fname}"
+    rm -f -- "$req"
+    continue
+  fi
+  if [ -e "${RESULTS_DIR}/${stem}.json" ]; then
+    rm -f -- "$req"
+    continue
+  fi
+
+  if ! exec 8<"$req"; then
+    continue
+  fi
+  opened="$(readlink -- "/proc/$$/fd/8" 2>/dev/null || true)"
+  if [ "$opened" != "${REQ_DIR_REAL}/${fname}" ] || [ ! -f "/proc/$$/fd/8" ]; then
+    log "refusing unsafe request file ${fname}"
+    exec 8<&-
+    rm -f -- "$req"
+    write_result "$stem" "unknown" "failed" "false" "request file is not a regular spool file"
+    continue
+  fi
+  BODY="$(head -c 8192 <&8)"
+  exec 8<&-
+  rm -f -- "$req"
+
+  json_str() {
+    printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n1
+  }
+  json_num() {
+    printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\1/p" | head -n1
+  }
+  json_bool() {
+    printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n1
+  }
+
+  OP_ID="$(json_str operationId)"
+  ACTION="$(json_str action)"
+  if [ "$OP_ID" != "$stem" ]; then
+    write_result "$stem" "${ACTION:-unknown}" "failed" "false" "operationId mismatch"
+    continue
+  fi
+
+  OUT_MSG=""
+  RC=0
+  case "$ACTION" in
+    stage_wytunnel)
+      VERSION="$(json_str version)"
+      REPO="$(json_str repo)"
+      if [[ ! "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+        OUT_MSG="invalid WyTunnel version"
+        RC=2
+      elif [ -n "$REPO" ] && [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+        OUT_MSG="invalid WyTunnel repo"
+        RC=2
+      else
+        cmd=(bash "${BRIDGE_DIR}/scripts/install-wytunnel-bridge.sh" --download-only --version "$VERSION")
+        [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+        OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?
+      fi
+      ;;
+
+    apply_wytunnel)
+      ROUTE_ID="$(json_str routeId)"
+      REMOTE_PORT="$(json_num remotePort)"
+      NODE_IP="$(json_str nodeIp)"
+      TRANSPORT_PORT="$(json_num transportPort)"
+      UDP_POOL_START="$(json_num udpPoolStart)"
+      POOL_SIZE="$(json_num poolSize)"
+      ROTATE_INTERVAL="$(json_num poolRotateIntervalSec)"
+      ROTATE_DRAIN="$(json_num poolRotateDrainSec)"
+      KEEPALIVE="$(json_num keepaliveSec)"
+      HANDSHAKE_MODE="$(json_str handshakeMode)"
+      HANDSHAKE_SNI="$(json_str handshakeSni)"
+      HANDSHAKE_PATH="$(json_str handshakePath)"
+      HANDSHAKE_DATA="$(json_str handshakePacketData)"
+      EBPF_ENABLED="$(json_bool ebpfEnabled)"
+      VERSION="$(json_str version)"
+      REPO="$(json_str repo)"
+      FEC_SPEC="$(printf '%s' "$BODY" | sed -n 's/.*"fec"[[:space:]]*:[[:space:]]*{[^}]*"k"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\)[^}]*"m"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\1:\2/p' | head -n1)"
+      if [ -z "$FEC_SPEC" ]; then
+        FEC_SPEC="$(printf '%s' "$BODY" | sed -n 's/.*"fec"[[:space:]]*:[[:space:]]*{[^}]*"m"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\)[^}]*"k"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\2:\1/p' | head -n1)"
+      fi
+
+      if [[ ! "$ROUTE_ID" =~ $UUID_RE ]] || ! is_port "$REMOTE_PORT" || ! is_ipv4 "$NODE_IP" || ! is_port "$TRANSPORT_PORT" || ! is_port "$UDP_POOL_START"; then
+        OUT_MSG="invalid route/port/nodeIp fields"
+        RC=2
+      elif ! [[ "$POOL_SIZE" =~ ^[0-9]+$ ]] || [ "$POOL_SIZE" -gt 64 ] || ! [[ "$ROTATE_INTERVAL" =~ ^[0-9]+$ ]] || ! [[ "$ROTATE_DRAIN" =~ ^[0-9]+$ ]] || ! [[ "$KEEPALIVE" =~ ^[0-9]+$ ]]; then
+        OUT_MSG="invalid pool/keepalive bounds"
+        RC=2
+      elif [ "$HANDSHAKE_MODE" != "none" ] && [ "$HANDSHAKE_MODE" != "tls_client_hello" ] && [ "$HANDSHAKE_MODE" != "http_ws_upgrade" ] && [ "$HANDSHAKE_MODE" != "custom" ]; then
+        OUT_MSG="invalid handshakeMode"
+        RC=2
+      elif [ -n "$HANDSHAKE_SNI" ] && { [ "${#HANDSHAKE_SNI}" -gt 253 ] || [[ ! "$HANDSHAKE_SNI" =~ $SNI_RE ]]; }; then
+        OUT_MSG="invalid handshakeSni"
+        RC=2
+      elif [ -n "$HANDSHAKE_PATH" ] && [[ ! "$HANDSHAKE_PATH" =~ ^/[A-Za-z0-9._~:@+%,/-]{0,127}$ ]]; then
+        OUT_MSG="invalid handshakePath"
+        RC=2
+      elif [ -n "$HANDSHAKE_DATA" ] && { [ "${#HANDSHAKE_DATA}" -lt 2 ] || [ "${#HANDSHAKE_DATA}" -gt 808 ] || [[ ! "$HANDSHAKE_DATA" =~ ^[A-Za-z0-9+/_-]+={0,2}$ ]]; }; then
+        OUT_MSG="invalid handshakePacketData"
+        RC=2
+      else
+        cmd=(
+          bash "${BRIDGE_DIR}/scripts/install-wytunnel-bridge.sh"
+          --route-id "$ROUTE_ID"
+          --remote-port "$REMOTE_PORT"
+          --node-ip "$NODE_IP"
+          --transport-port "$TRANSPORT_PORT"
+          --udp-pool-start "$UDP_POOL_START"
+          --pool-size "$POOL_SIZE"
+          --pool-rotate-interval "$ROTATE_INTERVAL"
+          --pool-rotate-drain "$ROTATE_DRAIN"
+          --keepalive "$KEEPALIVE"
+          --handshake-mode "$HANDSHAKE_MODE"
+        )
+        [ -n "$HANDSHAKE_SNI" ] && cmd+=(--handshake-sni "$HANDSHAKE_SNI")
+        [ -n "$HANDSHAKE_PATH" ] && cmd+=(--handshake-path "$HANDSHAKE_PATH")
+        [ -n "$HANDSHAKE_DATA" ] && cmd+=(--handshake-packet-data "$HANDSHAKE_DATA")
+        [ -n "$FEC_SPEC" ] && cmd+=(--fec "$FEC_SPEC")
+        [ "$EBPF_ENABLED" = "false" ] && cmd+=(--no-ebpf)
+        [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
+        [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+        OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?
+      fi
+      ;;
+
+    stop_wytunnel)
+      ROUTE_ID="$(json_str routeId)"
+      if [[ ! "$ROUTE_ID" =~ $UUID_RE ]]; then
+        OUT_MSG="invalid routeId"
+        RC=2
+      else
+        OUT_MSG="$(bash "${BRIDGE_DIR}/scripts/install-wytunnel-bridge.sh" --route-id "$ROUTE_ID" --remove 2>&1)" || RC=$?
+      fi
+      ;;
+
+    set_frps)
+      ENABLED="$(json_bool enabled)"
+      if [ "$ENABLED" = "true" ]; then
+        OUT_MSG="$(bash "${BRIDGE_DIR}/scripts/toggle-frps.sh" --enable 2>&1)" || RC=$?
+      elif [ "$ENABLED" = "false" ]; then
+        OUT_MSG="$(bash "${BRIDGE_DIR}/scripts/toggle-frps.sh" --disable 2>&1)" || RC=$?
+      else
+        OUT_MSG="enabled must be true or false"
+        RC=2
+      fi
+      ;;
+
+    *)
+      OUT_MSG="unsupported action ${ACTION:-empty}"
+      RC=2
+      ;;
+  esac
+
+  if [ "$RC" -eq 0 ]; then
+    log "op ${OP_ID} (${ACTION}) succeeded: ${OUT_MSG}"
+    write_result "$OP_ID" "$ACTION" "succeeded" "true" "${OUT_MSG:-ok}"
+  else
+    log "op ${OP_ID} (${ACTION}) failed (rc=${RC}): ${OUT_MSG}"
+    write_result "$OP_ID" "$ACTION" "failed" "false" "${OUT_MSG:-failed (rc=${RC})}"
+  fi
+done

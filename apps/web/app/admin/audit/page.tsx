@@ -171,6 +171,34 @@ const EXACT: Record<string, { textKey: string; tone: Tone }> = {
     textKey: "audit.exact.admin.nodes.reconcile",
     tone: "neutral",
   },
+  "node.egress_created": {
+    textKey: "audit.exact.node.egress_created",
+    tone: "success",
+  },
+  "node.egress_updated": {
+    textKey: "audit.exact.node.egress_updated",
+    tone: "neutral",
+  },
+  "node.egress_deleted": {
+    textKey: "audit.exact.node.egress_deleted",
+    tone: "warning",
+  },
+  "node.egress_swapped": {
+    textKey: "audit.exact.node.egress_swapped",
+    tone: "warning",
+  },
+  "node.egress_mode_requested": {
+    textKey: "audit.exact.node.egress_mode_requested",
+    tone: "warning",
+  },
+  "node.egress_mode_adopted": {
+    textKey: "audit.exact.node.egress_mode_adopted",
+    tone: "success",
+  },
+  "admin.keys.endpoint_reassigned": {
+    textKey: "audit.exact.admin.keys.endpoint_reassigned",
+    tone: "neutral",
+  },
 };
 
 const TARGET_TYPE: Record<string, string> = {
