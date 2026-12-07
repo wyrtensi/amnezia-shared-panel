@@ -1,6 +1,7 @@
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   fsyncSync,
   openSync,
@@ -18,6 +19,11 @@ import { z } from "zod";
 import { SpoolError, UUID, type UpdateSpool } from "./update.js";
 
 export type TransportSpool = UpdateSpool;
+
+export const TRANSPORT_READY_MARKER = ".applier-ready";
+
+export const isTransportReady = (spool: TransportSpool): boolean =>
+  existsSync(join(spool.resultsDir, TRANSPORT_READY_MARKER));
 
 export const MAX_TRANSPORT_RECORD_BYTES = 8192;
 const IN_FLIGHT_DEADLINE_MS = 240_000;
@@ -78,12 +84,22 @@ export const applyWytunnelSchema = z
     handshakePacketData: z.string().min(2).max(808).regex(B64_RE).optional(),
     fec: fecSchema.nullable().optional(),
     ebpfEnabled: z.boolean().optional(),
+    connectMode: z.enum(["forward", "reverse", "auto"]).optional(),
+    bridgeIp: ipv4Schema.optional(),
+    reverseTransportPort: portSchema.optional(),
+    autoPreferredDirection: z.enum(["forward", "reverse"]).optional(),
+    autoFailoverDelaySec: z.number().int().min(5).max(300).optional(),
+    autoFailback: z.boolean().optional(),
+    autoFailbackProbeSec: z.number().int().min(30).max(3600).optional(),
     version: z.string().regex(VERSION_TAG).optional(),
     repo: z.string().regex(REPO).optional(),
   })
   .strict()
   .refine((v) => v.handshakeMode !== "custom" || Boolean(v.handshakePacketData), {
     message: "custom handshake mode requires handshakePacketData",
+  })
+  .refine((v) => !v.connectMode || v.connectMode === "forward" || v.poolSize >= 1, {
+    message: "reverse and auto connect modes require poolSize >= 1",
   });
 
 export const stopWytunnelSchema = z

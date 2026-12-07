@@ -4964,6 +4964,12 @@
                     "available": {
                       "type": "boolean"
                     },
+                    "capabilities": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "id": {
                       "type": "string",
                       "nullable": true
@@ -4972,6 +4978,7 @@
                       "type": "string",
                       "nullable": true,
                       "enum": [
+                        "download_wytunnel",
                         "stage_wytunnel",
                         "stop_frpc",
                         "start_frpc",
@@ -5071,6 +5078,7 @@
                   "action": {
                     "type": "string",
                     "enum": [
+                      "download_wytunnel",
                       "stage_wytunnel",
                       "stop_frpc",
                       "start_frpc",
@@ -5105,6 +5113,54 @@
                   },
                   "poolMode": {
                     "type": "boolean"
+                  },
+                  "connectMode": {
+                    "type": "string",
+                    "enum": [
+                      "forward",
+                      "reverse",
+                      "auto"
+                    ]
+                  },
+                  "reverseTransportPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "poolSize": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 64
+                  },
+                  "poolRotateIntervalSec": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 86400
+                  },
+                  "poolRotateDrainSec": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 60
+                  },
+                  "autoPreferredDirection": {
+                    "type": "string",
+                    "enum": [
+                      "forward",
+                      "reverse"
+                    ]
+                  },
+                  "autoFailoverDelaySec": {
+                    "type": "integer",
+                    "minimum": 5,
+                    "maximum": 300
+                  },
+                  "autoFailback": {
+                    "type": "boolean"
+                  },
+                  "autoFailbackProbeSec": {
+                    "type": "integer",
+                    "minimum": 30,
+                    "maximum": 3600
                   },
                   "keepaliveSec": {
                     "type": "integer",

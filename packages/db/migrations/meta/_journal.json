@@ -526,6 +526,13 @@
       "when": 1795400000013,
       "tag": "0074_endpoint_egress_auto_rotate",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1795400000014,
+      "tag": "0075_wytunnel_reverse_and_panel_door",
+      "breakpoints": true
     }
   ]
 }

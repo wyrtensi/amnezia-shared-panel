@@ -1745,6 +1745,24 @@ const ru = {
     "Домен панели на этом мосту (необязательно)",
   "bridge.panelDnsHostnamePlaceholder":
     "bridge.example.com",
+  "bridge.panelDoor.modeLabel":
+    "Режим проброса домена панели",
+  "bridge.panelDoor.mode.direct":
+    "Напрямую (мост -> панель:443)",
+  "bridge.panelDoor.mode.tunnel":
+    "Только через туннель (панель -> мост)",
+  "bridge.panelDoor.mode.auto":
+    "Авто (туннель + резерв напрямую)",
+  "bridge.panelDoor.localPort":
+    "Локальный loopback-порт на мосту",
+  "bridge.panelDoor.setupTitle":
+    "Обратный туннель для домена панели",
+  "bridge.panelDoor.tunnelCmdLabel":
+    "1. Запустите на хосте панели (создаст отдельный юнит panel-door-bridge)",
+  "bridge.panelDoor.haproxySnippetLabel":
+    "2. Обновите backend panel_host в /etc/haproxy/haproxy.cfg на мосту",
+  "bridge.panelDoor.setupHint":
+    "Панель сама открывает обратный SSH-туннель к loopback моста, поэтому домен панели работает даже при блокировке исходящего трафика с моста.",
   "bridge.advanced":
     "Дополнительные настройки",
   "bridge.controlPort":
@@ -2122,6 +2140,12 @@ const ru = {
     "Агент ноды не поддерживает удалённое переключение транспорта. Обновите infra/node и установите unit amnezia-node-transport.path.",
   "bridge.err.NODE_TRANSPORT_FAILED":
     "Не удалось применить транспорт на хосте VPN-ноды.",
+  "bridge.err.WYTUNNEL_VERSION_UNSUPPORTED":
+    "Актуальная версия WyTunnel ниже v0.3.0 и не поддерживает режимы reverse/auto. Обновите релиз WyTunnel.",
+  "bridge.err.BRIDGE_REVERSE_PORT_CONFLICT":
+    "Указанный обратный TCP-порт WyTunnel зарезервирован или уже занят другим маршрутом на этом мосту.",
+  "bridge.err.BRIDGE_PANEL_DOOR_PORT_CONFLICT":
+    "Указанный локальный порт для домена панели конфликтует с зарезервированным портом моста.",
   "bridge.err.BRIDGE_JOBS_DISABLED":
     "Фоновые проверки мостов отключены в этой панели.",
   "bridge.err.BRIDGE_CONFIG_UNSUPPORTED":
@@ -2445,6 +2469,32 @@ const ru = {
   "bridge.transport.wytunnelDesc":
     "FakeTCP на Rust (~3 МБ RAM) с пулом туннелей, 0 ms failover и бесшовной авто-ротацией.",
   "bridge.wytunnel.poolSize": "Туннелей в пуле на ноду",
+  "bridge.wytunnel.connectMode": "Направление подключения (FakeTCP)",
+  "bridge.wytunnel.mode.forward": "Прямое (мост -> нода)",
+  "bridge.wytunnel.mode.forwardDesc":
+    "Мост сам открывает соединения к ноде. Классический режим по умолчанию.",
+  "bridge.wytunnel.mode.reverse": "Обратное (нода -> мост)",
+  "bridge.wytunnel.mode.reverseDesc":
+    "Нода сама стучится к мосту. Пробивает блокировку исходящих с моста.",
+  "bridge.wytunnel.mode.auto": "Авто (двусторонний пул)",
+  "bridge.wytunnel.mode.autoDesc":
+    "Сам переходит на резервное направление при сбое и плавно возвращается.",
+  "bridge.wytunnel.autoPreferred": "Предпочтительное направление",
+  "bridge.wytunnel.autoPreferredForward": "Прямое (мост -> нода)",
+  "bridge.wytunnel.autoPreferredReverse": "Обратное (нода -> мост)",
+  "bridge.wytunnel.autoFailoverDelay": "Задержка перехода на резерв (сек)",
+  "bridge.wytunnel.autoFailoverDelayHint":
+    "Сколько секунд пул ждёт перед добивкой потоков через резервное направление (5–300 сек).",
+  "bridge.wytunnel.autoFailback": "Автоматический возврат на основное направление",
+  "bridge.wytunnel.autoFailbackHint":
+    "Периодически проверяет основное направление канареечным потоком (30 сек) и плавно переводит пул обратно.",
+  "bridge.wytunnel.autoFailbackProbe": "Интервал пробы возврата (сек)",
+  "bridge.wytunnel.reversePort": "Обратный TCP-порт на мосту",
+  "bridge.wytunnel.reversePortAuto": "Авто (= TCP-порт WyTunnel)",
+  "bridge.wytunnel.reserveDirectionBadge": "резерв",
+  "bridge.wytunnel.reserveDirectionHint":
+    "Авто-режим сейчас работает через резервное направление.",
+  "bridge.wytunnel.failbacks": "Возвратов",
   "bridge.wytunnel.poolSizeHint":
     "Рекомендуется 10 туннелей на ноду. 0 — прямой режим (один поток по требованию).",
   "bridge.wytunnel.directMode": "Прямой (0)",
@@ -4224,6 +4274,24 @@ const en = {
     "Panel domain on this bridge (optional)",
   "bridge.panelDnsHostnamePlaceholder":
     "bridge.example.com",
+  "bridge.panelDoor.modeLabel":
+    "Panel door routing mode",
+  "bridge.panelDoor.mode.direct":
+    "Direct (bridge -> panel:443)",
+  "bridge.panelDoor.mode.tunnel":
+    "Tunnel only (panel -> bridge)",
+  "bridge.panelDoor.mode.auto":
+    "Auto (tunnel + direct backup)",
+  "bridge.panelDoor.localPort":
+    "Bridge loopback port",
+  "bridge.panelDoor.setupTitle":
+    "Panel door reverse tunnel",
+  "bridge.panelDoor.tunnelCmdLabel":
+    "1. Run on the panel host (creates isolated panel-door-bridge unit)",
+  "bridge.panelDoor.haproxySnippetLabel":
+    "2. Update backend panel_host in /etc/haproxy/haproxy.cfg on the bridge",
+  "bridge.panelDoor.setupHint":
+    "The panel initiates a loopback-only reverse SSH tunnel to the bridge, keeping the panel door reachable even when bridge egress is blocked.",
   "bridge.advanced":
     "Advanced settings",
   "bridge.controlPort":
@@ -4601,6 +4669,12 @@ const en = {
     "The node agent does not support remote transport control. Sync infra/node and install amnezia-node-transport.path on the node host.",
   "bridge.err.NODE_TRANSPORT_FAILED":
     "Failed to apply transport configuration on the VPN node host.",
+  "bridge.err.WYTUNNEL_VERSION_UNSUPPORTED":
+    "The active WyTunnel release is older than v0.3.0 and does not support reverse or auto mode. Refresh or update the WyTunnel release.",
+  "bridge.err.BRIDGE_REVERSE_PORT_CONFLICT":
+    "That reverse WyTunnel TCP port is reserved or already used by another route on this bridge.",
+  "bridge.err.BRIDGE_PANEL_DOOR_PORT_CONFLICT":
+    "That panel door loopback port conflicts with a reserved bridge port.",
   "bridge.err.BRIDGE_JOBS_DISABLED":
     "Bridge background checks are disabled on this panel.",
   "bridge.err.BRIDGE_CONFIG_UNSUPPORTED":
@@ -4924,6 +4998,32 @@ const en = {
   "bridge.transport.wytunnelDesc":
     "Rust FakeTCP (~3 MB RAM) with persistent tunnel pool, 0 ms failover, and seamless auto-rotation.",
   "bridge.wytunnel.poolSize": "Persistent tunnels per node",
+  "bridge.wytunnel.connectMode": "Connection direction (FakeTCP)",
+  "bridge.wytunnel.mode.forward": "Forward (bridge -> node)",
+  "bridge.wytunnel.mode.forwardDesc":
+    "Bridge initiates connections to the node. Standard default mode.",
+  "bridge.wytunnel.mode.reverse": "Reverse (node -> bridge)",
+  "bridge.wytunnel.mode.reverseDesc":
+    "Node dials back to the bridge. Survives blocked bridge egress.",
+  "bridge.wytunnel.mode.auto": "Auto (bidirectional pool)",
+  "bridge.wytunnel.mode.autoDesc":
+    "Automatically refills via the reserve direction and smoothly fails back.",
+  "bridge.wytunnel.autoPreferred": "Preferred direction",
+  "bridge.wytunnel.autoPreferredForward": "Forward (bridge -> node)",
+  "bridge.wytunnel.autoPreferredReverse": "Reverse (node -> bridge)",
+  "bridge.wytunnel.autoFailoverDelay": "Failover delay (sec)",
+  "bridge.wytunnel.autoFailoverDelayHint":
+    "Seconds of degraded pool before reserve direction refills missing streams (5–300 sec).",
+  "bridge.wytunnel.autoFailback": "Automatic failback to preferred direction",
+  "bridge.wytunnel.autoFailbackHint":
+    "Periodically probes preferred direction with a 30s canary stream before migrating back smoothly.",
+  "bridge.wytunnel.autoFailbackProbe": "Failback probe interval (sec)",
+  "bridge.wytunnel.reversePort": "Bridge reverse TCP port",
+  "bridge.wytunnel.reversePortAuto": "Auto (= WyTunnel TCP port)",
+  "bridge.wytunnel.reserveDirectionBadge": "reserve",
+  "bridge.wytunnel.reserveDirectionHint":
+    "Auto mode is currently serving via the reserve direction.",
+  "bridge.wytunnel.failbacks": "Failbacks",
   "bridge.wytunnel.poolSizeHint":
     "Recommended: 10 tunnels per node. Set 0 for on-demand direct mode.",
   "bridge.wytunnel.directMode": "Direct (0)",

@@ -3,10 +3,16 @@ import { and, eq } from "drizzle-orm";
 import {
   BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
   BRIDGE_DEFAULT_UDP_PORT_START,
+  BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
+  WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
+  WYTUNNEL_BIDIRECTIONAL_MIN_VERSION,
+  WYTUNNEL_FALLBACK_TAG,
   bridgeAgentTransportStatusSchema,
+  bridgeRouteTelemetrySchema,
   deriveWytunnelTransportPort,
   isAllowedBridgeManagementUrl,
   isWytunnelFecSupported,
+  isWytunnelVersionOutdated,
   normalizeWytunnelTransportConfig,
   WYTUNNEL_FEC_MAX_K,
   WYTUNNEL_FEC_MAX_M,
@@ -18,7 +24,6 @@ import {
   type BridgeAgentPollOutcome,
   type ApplyBridgeRouteTransportStep,
   type WytunnelRelease,
-  WYTUNNEL_FALLBACK_TAG,
 } from "@amnezia/contracts";
 import {
   applyBridgePollResult,
@@ -65,7 +70,9 @@ type LoadedRouteContext = {
     publicUdpPort: number;
     transport: "frp_tcp" | "wytunnel";
     transportPort: number | null;
+    reverseTransportPort: number | null;
     transportConfigJson: unknown;
+    observedTelemetry: unknown;
   };
   bridge: {
     id: string;
@@ -242,7 +249,7 @@ export class BridgeTransportController {
   private async ensureNodeTransportAvailable(nodeEndpoint: {
     baseUrl: string;
     apiKey: string;
-  }): Promise<void> {
+  }): Promise<{ capabilities: string[] }> {
     let res: Response;
     try {
       res = await this.fetchImpl(`${nodeEndpoint.baseUrl}/server/transport`, {
@@ -260,7 +267,10 @@ export class BridgeTransportController {
         "NODE_TRANSPORT_UNSUPPORTED",
       );
     }
-    const body = (await res.json().catch(() => null)) as { available?: unknown } | null;
+    const body = (await res.json().catch(() => null)) as {
+      available?: unknown;
+      capabilities?: unknown;
+    } | null;
     if (!body || body.available !== true) {
       throw new ApiError(
         409,
@@ -268,12 +278,16 @@ export class BridgeTransportController {
         "NODE_TRANSPORT_UNSUPPORTED",
       );
     }
+    const capabilities = Array.isArray(body.capabilities)
+      ? body.capabilities.filter((item): item is string => typeof item === "string")
+      : [];
+    return { capabilities };
   }
 
   private async ensureBridgeTransportCapable(
     bridgeId: string,
     bridgeEndpoint: { baseUrl: string; apiKey: string },
-  ): Promise<void> {
+  ): Promise<{ capabilities: string[] }> {
     const idCheck = await readBridgeAgentIdentity(bridgeId, {
       baseUrl: bridgeEndpoint.baseUrl,
       apiKey: bridgeEndpoint.apiKey,
@@ -294,6 +308,7 @@ export class BridgeTransportController {
         "BRIDGE_TRANSPORT_UNSUPPORTED",
       );
     }
+    return { capabilities: [...idCheck.identity.capabilities] };
   }
 
   private async dispatchNodeTransport(
@@ -511,7 +526,9 @@ export class BridgeTransportController {
         publicUdpPort: vpnBridgeRoutes.publicUdpPort,
         routeTransport: vpnBridgeRoutes.transport,
         transportPort: vpnBridgeRoutes.transportPort,
+        reverseTransportPort: vpnBridgeRoutes.reverseTransportPort,
         transportConfigJson: vpnBridgeRoutes.transportConfigJson,
+        observedTelemetry: vpnBridgeRoutes.observedTelemetry,
         bridgeName: vpnBridges.name,
         bridgePublicIpv4: vpnBridges.publicIpv4,
         udpPortStart: vpnBridges.udpPortStart,
@@ -548,7 +565,9 @@ export class BridgeTransportController {
         publicUdpPort: row.publicUdpPort,
         transport: row.routeTransport === "wytunnel" ? "wytunnel" : "frp_tcp",
         transportPort: row.transportPort,
+        reverseTransportPort: row.reverseTransportPort ?? null,
         transportConfigJson: row.transportConfigJson,
+        observedTelemetry: row.observedTelemetry ?? null,
       },
       bridge: {
         id: row.bridgeId,
@@ -601,10 +620,12 @@ export class BridgeTransportController {
     const bridgeEndpoint = this.resolveBridgeEndpoint(ctx.bridge);
     const nodeEndpoint = this.resolveNodeEndpoint(ctx.node);
 
-    await Promise.all([
+    const [nodeCap, bridgeCap] = await Promise.all([
       this.ensureNodeTransportAvailable(nodeEndpoint),
       this.ensureBridgeTransportCapable(ctx.bridge.id, bridgeEndpoint),
     ]);
+    const nodeBidirectional = nodeCap.capabilities.includes(WYTUNNEL_BIDIRECTIONAL_CAPABILITY);
+    const bridgeBidirectional = bridgeCap.capabilities.includes(WYTUNNEL_BIDIRECTIONAL_CAPABILITY);
 
     const cfg = normalizeWytunnelTransportConfig(ctx.route.transportConfigJson);
     const mode = request.mode ?? "apply";
@@ -660,8 +681,66 @@ export class BridgeTransportController {
       const transportPort =
         ctx.route.transportPort ??
         deriveWytunnelTransportPort(ctx.route.publicUdpPort, udpPoolStart);
+      const isBidirectional = cfg.connectMode !== "forward";
+      if (isBidirectional) {
+        if (!bridgeBidirectional) {
+          throw new ApiError(
+            409,
+            "Bridge agent does not support bidirectional WyTunnel (wytunnel.bidirectional.v1); update bridge-agent first",
+            "BRIDGE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (!nodeBidirectional) {
+          throw new ApiError(
+            409,
+            "Node agent does not support bidirectional WyTunnel (wytunnel.bidirectional.v1); update node-agent first",
+            "NODE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (isWytunnelVersionOutdated(version, WYTUNNEL_BIDIRECTIONAL_MIN_VERSION)) {
+          throw new ApiError(
+            409,
+            `WyTunnel ${version} does not support ${cfg.connectMode} mode; requires >= v${WYTUNNEL_BIDIRECTIONAL_MIN_VERSION}`,
+            "WYTUNNEL_VERSION_UNSUPPORTED",
+          );
+        }
+      }
 
-      const nodeStage = await this.dispatchNodeTransport(nodeEndpoint, {
+      const effectiveReversePort =
+        cfg.reverseTransportPort ?? ctx.route.reverseTransportPort ?? transportPort;
+      const bidirectionalNodeFields: Record<string, unknown> = isBidirectional
+        ? {
+            connectMode: cfg.connectMode,
+            reverseTransportPort: effectiveReversePort,
+            poolSize: cfg.poolSize,
+            poolRotateIntervalSec: cfg.poolRotateIntervalSec,
+            poolRotateDrainSec: cfg.poolRotateDrainSec,
+            ...(cfg.connectMode === "auto"
+              ? {
+                  autoPreferredDirection: cfg.autoPreferredDirection,
+                  autoFailoverDelaySec: cfg.autoFailoverDelaySec,
+                  autoFailback: cfg.autoFailback,
+                  autoFailbackProbeSec: cfg.autoFailbackProbeSec,
+                }
+              : {}),
+          }
+        : {};
+      const bidirectionalBridgeFields: Record<string, unknown> = isBidirectional
+        ? {
+            connectMode: cfg.connectMode,
+            reverseTransportPort: effectiveReversePort,
+            ...(cfg.connectMode === "auto"
+              ? {
+                  autoPreferredDirection: cfg.autoPreferredDirection,
+                  autoFailoverDelaySec: cfg.autoFailoverDelaySec,
+                  autoFailback: cfg.autoFailback,
+                  autoFailbackProbeSec: cfg.autoFailbackProbeSec,
+                }
+              : {}),
+          }
+        : {};
+
+      const nodeStageBasePayload: Record<string, unknown> = {
         action: "stage_wytunnel",
         routeId: ctx.route.id,
         bridgeIp: ctx.bridge.publicIpv4,
@@ -679,12 +758,101 @@ export class BridgeTransportController {
         ebpfEnabled: cfg.ebpfEnabled,
         version,
         ...(repo ? { repo } : {}),
-      });
-      steps.push({ target: "node", action: "stage_wytunnel", ...nodeStage });
+      };
+      const nodeStagePayload: Record<string, unknown> = {
+        ...nodeStageBasePayload,
+        ...bidirectionalNodeFields,
+      };
+      const bridgeApplyPayload: Record<string, unknown> = {
+        action: "apply_wytunnel",
+        routeId: ctx.route.id,
+        remotePort: ctx.route.publicUdpPort,
+        nodeIp: nodeTargetIp,
+        transportPort,
+        udpPoolStart,
+        poolSize: cfg.poolSize,
+        poolRotateIntervalSec: cfg.poolRotateIntervalSec,
+        poolRotateDrainSec: cfg.poolRotateDrainSec,
+        keepaliveSec: cfg.keepaliveSec,
+        handshakeMode: cfg.handshakeMode,
+        ...(cfg.handshakeSni ? { handshakeSni: cfg.handshakeSni } : {}),
+        ...(cfg.handshakePath ? { handshakePath: cfg.handshakePath } : {}),
+        ...(cfg.handshakePacketData ? { handshakePacketData: cfg.handshakePacketData } : {}),
+        ...(cfg.fec ? { fec: cfg.fec } : {}),
+        ebpfEnabled: cfg.ebpfEnabled,
+        version,
+        ...(repo ? { repo } : {}),
+        ...bidirectionalBridgeFields,
+      };
 
-      if (!nodeStage.ok) {
-        overallOk = false;
-      } else {
+      const rollbackAfterBridgeApplyFailure = async (): Promise<void> => {
+        const dispatchWytunnelRollback = async (): Promise<void> => {
+          const priorTelemetry = bridgeRouteTelemetrySchema.safeParse(ctx.route.observedTelemetry);
+          const priorConnectMode = priorTelemetry.success
+            ? priorTelemetry.data.connectMode
+            : undefined;
+          const rollbackPoolSize =
+            priorTelemetry.success &&
+            typeof priorTelemetry.data.targetStreams === "number" &&
+            priorTelemetry.data.targetStreams >= 1
+              ? priorTelemetry.data.targetStreams
+              : cfg.poolSize >= 1
+                ? cfg.poolSize
+                : BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE;
+          const rollbackPayload: Record<string, unknown> =
+            priorConnectMode && priorConnectMode !== "forward"
+              ? {
+                  ...nodeStageBasePayload,
+                  poolMode: true,
+                  connectMode: priorConnectMode,
+                  reverseTransportPort: effectiveReversePort,
+                  poolSize: rollbackPoolSize,
+                  poolRotateIntervalSec: cfg.poolRotateIntervalSec,
+                  poolRotateDrainSec: cfg.poolRotateDrainSec,
+                  ...(priorConnectMode === "auto"
+                    ? {
+                        autoPreferredDirection: cfg.autoPreferredDirection,
+                        autoFailoverDelaySec: cfg.autoFailoverDelaySec,
+                        autoFailback: cfg.autoFailback,
+                        autoFailbackProbeSec: cfg.autoFailbackProbeSec,
+                      }
+                    : {}),
+                }
+              : nodeStageBasePayload;
+          const restoreWytunnel = await this.dispatchNodeTransport(
+            nodeEndpoint,
+            rollbackPayload,
+          );
+          steps.push({
+            target: "node",
+            action: "rollback_wytunnel",
+            ...restoreWytunnel,
+          });
+          rolledBack = restoreWytunnel.ok;
+        };
+
+        const shouldRollbackToWytunnel =
+          !ctx.bridge.frpsEnabled || ctx.route.observedTelemetry !== null;
+        if (shouldRollbackToWytunnel) {
+          await dispatchWytunnelRollback();
+          return;
+        }
+        const restoreFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
+          action: "start_frpc",
+          routeId: ctx.route.id,
+          removeWytunnel: false,
+        });
+        steps.push({ target: "node", action: "rollback_start_frpc", ...restoreFrpc });
+        if (!restoreFrpc.ok && restoreFrpc.message.includes("FRPC_UNIT_NOT_INSTALLED")) {
+          await dispatchWytunnelRollback();
+          return;
+        }
+        rolledBack = restoreFrpc.ok;
+      };
+
+      const useTwoPhaseStaging = nodeBidirectional && bridgeBidirectional;
+      if (useTwoPhaseStaging) {
+        // Phase 1: pre-download binaries on both hosts before restarting either live tunnel.
         const bridgeStage = await this.dispatchBridgeTransport(bridgeEndpoint, {
           action: "stage_wytunnel",
           version,
@@ -694,44 +862,81 @@ export class BridgeTransportController {
         if (!bridgeStage.ok) {
           overallOk = false;
         } else {
-          const stopFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
-            action: "stop_frpc",
+          const nodeDownload = await this.dispatchNodeTransport(nodeEndpoint, {
+            action: "download_wytunnel",
             routeId: ctx.route.id,
+            version,
+            ...(repo ? { repo } : {}),
           });
-          steps.push({ target: "node", action: "stop_frpc", ...stopFrpc });
-          if (!stopFrpc.ok) {
+          steps.push({ target: "node", action: "download_wytunnel", ...nodeDownload });
+          if (!nodeDownload.ok) {
             overallOk = false;
           } else {
-            const bridgeApply = await this.dispatchBridgeTransport(bridgeEndpoint, {
-              action: "apply_wytunnel",
-              routeId: ctx.route.id,
-              remotePort: ctx.route.publicUdpPort,
-              nodeIp: nodeTargetIp,
-              transportPort,
-              udpPoolStart,
-              poolSize: cfg.poolSize,
-              poolRotateIntervalSec: cfg.poolRotateIntervalSec,
-              poolRotateDrainSec: cfg.poolRotateDrainSec,
-              keepaliveSec: cfg.keepaliveSec,
-              handshakeMode: cfg.handshakeMode,
-              ...(cfg.handshakeSni ? { handshakeSni: cfg.handshakeSni } : {}),
-              ...(cfg.handshakePath ? { handshakePath: cfg.handshakePath } : {}),
-              ...(cfg.handshakePacketData ? { handshakePacketData: cfg.handshakePacketData } : {}),
-              ...(cfg.fec ? { fec: cfg.fec } : {}),
-              ebpfEnabled: cfg.ebpfEnabled,
-              version,
-              ...(repo ? { repo } : {}),
-            });
-            steps.push({ target: "bridge", action: "apply_wytunnel", ...bridgeApply });
-            if (!bridgeApply.ok) {
+            // Phase 2: apply node, stop legacy frpc only if enabled on bridge, then apply bridge.
+            const nodeStage = await this.dispatchNodeTransport(nodeEndpoint, nodeStagePayload);
+            steps.push({ target: "node", action: "stage_wytunnel", ...nodeStage });
+            if (!nodeStage.ok) {
               overallOk = false;
-              const restoreFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
-                action: "start_frpc",
-                routeId: ctx.route.id,
-                removeWytunnel: false,
-              });
-              steps.push({ target: "node", action: "rollback_start_frpc", ...restoreFrpc });
-              rolledBack = restoreFrpc.ok;
+            } else {
+              let frpcStopped = true;
+              if (ctx.bridge.frpsEnabled) {
+                const stopFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
+                  action: "stop_frpc",
+                  routeId: ctx.route.id,
+                });
+                steps.push({ target: "node", action: "stop_frpc", ...stopFrpc });
+                frpcStopped = stopFrpc.ok;
+              }
+              if (!frpcStopped) {
+                overallOk = false;
+              } else {
+                const bridgeApply = await this.dispatchBridgeTransport(
+                  bridgeEndpoint,
+                  bridgeApplyPayload,
+                );
+                steps.push({ target: "bridge", action: "apply_wytunnel", ...bridgeApply });
+                if (!bridgeApply.ok) {
+                  overallOk = false;
+                  await rollbackAfterBridgeApplyFailure();
+                }
+              }
+            }
+          }
+        }
+      } else {
+        // Legacy forward-only cutover for older bridge/node agents without wytunnel.bidirectional.v1.
+        const nodeStage = await this.dispatchNodeTransport(nodeEndpoint, nodeStagePayload);
+        steps.push({ target: "node", action: "stage_wytunnel", ...nodeStage });
+
+        if (!nodeStage.ok) {
+          overallOk = false;
+        } else {
+          const bridgeStage = await this.dispatchBridgeTransport(bridgeEndpoint, {
+            action: "stage_wytunnel",
+            version,
+            ...(repo ? { repo } : {}),
+          });
+          steps.push({ target: "bridge", action: "stage_wytunnel", ...bridgeStage });
+          if (!bridgeStage.ok) {
+            overallOk = false;
+          } else {
+            const stopFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
+              action: "stop_frpc",
+              routeId: ctx.route.id,
+            });
+            steps.push({ target: "node", action: "stop_frpc", ...stopFrpc });
+            if (!stopFrpc.ok) {
+              overallOk = false;
+            } else {
+              const bridgeApply = await this.dispatchBridgeTransport(
+                bridgeEndpoint,
+                bridgeApplyPayload,
+              );
+              steps.push({ target: "bridge", action: "apply_wytunnel", ...bridgeApply });
+              if (!bridgeApply.ok) {
+                overallOk = false;
+                await rollbackAfterBridgeApplyFailure();
+              }
             }
           }
         }

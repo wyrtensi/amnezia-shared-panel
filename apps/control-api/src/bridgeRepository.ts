@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import {
+  BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT,
   isPublishableAgentImage,
   BRIDGE_ROUTE_CANDIDATE_CHECK_JOB_TYPE,
   bridgeFrpProxyName,
@@ -88,7 +89,11 @@ import {
   routeRegistration,
   routeVerification,
 } from "./bridgeReadModel.js";
-import { bridgeSetupCommands, routeSetupCommands } from "./bridgeSetupCommands.js";
+import {
+  bridgePanelDoorSetupCommands,
+  bridgeSetupCommands,
+  routeSetupCommands,
+} from "./bridgeSetupCommands.js";
 import { ApiError, type Actor } from "./service.js";
 
 // The transaction handle drizzle passes to `db.transaction(async (tx) => ...)`.
@@ -157,6 +162,28 @@ const routeNotFound = () =>
   new ApiError(404, "Bridge route not found", "BRIDGE_ROUTE_NOT_FOUND");
 const nodeNotFound = () => new ApiError(404, "Node not found", "NODE_NOT_FOUND");
 
+const PANEL_DOOR_RESERVED_PORTS = new Set([22, 80, 443, 7500, 7600]);
+
+const assertPanelDoorLocalPortAllowed = (port: number, controlTcpPort: number): void => {
+  if (PANEL_DOOR_RESERVED_PORTS.has(port) || port === controlTcpPort) {
+    throw new ApiError(
+      409,
+      `Panel door local port ${port} conflicts with a reserved bridge port`,
+      "BRIDGE_PANEL_DOOR_PORT_CONFLICT",
+    );
+  }
+};
+
+const assertReverseTransportPortAllowed = (port: number, controlTcpPort: number): void => {
+  if (port === 22 || port === controlTcpPort) {
+    throw new ApiError(
+      409,
+      `Reverse WyTunnel port ${port} conflicts with a reserved bridge port`,
+      "BRIDGE_REVERSE_PORT_CONFLICT",
+    );
+  }
+};
+
 const parseValidatedWytunnelConfig = (candidate: unknown) => {
   const parsed = wytunnelTransportConfigSchema.safeParse(candidate ?? {});
   if (!parsed.success) {
@@ -221,6 +248,12 @@ export const mapBridgeConstraintError = (error: unknown): unknown => {
           409,
           "This node already uses that WyTunnel TCP transport port on another bridge",
           "BRIDGE_WYTUNNEL_PORT_TAKEN",
+        );
+      case "vpn_bridge_routes_bridge_reverse_port_uidx":
+        return new ApiError(
+          409,
+          "This bridge reverse WyTunnel TCP port is already held by another route",
+          "BRIDGE_REVERSE_PORT_CONFLICT",
         );
       default:
         return error;
@@ -336,6 +369,15 @@ const toBridge = (
   name: row.name,
   publicIpv4: row.publicIpv4,
   ...(row.panelDnsHostname ? { panelDnsHostname: row.panelDnsHostname } : {}),
+  panelDoorMode: row.panelDoorMode,
+  panelDoorLocalPort: row.panelDoorLocalPort,
+  panelDoorSetup: bridgePanelDoorSetupCommands({
+    bridgeId: row.id,
+    bridgePublicIpv4: row.publicIpv4,
+    panelDnsHostname: row.panelDnsHostname,
+    panelDoorMode: row.panelDoorMode,
+    panelDoorLocalPort: row.panelDoorLocalPort,
+  }),
   reachabilityEnabled: row.reachabilityEnabled,
   defaultTransport: row.defaultTransport,
   frpsEnabled: row.frpsEnabled,
@@ -853,6 +895,10 @@ export class PostgresBridgeRepository {
       createdId = await this.db.transaction(async (tx) => {
         const defaultTransport = request.defaultTransport ?? "frp_tcp";
         const frpsEnabled = request.frpsEnabled ?? true;
+        const panelDoorMode = request.panelDoorMode ?? "direct";
+        const panelDoorLocalPort =
+          request.panelDoorLocalPort ?? BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT;
+        assertPanelDoorLocalPortAllowed(panelDoorLocalPort, request.controlTcpPort);
         if (defaultTransport === "frp_tcp" && !frpsEnabled) {
           throw new ApiError(
             409,
@@ -869,6 +915,8 @@ export class PostgresBridgeRepository {
             udpPortStart: request.udpPortStart,
             udpPortEnd: request.udpPortEnd,
             panelDnsHostname: request.panelDnsHostname ?? null,
+            panelDoorMode,
+            panelDoorLocalPort,
             defaultTransport,
             frpsEnabled,
             managementStatus: "pending_enrollment",
@@ -943,7 +991,10 @@ export class PostgresBridgeRepository {
         .select({
           id: vpnBridges.id,
           name: vpnBridges.name,
+          controlTcpPort: vpnBridges.controlTcpPort,
           panelDnsHostname: vpnBridges.panelDnsHostname,
+          panelDoorMode: vpnBridges.panelDoorMode,
+          panelDoorLocalPort: vpnBridges.panelDoorLocalPort,
           reachabilityEnabled: vpnBridges.reachabilityEnabled,
           defaultTransport: vpnBridges.defaultTransport,
           frpsEnabled: vpnBridges.frpsEnabled,
@@ -1066,6 +1117,60 @@ export class PostgresBridgeRepository {
             to: request.panelDnsHostname,
           },
         });
+      }
+      if (
+        request.panelDoorMode !== undefined ||
+        request.panelDoorLocalPort !== undefined
+      ) {
+        const nextDoorMode = request.panelDoorMode ?? current.panelDoorMode;
+        const nextDoorPort = request.panelDoorLocalPort ?? current.panelDoorLocalPort;
+        assertPanelDoorLocalPortAllowed(nextDoorPort, current.controlTcpPort);
+        if (nextDoorMode !== "direct") {
+          const [reverseConflict] = await tx
+            .select({ id: vpnBridgeRoutes.id })
+            .from(vpnBridgeRoutes)
+            .where(
+              and(
+                eq(vpnBridgeRoutes.bridgeId, bridgeId),
+                eq(vpnBridgeRoutes.reverseTransportPort, nextDoorPort),
+                inArray(vpnBridgeRoutes.state, ["draft", "active", "retiring"]),
+              ),
+            )
+            .limit(1);
+          if (reverseConflict) {
+            throw new ApiError(
+              409,
+              `Panel door local port ${nextDoorPort} conflicts with an existing reverse WyTunnel route port on this bridge`,
+              "BRIDGE_PANEL_DOOR_PORT_CONFLICT",
+            );
+          }
+        }
+        if (
+          nextDoorMode !== current.panelDoorMode ||
+          nextDoorPort !== current.panelDoorLocalPort
+        ) {
+          await tx
+            .update(vpnBridges)
+            .set({
+              panelDoorMode: nextDoorMode,
+              panelDoorLocalPort: nextDoorPort,
+              updatedAt: new Date(),
+            })
+            .where(eq(vpnBridges.id, bridgeId));
+          await tx.insert(auditEvents).values({
+            actorUserId: actor.id,
+            actorType: "user",
+            action: "vpn_bridge.panel_door_updated",
+            targetType: "vpn_bridge",
+            targetId: bridgeId,
+            metadata: {
+              fromMode: current.panelDoorMode,
+              toMode: nextDoorMode,
+              fromLocalPort: current.panelDoorLocalPort,
+              toLocalPort: nextDoorPort,
+            },
+          });
+        }
       }
       if (enrollment) {
         await storeEnrollment(
@@ -1421,10 +1526,46 @@ export class PostgresBridgeRepository {
             );
           }
         }
-        const transportConfigJson =
+        const validatedConfig =
           transport === "wytunnel"
             ? parseValidatedWytunnelConfig(request.transportConfig)
-            : {};
+            : null;
+        const transportConfigJson = validatedConfig ?? {};
+        const reverseTransportPort =
+          validatedConfig && validatedConfig.connectMode !== "forward"
+            ? (validatedConfig.reverseTransportPort ?? transportPort)
+            : null;
+        if (reverseTransportPort !== null) {
+          assertReverseTransportPortAllowed(reverseTransportPort, bridge.controlTcpPort);
+          if (
+            bridge.panelDoorMode !== "direct" &&
+            reverseTransportPort === bridge.panelDoorLocalPort
+          ) {
+            throw new ApiError(
+              409,
+              `Reverse WyTunnel port ${reverseTransportPort} conflicts with this bridge's panel door port`,
+              "BRIDGE_REVERSE_PORT_CONFLICT",
+            );
+          }
+          const [reverseConflict] = await tx
+            .select({ id: vpnBridgeRoutes.id })
+            .from(vpnBridgeRoutes)
+            .where(
+              and(
+                eq(vpnBridgeRoutes.bridgeId, bridge.id),
+                eq(vpnBridgeRoutes.reverseTransportPort, reverseTransportPort),
+                inArray(vpnBridgeRoutes.state, ["draft", "active", "retiring"]),
+              ),
+            )
+            .limit(1);
+          if (reverseConflict) {
+            throw new ApiError(
+              409,
+              `Bridge already uses reverse WyTunnel TCP port ${reverseTransportPort} on another route`,
+              "BRIDGE_REVERSE_PORT_CONFLICT",
+            );
+          }
+        }
         await tx.insert(vpnBridgeRoutes).values({
           id: routeId,
           nodeId,
@@ -1433,6 +1574,7 @@ export class PostgresBridgeRepository {
           state: "draft",
           transport,
           transportPort,
+          reverseTransportPort,
           transportConfigJson,
           frpProxyName: bridgeFrpProxyName(routeId),
         });
@@ -1530,28 +1672,67 @@ export class PostgresBridgeRepository {
           }
         }
         const currentConfig = normalizeWytunnelTransportConfig(route.transportConfigJson);
-        const nextTransportConfig =
+        const validatedNextConfig =
           nextTransport === "wytunnel"
             ? parseValidatedWytunnelConfig({
                 ...currentConfig,
                 ...(request.transportConfig ?? {}),
               })
-            : {};
+            : null;
+        const nextTransportConfig = validatedNextConfig ?? {};
+        const nextReverseTransportPort =
+          validatedNextConfig && validatedNextConfig.connectMode !== "forward"
+            ? (validatedNextConfig.reverseTransportPort ?? nextTransportPort)
+            : null;
+        if (nextReverseTransportPort !== null) {
+          assertReverseTransportPortAllowed(nextReverseTransportPort, bridge.controlTcpPort);
+          if (
+            bridge.panelDoorMode !== "direct" &&
+            nextReverseTransportPort === bridge.panelDoorLocalPort
+          ) {
+            throw new ApiError(
+              409,
+              `Reverse WyTunnel port ${nextReverseTransportPort} conflicts with this bridge's panel door port`,
+              "BRIDGE_REVERSE_PORT_CONFLICT",
+            );
+          }
+          const [reverseConflict] = await tx
+            .select({ id: vpnBridgeRoutes.id })
+            .from(vpnBridgeRoutes)
+            .where(
+              and(
+                eq(vpnBridgeRoutes.bridgeId, route.bridgeId),
+                eq(vpnBridgeRoutes.reverseTransportPort, nextReverseTransportPort),
+                inArray(vpnBridgeRoutes.state, ["draft", "active", "retiring"]),
+                ne(vpnBridgeRoutes.id, routeId),
+              ),
+            )
+            .limit(1);
+          if (reverseConflict) {
+            throw new ApiError(
+              409,
+              `Bridge already uses reverse WyTunnel TCP port ${nextReverseTransportPort} on another route`,
+              "BRIDGE_REVERSE_PORT_CONFLICT",
+            );
+          }
+        }
+        const transportTypeChanged = nextTransport !== route.transport;
         const transportChanged =
-          nextTransport !== route.transport || nextTransportPort !== route.transportPort;
+          transportTypeChanged || nextTransportPort !== route.transportPort;
         const now = new Date();
         await tx
           .update(vpnBridgeRoutes)
           .set({
             transport: nextTransport,
             transportPort: nextTransportPort,
+            reverseTransportPort: nextReverseTransportPort,
             transportConfigJson: nextTransportConfig,
             ...(transportChanged
               ? {
                   observedOnline: null,
                   observedRegistrationMarker: null,
                   observedAt: null,
-                  observedTelemetry: null,
+                  ...(transportTypeChanged ? { observedTelemetry: null } : {}),
                   ...CLEARED_BRIDGE_ROUTE_ALERT,
                   ...(route.state !== "active"
                     ? {

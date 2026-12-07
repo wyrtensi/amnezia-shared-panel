@@ -132,11 +132,46 @@ describe("optional frps disabled mode", () => {
     };
 
     expect(identity(ctx).capabilities).toContain("wytunnel.v1");
+    expect(identity({ ...ctx, transport: { requestsDir: "/tmp/r", resultsDir: "/tmp/o" } }).capabilities).toContain(
+      "wytunnel.bidirectional.v1",
+    );
     const res = await status(ctx);
     expect(res.frps).toEqual({ enabled: false, reachable: false, version: null });
     expect(res.errors).toEqual([]);
     expect(res.proxies).toEqual([]);
     expect(res.wytunnel).toHaveLength(1);
     expect(res.wytunnel?.[0]?.online).toBe(true);
+  });
+
+  it("parses bidirectional telemetry fields and treats reverse-only healthy streams as online", async () => {
+    const dir = mkdtempSync(join("/tmp", "wt-bi-"));
+    cleanupDirs.push(dir);
+    writeFileSync(
+      join(dir, `client-${ROUTE_A}.meta.json`),
+      JSON.stringify({ remotePort: 41004, connectMode: "auto", reversePort: 14104, startedAt: "2026-12-07T00:00:00Z" }),
+    );
+    await startMockSocket(join(dir, `client-${ROUTE_A}.sock`), {
+      version: "0.3.0",
+      mode: "pool",
+      connectMode: "auto",
+      activeDirection: "reverse",
+      healthyStreams: 10,
+      forwardHealthyStreams: 0,
+      reverseHealthyStreams: 10,
+      targetStreams: 10,
+      drainingStreams: 0,
+      failbacksTotal: 2,
+      poolRttMs: 42.5,
+    });
+    const instances = await readWytunnelInstances(dir, 500);
+    const a = instances?.find((i) => i.routeId === ROUTE_A);
+    expect(a?.online).toBe(true);
+    expect(a?.telemetry).toMatchObject({
+      connectMode: "auto",
+      activeDirection: "reverse",
+      forwardHealthyStreams: 0,
+      reverseHealthyStreams: 10,
+      failbacksTotal: 2,
+    });
   });
 });

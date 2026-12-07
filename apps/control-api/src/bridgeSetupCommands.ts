@@ -1,7 +1,10 @@
 import {
+  BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT,
   WYTUNNEL_DEFAULT_REPO,
   deriveWytunnelTransportPort,
   normalizeWytunnelTransportConfig,
+  type BridgePanelDoorMode,
+  type BridgePanelDoorSetup,
   type BridgeRouteTransport,
   type BridgeSetupCommands,
   type RouteSetupCommands,
@@ -35,6 +38,7 @@ const BRIDGE_WYTUNNEL_SCRIPT = "/opt/amnezia-bridge/scripts/install-wytunnel-bri
 const BRIDGE_TOGGLE_FRPS_SCRIPT = "/opt/amnezia-bridge/scripts/toggle-frps.sh";
 const FRPC_SCRIPT = "/opt/amnezia-panel-node/scripts/install-frpc.sh";
 const NODE_WYTUNNEL_SCRIPT = "/opt/amnezia-panel-node/scripts/install-wytunnel-node.sh";
+const PANEL_DOOR_TUNNEL_SCRIPT = "scripts/add-bridge-panel-door-tunnel.sh";
 
 const command = (
   script: string,
@@ -118,6 +122,24 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--keepalive", cfg.keepaliveSec],
       ["--handshake-mode", cfg.handshakeMode],
     ];
+    const isBidirectional = cfg.connectMode !== "forward";
+    const effectiveReversePort = cfg.reverseTransportPort ?? transportPort;
+    if (isBidirectional) {
+      nodeArgs.push(
+        ["--connect-mode", cfg.connectMode],
+        ["--reverse-port", effectiveReversePort],
+        ["--pool-size", cfg.poolSize],
+        ["--pool-rotate-interval", cfg.poolRotateIntervalSec],
+        ["--pool-rotate-drain", cfg.poolRotateDrainSec],
+      );
+      if (cfg.connectMode === "auto") {
+        nodeArgs.push(
+          ["--auto-preferred", cfg.autoPreferredDirection],
+          ["--auto-failover-delay", cfg.autoFailoverDelaySec],
+          ["--auto-failback-probe", cfg.autoFailbackProbeSec],
+        );
+      }
+    }
     if (cfg.nodeTargetIp?.trim()) {
       nodeArgs.push(["--node-primary-ip", cfg.nodeTargetIp.trim()]);
     }
@@ -142,6 +164,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     if (fecValue) nodeArgs.push(["--fec", fecValue]);
     const nodeFlags: string[] = [
       cfg.poolSize > 0 ? "--pool-mode" : "--direct-mode",
+      ...(cfg.connectMode === "auto" && !cfg.autoFailback ? ["--no-auto-failback"] : []),
       ...(!cfg.ebpfEnabled ? ["--no-ebpf"] : []),
     ];
 
@@ -157,6 +180,19 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--keepalive", cfg.keepaliveSec],
       ["--handshake-mode", cfg.handshakeMode],
     ];
+    if (isBidirectional) {
+      bridgeArgs.push(
+        ["--connect-mode", cfg.connectMode],
+        ["--reverse-port", effectiveReversePort],
+      );
+      if (cfg.connectMode === "auto") {
+        bridgeArgs.push(
+          ["--auto-preferred", cfg.autoPreferredDirection],
+          ["--auto-failover-delay", cfg.autoFailoverDelaySec],
+          ["--auto-failback-probe", cfg.autoFailbackProbeSec],
+        );
+      }
+    }
     if (wytunnelRepo && wytunnelRepo !== WYTUNNEL_DEFAULT_REPO) {
       bridgeArgs.push(["--repo", wytunnelRepo]);
     }
@@ -177,6 +213,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     }
     if (fecValue) bridgeArgs.push(["--fec", fecValue]);
     const bridgeFlags: string[] = [
+      ...(cfg.connectMode === "auto" && !cfg.autoFailback ? ["--no-auto-failback"] : []),
       ...(!cfg.ebpfEnabled ? ["--no-ebpf"] : []),
       ...(route.bridgeFrpsEnabled === false ? ["--disable-frps"] : []),
     ];
@@ -213,5 +250,73 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     dryRun: command(FRPC_SCRIPT, args, ["--dry-run"]),
     checkTls: command(FRPC_SCRIPT, bridgeArgs, ["--check-tls"]),
     remove: command(FRPC_SCRIPT, [["--route-id", route.id]], ["--remove"]),
+  };
+};
+
+export type BridgePanelDoorSetupInput = {
+  bridgeId: string;
+  bridgePublicIpv4: string;
+  panelDnsHostname?: string | null;
+  panelPublicIpv4?: string | null;
+  panelDoorMode: BridgePanelDoorMode;
+  panelDoorLocalPort?: number;
+};
+
+/**
+ * Operator commands and HAProxy backend snippet for routing `panelDnsHostname`
+ * from the bridge to the panel over a dedicated loopback-only reverse SSH
+ * tunnel (`panel-door-bridge-<id>.service`), optionally with direct failover.
+ */
+export const bridgePanelDoorSetupCommands = (
+  input: BridgePanelDoorSetupInput,
+): BridgePanelDoorSetup => {
+  const mode = input.panelDoorMode;
+  const localPort = input.panelDoorLocalPort ?? BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT;
+  const panelIp = input.panelPublicIpv4?.trim() || "<PANEL_PUBLIC_IP>";
+
+  let haproxyBackendSnippet: string;
+  if (mode === "direct") {
+    haproxyBackendSnippet = [
+      "backend panel_host",
+      "  mode tcp",
+      `  server panel_direct ${panelIp}:443 check inter 30s`,
+    ].join("\n");
+  } else if (mode === "tunnel") {
+    haproxyBackendSnippet = [
+      "backend panel_host",
+      "  mode tcp",
+      `  server panel_tunnel 127.0.0.1:${localPort} check inter 5s fall 2 rise 2`,
+    ].join("\n");
+  } else {
+    haproxyBackendSnippet = [
+      "backend panel_host",
+      "  mode tcp",
+      `  server panel_tunnel 127.0.0.1:${localPort} check inter 5s fall 2 rise 2`,
+      `  server panel_direct ${panelIp}:443 check inter 30s backup`,
+    ].join("\n");
+  }
+
+  if (mode === "direct") {
+    return { mode, localPort, haproxyBackendSnippet };
+  }
+
+  const tunnelArgs: Array<[string, string | number]> = [
+    ["--bridge-id", input.bridgeId],
+    ["--bridge-host", input.bridgePublicIpv4],
+    ["--door-port", localPort],
+    ["--panel-tls-target", "127.0.0.1:443"],
+  ];
+  return {
+    mode,
+    localPort,
+    tunnelCommand: command(PANEL_DOOR_TUNNEL_SCRIPT, tunnelArgs, [], "sh"),
+    tunnelDryRunCommand: command(PANEL_DOOR_TUNNEL_SCRIPT, tunnelArgs, ["--dry-run"], "sh"),
+    tunnelRemoveCommand: command(
+      PANEL_DOOR_TUNNEL_SCRIPT,
+      [["--bridge-id", input.bridgeId]],
+      ["--remove"],
+      "sh",
+    ),
+    haproxyBackendSnippet,
   };
 };

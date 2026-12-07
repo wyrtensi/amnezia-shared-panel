@@ -1696,5 +1696,107 @@ describe("bridge registry (real PostgreSQL)", () => {
         expect(reverted).toEqual({ bridgeMode: "inherit", vpnBridgeRouteId: null });
       },
     );
+
+    runDatabaseTest(
+      "persists panelDoorMode/panelDoorLocalPort and enforces reverseTransportPort and panelDoor conflicts",
+      async () => {
+        const bridge = await repository.createBridge(admin, {
+          name: `door-${runTag}`,
+          publicIpv4: nextIpv4(),
+          controlTcpPort: 7000,
+          udpPortStart: 41000,
+          udpPortEnd: 41031,
+          panelDnsHostname: "door.example.org",
+          panelDoorMode: "auto",
+          panelDoorLocalPort: 14443,
+        });
+        createdBridgeIds.push(bridge.id);
+        expect(bridge.panelDoorMode).toBe("auto");
+        expect(bridge.panelDoorLocalPort).toBe(14443);
+        expect(bridge.panelDoorSetup?.tunnelCommand).toContain("--door-port 14443");
+        expect(bridge.panelDoorSetup?.haproxyBackendSnippet).toContain("127.0.0.1:14443");
+
+        // Reserved port rejected
+        expect(
+          await failureOf(
+            repository.updateBridge(admin, bridge.id, { panelDoorLocalPort: 7600 }),
+          ),
+        ).toMatchObject({ statusCode: 409, code: "BRIDGE_PANEL_DOOR_PORT_CONFLICT" });
+
+        const node1 = await seedNode("rev-a");
+        const node2 = await seedNode("rev-b");
+
+        // Cross-conflict: reverseTransportPort == panelDoorLocalPort when panelDoorMode !== direct
+        expect(
+          await failureOf(
+            repository.prepareBridgeRoute(admin, node1, {
+              bridgeId: bridge.id,
+              transport: "wytunnel",
+              transportPort: 14110,
+              transportConfig: {
+                connectMode: "auto",
+                poolSize: 10,
+                reverseTransportPort: 14443,
+              },
+            }),
+          ),
+        ).toMatchObject({ statusCode: 409, code: "BRIDGE_REVERSE_PORT_CONFLICT" });
+
+        // Valid auto route reserves reverseTransportPort 14150
+        const prep1 = await repository.prepareBridgeRoute(admin, node1, {
+          bridgeId: bridge.id,
+          transport: "wytunnel",
+          transportPort: 14110,
+          transportConfig: {
+            connectMode: "auto",
+            poolSize: 10,
+            reverseTransportPort: 14150,
+          },
+        });
+        expect(prep1.created).toBe(true);
+        expect(prep1.route.transportConfig?.connectMode).toBe("auto");
+        expect(prep1.route.transportConfig?.reverseTransportPort).toBe(14150);
+
+        // Second route on same bridge cannot reuse reverseTransportPort 14150
+        expect(
+          await failureOf(
+            repository.prepareBridgeRoute(admin, node2, {
+              bridgeId: bridge.id,
+              transport: "wytunnel",
+              transportPort: 14111,
+              transportConfig: {
+                connectMode: "reverse",
+                poolSize: 10,
+                reverseTransportPort: 14150,
+              },
+            }),
+          ),
+        ).toMatchObject({ statusCode: 409, code: "BRIDGE_REVERSE_PORT_CONFLICT" });
+
+        // Bridge panelDoorLocalPort cannot collide with existing route reverseTransportPort 14150
+        expect(
+          await failureOf(
+            repository.updateBridge(admin, bridge.id, { panelDoorLocalPort: 14150 }),
+          ),
+        ).toMatchObject({ statusCode: 409, code: "BRIDGE_PANEL_DOOR_PORT_CONFLICT" });
+
+        // Updating route1 back to forward clears reverse_transport_port so node2 can claim 14150
+        await repository.updateBridgeRouteTransport(admin, prep1.route.id, {
+          transport: "wytunnel",
+          transportConfig: { connectMode: "forward", reverseTransportPort: null },
+        });
+        const prep2 = await repository.prepareBridgeRoute(admin, node2, {
+          bridgeId: bridge.id,
+          transport: "wytunnel",
+          transportPort: 14111,
+          transportConfig: {
+            connectMode: "reverse",
+            poolSize: 10,
+            reverseTransportPort: 14150,
+          },
+        });
+        expect(prep2.created).toBe(true);
+      },
+    );
   });
 });

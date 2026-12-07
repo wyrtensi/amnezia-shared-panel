@@ -5,6 +5,7 @@ import {
   STATUS_CAPABILITY,
   TRANSPORT_CAPABILITY,
   UPDATE_CAPABILITY,
+  WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_CAPABILITY,
   type AppliedPorts,
   type FrpsTlsStatus,
@@ -26,6 +27,8 @@ export type AgentContext = {
   update?: { approvedRepository: string; spool: UpdateSpool } | null;
   /** Present when the host transport spool is mounted/usable. */
   transport?: UpdateSpool | null;
+  /** Optional dynamic check that the host transport watcher unit is installed. */
+  isTransportReady?: () => boolean;
   now?: () => Date;
   sampleHostMetrics?: () => Promise<HostMetrics>;
   sampleFrpsTls?: () => Promise<FrpsTlsStatus>;
@@ -33,19 +36,24 @@ export type AgentContext = {
   hasWytunnelRunDir?: () => boolean;
 };
 
-export const identity = (ctx: AgentContext): IdentityResponse => ({
-  bridgeId: ctx.bridgeId,
-  agentVersion: ctx.agentVersion,
-  apiVersion: BRIDGE_API_VERSION,
-  capabilities: [
-    STATUS_CAPABILITY,
-    ...(ctx.update ? [UPDATE_CAPABILITY] : []),
-    ...(ctx.transport ? [TRANSPORT_CAPABILITY] : []),
-    ...(ctx.sampleWytunnel && (ctx.hasWytunnelRunDir ? ctx.hasWytunnelRunDir() : true)
-      ? [WYTUNNEL_CAPABILITY]
-      : []),
-  ],
-});
+export const identity = (ctx: AgentContext): IdentityResponse => {
+  const transportReady = Boolean(
+    ctx.transport && (ctx.isTransportReady ? ctx.isTransportReady() : true),
+  );
+  return {
+    bridgeId: ctx.bridgeId,
+    agentVersion: ctx.agentVersion,
+    apiVersion: BRIDGE_API_VERSION,
+    capabilities: [
+      STATUS_CAPABILITY,
+      ...(ctx.update ? [UPDATE_CAPABILITY] : []),
+      ...(transportReady ? [TRANSPORT_CAPABILITY, WYTUNNEL_BIDIRECTIONAL_CAPABILITY] : []),
+      ...(ctx.sampleWytunnel && (ctx.hasWytunnelRunDir ? ctx.hasWytunnelRunDir() : true)
+        ? [WYTUNNEL_CAPABILITY]
+        : []),
+    ],
+  };
+};
 
 const toError = (endpoint: string, error: unknown): StatusError =>
   error instanceof FrpsError

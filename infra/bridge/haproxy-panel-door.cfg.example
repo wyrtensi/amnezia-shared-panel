@@ -5,7 +5,8 @@
 # any other name is refused. See docs/runbooks/AWG-BRIDGES.md
 # ("Panel door through a bridge"). Replace:
 #   door.example.org  the sibling subdomain pointing at this bridge
-#   203.0.113.20      the panel host's public IPv4
+#   203.0.113.20      the panel host's public IPv4 (used in direct / auto backup)
+#   14443             the loopback port opened by scripts/add-bridge-panel-door-tunnel.sh
 # Check with `haproxy -c -f <file>` before moving it into place.
 
 global
@@ -29,9 +30,15 @@ frontend panel_tls
     use_backend panel_host if { req.ssl_sni -i door.example.org }
     default_backend refuse
 
+# Mode: auto (recommended when bridge -> panel egress may be filtered).
+# Prefers the panel-initiated reverse SSH tunnel (127.0.0.1:14443) and falls
+# back automatically to direct panel TCP/443 if the tunnel drops.
+# - For tunnel-only mode, comment out the `panel_direct` line.
+# - For direct-only mode, comment out `panel_tunnel` and drop `backup`.
 backend panel_host
     mode tcp
-    server panel 203.0.113.20:443 check inter 30s
+    server panel_tunnel 127.0.0.1:14443 check inter 5s fall 2 rise 2
+    server panel_direct 203.0.113.20:443 check inter 30s backup
 
 backend refuse
     mode tcp

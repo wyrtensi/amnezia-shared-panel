@@ -115,7 +115,9 @@ export const createServer = (options: ServerOptions): Server => {
 
   const handleTransport = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
     const transport = options.context.transport;
-    if (!transport) return sendError(res, 404, "NOT_FOUND");
+    if (!transport || (options.context.isTransportReady && !options.context.isTransportReady())) {
+      return sendError(res, 404, "NOT_FOUND");
+    }
     if (req.method === "GET") {
       const operationId = url.searchParams.get("operationId") ?? "";
       if (!UUID.test(operationId)) return sendError(res, 400, "INVALID_REQUEST");

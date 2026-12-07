@@ -19,10 +19,14 @@ type RawMeta = {
 type RawMetrics = {
   version?: unknown;
   mode?: unknown;
+  connectMode?: unknown;
+  activeDirection?: unknown;
   ebpfMode?: unknown;
   uptimeSec?: unknown;
   activeSessions?: unknown;
   healthyStreams?: unknown;
+  forwardHealthyStreams?: unknown;
+  reverseHealthyStreams?: unknown;
   targetStreams?: unknown;
   drainingStreams?: unknown;
   poolRttMs?: unknown;
@@ -32,6 +36,7 @@ type RawMetrics = {
   fecLostGroups?: unknown;
   keepaliveResets?: unknown;
   failoversTotal?: unknown;
+  failbacksTotal?: unknown;
   rotationsTotal?: unknown;
 };
 
@@ -123,10 +128,25 @@ const markerFor = (routeId: string, remotePort: number | null, startedAt: string
 const parseTelemetry = (raw: RawMetrics): WytunnelTelemetry => ({
   ...(typeof raw.version === "string" && raw.version.length <= 64 ? { version: raw.version } : {}),
   ...(raw.mode === "pool" || raw.mode === "direct" ? { mode: raw.mode } : {}),
+  ...(raw.connectMode === "forward" || raw.connectMode === "reverse" || raw.connectMode === "auto"
+    ? { connectMode: raw.connectMode }
+    : {}),
+  ...(raw.activeDirection === "forward" ||
+  raw.activeDirection === "reverse" ||
+  raw.activeDirection === "mixed" ||
+  raw.activeDirection === "none"
+    ? { activeDirection: raw.activeDirection }
+    : {}),
   ...(raw.ebpfMode === "nic" || raw.ebpfMode === "userspace_fallback" ? { ebpfMode: raw.ebpfMode } : {}),
   ...(nonNegInt(raw.uptimeSec) !== undefined ? { uptimeSec: nonNegInt(raw.uptimeSec) } : {}),
   ...(nonNegInt(raw.activeSessions) !== undefined ? { activeSessions: nonNegInt(raw.activeSessions) } : {}),
   ...(nonNegInt(raw.healthyStreams) !== undefined ? { healthyStreams: nonNegInt(raw.healthyStreams) } : {}),
+  ...(nonNegInt(raw.forwardHealthyStreams) !== undefined
+    ? { forwardHealthyStreams: nonNegInt(raw.forwardHealthyStreams) }
+    : {}),
+  ...(nonNegInt(raw.reverseHealthyStreams) !== undefined
+    ? { reverseHealthyStreams: nonNegInt(raw.reverseHealthyStreams) }
+    : {}),
   ...(nonNegInt(raw.targetStreams) !== undefined ? { targetStreams: nonNegInt(raw.targetStreams) } : {}),
   ...(nonNegInt(raw.drainingStreams) !== undefined ? { drainingStreams: nonNegInt(raw.drainingStreams) } : {}),
   ...(raw.poolRttMs === null
@@ -140,6 +160,7 @@ const parseTelemetry = (raw: RawMetrics): WytunnelTelemetry => ({
   ...(nonNegInt(raw.fecLostGroups) !== undefined ? { fecLostGroups: nonNegInt(raw.fecLostGroups) } : {}),
   ...(nonNegInt(raw.keepaliveResets) !== undefined ? { keepaliveResets: nonNegInt(raw.keepaliveResets) } : {}),
   ...(nonNegInt(raw.failoversTotal) !== undefined ? { failoversTotal: nonNegInt(raw.failoversTotal) } : {}),
+  ...(nonNegInt(raw.failbacksTotal) !== undefined ? { failbacksTotal: nonNegInt(raw.failbacksTotal) } : {}),
   ...(nonNegInt(raw.rotationsTotal) !== undefined ? { rotationsTotal: nonNegInt(raw.rotationsTotal) } : {}),
 });
 

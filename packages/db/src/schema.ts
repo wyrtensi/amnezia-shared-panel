@@ -25,6 +25,7 @@ import type {
   BridgeAgentUpdateState,
   BridgeManagementStatus,
   BridgeMetrics,
+  BridgePanelDoorMode,
   BridgeRouteState,
   BridgeRouteTelemetry,
   BridgeRouteTransport,
@@ -446,6 +447,11 @@ export const vpnBridges = pgTable(
     // Optional panel DNS hostname assigned to this bridge (e.g. a per-bridge
     // subdomain whose A record points at publicIpv4 and forwards HTTPS to the panel).
     panelDnsHostname: text("panel_dns_hostname"),
+    panelDoorMode: text("panel_door_mode")
+      .$type<BridgePanelDoorMode>()
+      .default("direct")
+      .notNull(),
+    panelDoorLocalPort: integer("panel_door_local_port").default(14443).notNull(),
     // Bounded code of the last poll problem; never upstream text or secrets.
     lastErrorCode: text("last_error_code"),
     ...timestamps,
@@ -565,6 +571,7 @@ export const vpnBridgeRoutes = pgTable(
       .default("frp_tcp")
       .notNull(),
     transportPort: integer("transport_port"),
+    reverseTransportPort: integer("reverse_transport_port"),
     transportConfigJson: jsonb("transport_config_json")
       .$type<Partial<WytunnelTransportConfig>>()
       .default({})
@@ -605,6 +612,16 @@ export const vpnBridgeRoutes = pgTable(
     uniqueIndex("vpn_bridge_routes_node_wytunnel_port_unique")
       .on(table.nodeId, table.transportPort)
       .where(sql`${table.transport} = 'wytunnel' and ${table.transportPort} is not null`),
+    // Distinct reverse/auto WyTunnel routes on the same bridge must use distinct inbound reverse ports.
+    uniqueIndex("vpn_bridge_routes_bridge_reverse_port_uidx")
+      .on(table.bridgeId, table.reverseTransportPort)
+      .where(
+        sql`${table.reverseTransportPort} is not null and ${table.state} in ('draft', 'active', 'retiring')`,
+      ),
+    check(
+      "vpn_bridge_routes_reverse_transport_port_range",
+      sql`${table.reverseTransportPort} is null or ${table.reverseTransportPort} between 1 and 65535`,
+    ),
     check(
       "vpn_bridge_routes_transport_valid",
       sql`${table.transport} in ('frp_tcp', 'wytunnel')`,

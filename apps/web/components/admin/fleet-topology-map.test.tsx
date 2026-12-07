@@ -1018,6 +1018,11 @@ describe("FleetTopologyMap SSR markup", () => {
           transport: "wytunnel",
           transportPort: 14104,
           transportConfig: {
+            connectMode: "forward",
+            autoPreferredDirection: "forward",
+            autoFailoverDelaySec: 15,
+            autoFailback: true,
+            autoFailbackProbeSec: 120,
             poolSize: 10,
             poolRotateIntervalSec: 2700,
             poolRotateDrainSec: 5,

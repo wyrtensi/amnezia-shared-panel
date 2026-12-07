@@ -3817,4 +3817,158 @@ describe("host-IP discovery and attach CLI (node-host-ips, node-ip-attach)", () 
     ).rejects.toThrow(/was not discovered on node de-01/);
     expect(calls).toHaveLength(1);
   });
+
+  it("bridge-route-transport, bridge-route-prepare, bridge-update, and bridge-routes support bidirectional WyTunnel and panel door", async () => {
+    const ROUTE = "00000000-0000-4000-8000-0000000000r1".replace("r", "a");
+    const BRIDGE = "00000000-0000-4000-8000-0000000000b1";
+    const NODE = "00000000-0000-4000-8000-0000000000a1";
+
+    const calls = stubFetch([
+      {
+        body: {
+          id: ROUTE,
+          bridgeId: BRIDGE,
+          publicUdpPort: 41007,
+          state: "active",
+          transport: "wytunnel",
+          transportPort: 14107,
+          transportConfig: {
+            connectMode: "auto",
+            autoPreferredDirection: "reverse",
+            autoFailoverDelaySec: 20,
+            autoFailback: false,
+            autoFailbackProbeSec: 180,
+            reverseTransportPort: 14117,
+            poolSize: 10,
+          },
+          registration: { status: "online" },
+        },
+      },
+      {
+        body: {
+          created: true,
+          route: {
+            id: ROUTE,
+            bridgeId: BRIDGE,
+            publicUdpPort: 41008,
+            state: "draft",
+            transport: "wytunnel",
+            transportPort: 14108,
+            transportConfig: { connectMode: "reverse", poolSize: 10 },
+          },
+        },
+      },
+      {
+        body: {
+          id: BRIDGE,
+          name: "Edge MSK",
+          publicIpv4: "198.51.100.7",
+          controlTcpPort: 7000,
+          udpPortStart: 41000,
+          udpPortEnd: 41031,
+          capacity: 32,
+          heldPorts: 1,
+          managementStatus: "ok",
+          lastObservedAt: null,
+          panelDoorMode: "auto",
+          panelDoorLocalPort: 14443,
+          panelDoorSetup: {
+            mode: "auto",
+            localPort: 14443,
+            tunnelCommand: `sudo sh scripts/add-bridge-panel-door-tunnel.sh --bridge-id ${BRIDGE} --bridge-host 198.51.100.7 --door-port 14443 --panel-tls-target 127.0.0.1:443`,
+            haproxyBackendSnippet: "backend panel_host\n  mode tcp\n  server panel_tunnel 127.0.0.1:14443 check inter 5s fall 2 rise 2",
+          },
+          routes: [],
+        },
+      },
+      {
+        body: {
+          nodeId: NODE,
+          vpnEndpointRevision: 3,
+          activeRoute: {
+            id: ROUTE,
+            bridgeId: BRIDGE,
+            bridgeName: "Edge MSK",
+            bridgePublicIpv4: "198.51.100.7",
+            publicUdpPort: 41007,
+            state: "active",
+            transport: "wytunnel",
+            transportPort: 14107,
+            transportConfig: { connectMode: "auto", poolSize: 10 },
+            telemetry: {
+              mode: "pool",
+              connectMode: "auto",
+              activeDirection: "mixed",
+              healthyStreams: 10,
+              forwardHealthyStreams: 7,
+              reverseHealthyStreams: 3,
+              targetStreams: 10,
+              poolRttMs: 42,
+              failbacksTotal: 2,
+            },
+            registration: { status: "online" },
+            verification: { kind: "awg_path", status: "ok", checkedAt: null },
+          },
+          drafts: [],
+          retiring: [],
+        },
+      },
+    ]);
+
+    await run([
+      "bridge-route-transport",
+      ROUTE,
+      "--transport=wytunnel",
+      "--connect-mode=auto",
+      "--preferred-direction=reverse",
+      "--auto-failover-delay=20",
+      "--auto-failback=off",
+      "--auto-failback-probe=180",
+      "--reverse-port=14117",
+      "--confirm",
+    ]);
+    expect(sentBody(calls[0]!)).toEqual({
+      transport: "wytunnel",
+      transportConfig: {
+        connectMode: "auto",
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 20,
+        autoFailback: false,
+        autoFailbackProbeSec: 180,
+        reverseTransportPort: 14117,
+      },
+    });
+
+    await run([
+      "bridge-route-prepare",
+      NODE,
+      BRIDGE,
+      "--transport=wytunnel",
+      "--connect-mode=reverse",
+      "--confirm",
+    ]);
+    expect(sentBody(calls[1]!)).toMatchObject({
+      bridgeId: BRIDGE,
+      transport: "wytunnel",
+      transportConfig: { connectMode: "reverse" },
+    });
+
+    const updOut = await run([
+      "bridge-update",
+      BRIDGE,
+      "--panel-door-mode=auto",
+      "--panel-door-port=14443",
+    ]);
+    expect(sentBody(calls[2]!)).toEqual({
+      panelDoorMode: "auto",
+      panelDoorLocalPort: 14443,
+    });
+    expect(updOut).toContain("add-bridge-panel-door-tunnel.sh");
+    expect(updOut).toContain("server panel_tunnel 127.0.0.1:14443");
+
+    const routesOut = await run(["bridge-routes", NODE]);
+    expect(routesOut).toContain("auto");
+    expect(routesOut).toContain("(7f/3r)");
+    expect(routesOut).toContain("fb=2");
+  });
 });

@@ -282,10 +282,14 @@ components:
                 properties:
                   version: { type: string, nullable: true, maxLength: 64 }
                   mode: { type: string, enum: [direct, pool] }
+                  connectMode: { type: string, enum: [forward, reverse, auto] }
+                  activeDirection: { type: string, enum: [forward, reverse, mixed, none] }
                   ebpfMode: { type: string, enum: [nic, userspace_fallback] }
                   uptimeSec: { type: integer, minimum: 0 }
                   activeSessions: { type: integer, minimum: 0 }
                   healthyStreams: { type: integer, minimum: 0 }
+                  forwardHealthyStreams: { type: integer, minimum: 0 }
+                  reverseHealthyStreams: { type: integer, minimum: 0 }
                   targetStreams: { type: integer, minimum: 0 }
                   drainingStreams: { type: integer, minimum: 0 }
                   poolRttMs: { type: number, nullable: true, minimum: 0 }
@@ -295,6 +299,7 @@ components:
                   fecLostGroups: { type: integer, minimum: 0 }
                   keepaliveResets: { type: integer, minimum: 0 }
                   failoversTotal: { type: integer, minimum: 0 }
+                  failbacksTotal: { type: integer, minimum: 0 }
                   rotationsTotal: { type: integer, minimum: 0 }
         errors:
           type: array

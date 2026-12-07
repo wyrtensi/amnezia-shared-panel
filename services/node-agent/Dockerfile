@@ -103,6 +103,8 @@ COPY --from=deploy \
 COPY --from=deploy \
   systemd/amnezia-egressd.service \
   systemd/amnezia-node-capacity.service \
+  systemd/amnezia-node-transport.service \
+  systemd/amnezia-node-transport.path \
   systemd/amnezia-node-agent-update.service \
   systemd/amnezia-node-transport.service \
   systemd/amnezia-node-transport.path \

@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -125,4 +127,121 @@ test("install-wytunnel-bridge.sh --download-only --dry-run validates version/rep
     { encoding: "utf8" },
   );
   assert.match(out, /\[dry-run\] stage wytunnel_client version=v0\.1\.0 repo=wyrtensi\/wytunnel/);
+});
+
+test("install-wytunnel-bridge.sh supports forward (compat), reverse, and auto connect modes and keeps bundle scripts synced", () => {
+  const fwdOut = execFileSync(
+    "bash",
+    [
+      bridgeScript,
+      "--route-id", ROUTE_ID,
+      "--node-ip", "198.51.100.20",
+      "--remote-port", "41004",
+      "--wan-if", "eth0",
+      "--dry-run",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.doesNotMatch(fwdOut, /--connect-mode/);
+
+  const revOut = execFileSync(
+    "bash",
+    [
+      bridgeScript,
+      "--route-id", ROUTE_ID,
+      "--node-ip", "198.51.100.20",
+      "--remote-port", "41004",
+      "--connect-mode", "reverse",
+      "--reverse-port", "14114",
+      "--pool-size", "10",
+      "--wan-if", "eth0",
+      "--dry-run",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.match(revOut, /connect_mode\s*=\s*reverse/);
+  assert.match(revOut, /reverse_port\s*=\s*14114/);
+  assert.match(revOut, /--connect-mode reverse --listen-port 14114 --allow-peer 198\.51\.100\.20/);
+  assert.doesNotMatch(revOut, /--remote 198\.51\.100\.20/);
+
+  const autoOut = execFileSync(
+    "bash",
+    [
+      bridgeScript,
+      "--route-id", ROUTE_ID,
+      "--node-ip", "198.51.100.20",
+      "--remote-port", "41004",
+      "--connect-mode", "auto",
+      "--auto-preferred", "reverse",
+      "--auto-failover-delay", "20",
+      "--no-auto-failback",
+      "--auto-failback-probe", "180",
+      "--wan-if", "eth0",
+      "--dry-run",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.match(autoOut, /--connect-mode auto --listen-port 14104 --allow-peer 198\.51\.100\.20/);
+  assert.match(autoOut, /--auto-preferred reverse --auto-failover-delay 20 --auto-failback-probe 180 --no-auto-failback/);
+
+  assert.throws(() =>
+    execFileSync(
+      "bash",
+      [bridgeScript, "--route-id", ROUTE_ID, "--node-ip", "198.51.100.20", "--remote-port", "41004", "--connect-mode", "reverse", "--pool-size", "0", "--dry-run"],
+      { stdio: "pipe" },
+    ),
+  );
+
+  // Verify comment-based iptables purge and DNAT/SNAT helper logic + bundle script identity.
+  const src = readFileSync(bridgeScript, "utf8");
+  assert.match(src, /purge_comment_rules/);
+  assert.match(src, /DNAT --to-destination/);
+  const bundleBridge = fileURLToPath(new URL("../../../services/bridge-agent/bundle/scripts/install-wytunnel-bridge.sh", import.meta.url));
+  const bundleApply = fileURLToPath(new URL("../../../services/bridge-agent/bundle/scripts/transport-apply.sh", import.meta.url));
+  const infraApply = fileURLToPath(new URL("../scripts/transport-apply.sh", import.meta.url));
+  assert.equal(readFileSync(bundleBridge, "utf8"), src);
+  assert.equal(readFileSync(bundleApply, "utf8"), readFileSync(infraApply, "utf8"));
+});
+
+test("install-wytunnel-bridge.sh --download-only with --binary-dir and --version caches versioned binary without swapping live symlink", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wt-bridge-stage-"));
+  try {
+    const binDir = join(dir, "local-bin");
+    const optDir = join(dir, "opt");
+    const usrBinDir = join(dir, "usr-bin");
+    const etcDir = join(dir, "etc");
+    const runDir = join(dir, "run");
+    const systemdDir = join(dir, "systemd");
+    const tmpfilesDir = join(dir, "tmpfiles");
+    const oldTarget = join(optDir, "v0.2.0", "wytunnel_client");
+    execFileSync("mkdir", ["-p", binDir, join(optDir, "v0.2.0"), usrBinDir]);
+    writeFileSync(oldTarget, "#!/bin/sh\necho v0.2.0\n", { mode: 0o755 });
+    const liveLink = join(usrBinDir, "wytunnel_client");
+    symlinkSync(oldTarget, liveLink);
+    writeFileSync(join(binDir, "wytunnel_client"), "#!/bin/sh\necho v0.3.0\n", { mode: 0o755 });
+
+    const out = execFileSync(
+      "bash",
+      [bridgeScript, "--download-only", "--binary-dir", binDir, "--version", "v0.3.0"],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          WYTUNNEL_BIN: liveLink,
+          WYTUNNEL_OPT_DIR: optDir,
+          WYTUNNEL_ETC_DIR: etcDir,
+          WYTUNNEL_RUN_DIR: runDir,
+          WYTUNNEL_FW_HELPER: join(dir, "fw.sh"),
+          WYTUNNEL_SYSTEMD_DIR: systemdDir,
+          WYTUNNEL_TMPFILES_DIR: tmpfilesDir,
+        },
+      },
+    );
+    assert.match(out, /v0\.3\.0 staged/);
+    assert.equal(readlinkSync(liveLink), oldTarget, "--download-only must not swap live symlink before Phase 2");
+    assert.match(readFileSync(join(optDir, "v0.3.0", "wytunnel_client"), "utf8"), /v0\.3\.0/);
+    assert.match(readFileSync(join(optDir, "v0.3.0", "wytunnel_client.sha256"), "utf8"), /^[0-9a-f]{64}\n$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

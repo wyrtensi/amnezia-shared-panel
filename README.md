@@ -100,14 +100,15 @@ What that buys an operator, concretely:
   the traffic of an exit that is not working instead of letting it leak. Off by default; see
   [multi-exit routing](docs/OPERATIONS.md#multi-exit-routing-egress-daemon).
 - **Optional AWG bridge.** A public bridge host can forward UDP to several AWG 3.1
-  nodes, one port per node; node assignments live in **Policies → Node routes**
-  under **Server order**. Users route through active bridges only when opted in
-  globally (`useBridge`, off by default) or per user (`user-bridge`), and admins
-  can override bridge routing per key (`inherit` / `direct` / pinned route) with
-  admin-only route badges. Bridges also track optional panel DNS forwarding
-  (`panelDns`). Each route uses FRP or [WyTunnel](https://github.com/wyrtensi/wytunnel).
-  Native AWG 2 stays direct. See the
-  [AWG bridge runbook](docs/runbooks/AWG-BRIDGES.md).
+  nodes over `frp_tcp` or bidirectional FakeTCP [WyTunnel](https://github.com/wyrtensi/wytunnel)
+  (`forward` / `reverse` / `auto` self-healing pools), one port per node; node assignments
+  live in **Policies → Node routes** under **Server order**. Users route through active
+  bridges only when opted in globally (`useBridge`, off by default) or per user
+  (`user-bridge`), and admins can override bridge routing per key (`inherit` /
+  `direct` / pinned route) with admin-only route badges. Bridges also track
+  optional panel DNS forwarding (`panelDns`) with direct, reverse-SSH-tunnel, or
+  active/backup `auto` failover (`panelDoorMode`). Native AWG 2 stays direct. See
+  the [AWG bridge runbook](docs/runbooks/AWG-BRIDGES.md).
 - **Offboarding that finishes.** Disabling an account revokes its keys on the
   nodes, and the panel refuses to delete a row while a peer might still exist —
   so a departed teammate leaves no peer behind.

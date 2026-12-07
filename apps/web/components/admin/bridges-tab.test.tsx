@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { Bridge, NodeBridgeRoute } from "@amnezia/contracts";
+import {
+  DEFAULT_WYTUNNEL_TRANSPORT_CONFIG,
+  type Bridge,
+  type NodeBridgeRoute,
+} from "@amnezia/contracts";
 import { messages, type Lang } from "@/lib/i18n/messages";
 import { formatDateTime } from "@/lib/format";
 import { BridgeCardView, BridgeDetailDialog } from "./bridges-tab";
@@ -352,6 +356,7 @@ describe("BridgeCardView", () => {
           transport: "wytunnel",
           transportPort: 44300,
           transportConfig: {
+            ...DEFAULT_WYTUNNEL_TRANSPORT_CONFIG,
             poolSize: 10,
             poolRotateIntervalSec: 1800,
             poolRotateDrainSec: 30,
@@ -700,5 +705,25 @@ describe("OverviewBridgesBlock", () => {
     expect(html).toContain("Мосты");
     expect(html).toContain("активных маршрутов: 3");
     expect(html).toContain("AWG: нет данных: 1");
+  });
+
+  it("renders panelDoorSetup tunnel command and HAProxy snippet on bridge card when mode is auto/tunnel", () => {
+    const withDoor: Bridge = {
+      ...bridge,
+      panelDnsHostname: "door.example.org",
+      panelDoorMode: "auto",
+      panelDoorLocalPort: 14443,
+      panelDoorSetup: {
+        mode: "auto",
+        localPort: 14443,
+        tunnelCommand:
+          "sudo sh scripts/add-bridge-panel-door-tunnel.sh --bridge-id 00000000-0000-4000-8000-0000000000b1 --bridge-host 198.51.100.10 --door-port 14443 --panel-tls-target 127.0.0.1:443",
+        haproxyBackendSnippet:
+          "backend panel_host\n  mode tcp\n  server panel_tunnel 127.0.0.1:14443 check inter 5s fall 2 rise 2",
+      },
+    };
+    const html = render(withDoor, "en");
+    expect(html).toContain("add-bridge-panel-door-tunnel.sh");
+    expect(html).toContain("server panel_tunnel 127.0.0.1:14443");
   });
 });

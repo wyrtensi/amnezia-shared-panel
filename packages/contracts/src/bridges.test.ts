@@ -3,6 +3,7 @@ import {
   bridgeFrpProxyName,
   bridgePanelDnsHostnameSchema,
   bridgeRouteCandidateCheckPayloadSchema,
+  bridgeRouteTelemetrySchema,
   decodeRegistrationMarkerHeader,
   decodeWytunnelHandshakeBase64Length,
   encodeRegistrationMarkerHeader,
@@ -519,5 +520,73 @@ describe("wytunnel release metadata and semver comparison", () => {
       assets: { amd64: null, arm64: null },
     });
     expect(parsed.tag).toBe("v0.1.0");
+  });
+});
+
+describe("bidirectional wytunnel and bridge panel door contracts", () => {
+  it("defaults connectMode to forward and validates reverse/auto poolSize >= 1", () => {
+    const def = normalizeWytunnelTransportConfig({});
+    expect(def.connectMode).toBe("forward");
+    expect(def.autoPreferredDirection).toBe("forward");
+    expect(def.autoFailoverDelaySec).toBe(15);
+    expect(def.autoFailback).toBe(true);
+    expect(def.autoFailbackProbeSec).toBe(120);
+    expect(def.reverseTransportPort).toBeUndefined();
+
+    expect(
+      wytunnelTransportConfigSchema.safeParse({ connectMode: "reverse", poolSize: 0 }).success,
+    ).toBe(false);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({ connectMode: "auto", poolSize: 0 }).success,
+    ).toBe(false);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        connectMode: "auto",
+        poolSize: 10,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 20,
+        autoFailback: false,
+        autoFailbackProbeSec: 180,
+        reverseTransportPort: 14115,
+      }).success,
+    ).toBe(true);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({ autoFailoverDelaySec: 4 }).success,
+    ).toBe(false);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({ autoFailbackProbeSec: 20 }).success,
+    ).toBe(false);
+  });
+
+  it("parses bidirectional telemetry and bridge panel door settings", () => {
+    const tel = bridgeRouteTelemetrySchema.parse({
+      version: "0.3.0",
+      connectMode: "auto",
+      activeDirection: "mixed",
+      healthyStreams: 10,
+      forwardHealthyStreams: 7,
+      reverseHealthyStreams: 3,
+      failbacksTotal: 2,
+    });
+    expect(tel.activeDirection).toBe("mixed");
+    expect(tel.forwardHealthyStreams).toBe(7);
+    expect(tel.reverseHealthyStreams).toBe(3);
+
+    expect(
+      updateBridgeRequestSchema.safeParse({
+        panelDoorMode: "auto",
+        panelDoorLocalPort: 14443,
+      }).success,
+    ).toBe(true);
+    expect(
+      updateBridgeRequestSchema.safeParse({
+        panelDoorMode: "invalid",
+      }).success,
+    ).toBe(false);
+    expect(
+      updateBridgeRequestSchema.safeParse({
+        panelDoorLocalPort: 80,
+      }).success,
+    ).toBe(false);
   });
 });

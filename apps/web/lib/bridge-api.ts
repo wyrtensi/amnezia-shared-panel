@@ -7,6 +7,7 @@ import {
   type Bridge,
   type BridgeAgentUpdateView,
   type BridgeEligibility,
+  type BridgePanelDoorMode,
   type BridgeRouteTransport,
   type CreateBridgeRequest,
   type EndpointBridgeMode,
@@ -58,6 +59,8 @@ export const renameBridge = (
   options?: {
     defaultTransport?: BridgeRouteTransport;
     frpsEnabled?: boolean;
+    panelDoorMode?: BridgePanelDoorMode;
+    panelDoorLocalPort?: number;
   },
 ) => {
   const payload: UpdateBridgeRequest = {
@@ -67,6 +70,12 @@ export const renameBridge = (
       ? { defaultTransport: options.defaultTransport }
       : {}),
     ...(options?.frpsEnabled !== undefined ? { frpsEnabled: options.frpsEnabled } : {}),
+    ...(options?.panelDoorMode !== undefined
+      ? { panelDoorMode: options.panelDoorMode }
+      : {}),
+    ...(options?.panelDoorLocalPort !== undefined
+      ? { panelDoorLocalPort: options.panelDoorLocalPort }
+      : {}),
   };
   return request<Bridge>(`/api/admin/vpn-bridges/${id}`, json("PATCH", payload));
 };

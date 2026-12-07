@@ -215,6 +215,13 @@ if [ -z "${NODE_EGRESS_SOCKET:-}" ]; then
   NODE_EGRESS_SOCKET="$(env_value NODE_EGRESS_SOCKET)"
 fi
 NODE_EGRESS_SOCKET="${NODE_EGRESS_SOCKET:-${NODE_EGRESS_RUN_DIR}/egressd.sock}"
+if [ -z "${NODE_TRANSPORT_SPOOL_DIR:-}" ]; then
+  NODE_TRANSPORT_SPOOL_DIR="$(env_value NODE_TRANSPORT_SPOOL_DIR)"
+fi
+NODE_TRANSPORT_SPOOL_DIR="${NODE_TRANSPORT_SPOOL_DIR:-/var/lib/amnezia-node/transport}"
+NODE_TRANSPORT_UNIT_DIR="${AMNEZIA_UNIT_DIR:-/etc/systemd/system}"
+NODE_AGENT_CONTAINER_UID="${NODE_AGENT_CONTAINER_UID:-10001}"
+NODE_TRANSPORT_ALLOW_NONROOT="${AMNEZIA_TRANSPORT_ALLOW_NONROOT:-0}"
 
 CURRENT_IMAGE="$(env_value NODE_AGENT_IMAGE)"
 if [ "$CURRENT_IMAGE" = "$IMAGE" ]; then
@@ -595,6 +602,90 @@ if [ "$HAS_NEW_EGRESSD_UNIT" -eq 1 ]; then
   fi
 fi
 
+# Reconcile and bootstrap host-side transport applier (amnezia-node-transport.{service,path})
+# shipped in /opt/node-agent/deploy/systemd/ so existing nodes gain transport.v1 /
+# wytunnel.bidirectional.v1 automatically on OTA without manual SSH steps.
+TRANSPORT_SVC_DEST="${NODE_TRANSPORT_UNIT_DIR}/amnezia-node-transport.service"
+TRANSPORT_PATH_DEST="${NODE_TRANSPORT_UNIT_DIR}/amnezia-node-transport.path"
+TRANSPORT_NODE_SVC="${NODE_DIR}/systemd/amnezia-node-transport.service"
+TRANSPORT_NODE_PATH="${NODE_DIR}/systemd/amnezia-node-transport.path"
+NEW_TRANSPORT_SVC="${SCRATCH}/new-node-transport.service"
+NEW_TRANSPORT_PATH="${SCRATCH}/new-node-transport.path"
+NEW_TRANSPORT_SVC_RENDERED="${SCRATCH}/new-node-transport-rendered.service"
+NEW_TRANSPORT_PATH_RENDERED="${SCRATCH}/new-node-transport-rendered.path"
+OLD_TRANSPORT_SVC_RENDERED="${SCRATCH}/old-node-transport-rendered.service"
+OLD_TRANSPORT_PATH_RENDERED="${SCRATCH}/old-node-transport-rendered.path"
+TRANSPORT_SVC_BACKUP="${SCRATCH}/backup-node-transport.service"
+TRANSPORT_PATH_BACKUP="${SCRATCH}/backup-node-transport.path"
+TRANSPORT_NODE_SVC_BACKUP="${SCRATCH}/backup-node-tpl-transport.service"
+TRANSPORT_NODE_PATH_BACKUP="${SCRATCH}/backup-node-tpl-transport.path"
+INSTALL_NODE_TRANSPORT_SVC=0
+UPDATE_NODE_TRANSPORT_SVC=0
+INSTALL_NODE_TRANSPORT_PATH=0
+UPDATE_NODE_TRANSPORT_PATH=0
+BOOTSTRAP_TRANSPORT=0
+UPDATE_TRANSPORT_UNITS=0
+
+render_transport_unit() {
+  local src="$1" dest="$2"
+  sed \
+    -e "s#/opt/amnezia-node#${NODE_DIR}#g" \
+    -e "s#/var/lib/amnezia-node/transport#${NODE_TRANSPORT_SPOOL_DIR}#g" \
+    "$src" >"$dest"
+}
+
+if extract_from_new "systemd/amnezia-node-transport.service" "$NEW_TRANSPORT_SVC" &&
+   extract_from_new "systemd/amnezia-node-transport.path" "$NEW_TRANSPORT_PATH"; then
+  render_transport_unit "$NEW_TRANSPORT_SVC" "$NEW_TRANSPORT_SVC_RENDERED"
+  render_transport_unit "$NEW_TRANSPORT_PATH" "$NEW_TRANSPORT_PATH_RENDERED"
+
+  if [ ! -e "$TRANSPORT_NODE_SVC" ] && [ ! -L "$TRANSPORT_NODE_SVC" ]; then
+    INSTALL_NODE_TRANSPORT_SVC=1
+  elif [ -f "$TRANSPORT_NODE_SVC" ] && ! cmp -s "$NEW_TRANSPORT_SVC" "$TRANSPORT_NODE_SVC"; then
+    UPDATE_NODE_TRANSPORT_SVC=1
+  fi
+  if [ ! -e "$TRANSPORT_NODE_PATH" ] && [ ! -L "$TRANSPORT_NODE_PATH" ]; then
+    INSTALL_NODE_TRANSPORT_PATH=1
+  elif [ -f "$TRANSPORT_NODE_PATH" ] && ! cmp -s "$NEW_TRANSPORT_PATH" "$TRANSPORT_NODE_PATH"; then
+    UPDATE_NODE_TRANSPORT_PATH=1
+  fi
+
+  if { [ "$(id -u)" -eq 0 ] || [ "$NODE_TRANSPORT_ALLOW_NONROOT" = "1" ]; } &&
+     [ -d "$SYSTEMD_RUNTIME_DIR" ] && command -v systemctl >/dev/null 2>&1; then
+    if [ ! -e "$TRANSPORT_PATH_DEST" ] && [ ! -L "$TRANSPORT_PATH_DEST" ]; then
+      BOOTSTRAP_TRANSPORT=1
+      log "amnezia-node-transport.path not installed on host yet; will bootstrap from the new image"
+    elif [ -f "$TRANSPORT_SVC_DEST" ] && [ -f "$TRANSPORT_PATH_DEST" ] &&
+         { ! cmp -s "$NEW_TRANSPORT_SVC_RENDERED" "$TRANSPORT_SVC_DEST" || ! cmp -s "$NEW_TRANSPORT_PATH_RENDERED" "$TRANSPORT_PATH_DEST"; }; then
+      transport_unmodified=0
+      if [ -f "$TRANSPORT_NODE_SVC" ] && [ -f "$TRANSPORT_NODE_PATH" ]; then
+        render_transport_unit "$TRANSPORT_NODE_SVC" "$OLD_TRANSPORT_SVC_RENDERED"
+        render_transport_unit "$TRANSPORT_NODE_PATH" "$OLD_TRANSPORT_PATH_RENDERED"
+        if cmp -s "$OLD_TRANSPORT_SVC_RENDERED" "$TRANSPORT_SVC_DEST" && cmp -s "$OLD_TRANSPORT_PATH_RENDERED" "$TRANSPORT_PATH_DEST"; then
+          transport_unmodified=1
+        fi
+      elif [ -n "$OLD_EXTRACT_CNAME" ]; then
+        OLD_IMG_T_SVC="${SCRATCH}/old-img-transport.service"
+        OLD_IMG_T_PATH="${SCRATCH}/old-img-transport.path"
+        if extract_from_old "systemd/amnezia-node-transport.service" "$OLD_IMG_T_SVC" &&
+           extract_from_old "systemd/amnezia-node-transport.path" "$OLD_IMG_T_PATH"; then
+          render_transport_unit "$OLD_IMG_T_SVC" "$OLD_TRANSPORT_SVC_RENDERED"
+          render_transport_unit "$OLD_IMG_T_PATH" "$OLD_TRANSPORT_PATH_RENDERED"
+          if cmp -s "$OLD_TRANSPORT_SVC_RENDERED" "$TRANSPORT_SVC_DEST" && cmp -s "$OLD_TRANSPORT_PATH_RENDERED" "$TRANSPORT_PATH_DEST"; then
+            transport_unmodified=1
+          fi
+        fi
+      fi
+      if [ "$transport_unmodified" -eq 1 ]; then
+        UPDATE_TRANSPORT_UNITS=1
+        log "new image ships updated amnezia-node-transport systemd units"
+      else
+        log "WARNING: local modifications detected in amnezia-node-transport units; skipping unit overwrite"
+      fi
+    fi
+  fi
+fi
+
 # Apply IPv6 forwarding sysctls live inside the running AWG 3.1 container's
 # network namespace whenever compose.yaml enables them. Containers created
 # before the IPv6 active-reject stub release still have net.ipv6.conf.all.forwarding=0
@@ -947,6 +1038,28 @@ rollback() {
       systemctl restart amnezia-egressd.service >>"$LOG" 2>&1 || true
     fi
   fi
+  if [ "$INSTALL_NODE_TRANSPORT_SVC" -eq 1 ]; then
+    rm -f "$TRANSPORT_NODE_SVC"
+  elif [ "$UPDATE_NODE_TRANSPORT_SVC" -eq 1 ] && [ -f "$TRANSPORT_NODE_SVC_BACKUP" ]; then
+    cp -pf "$TRANSPORT_NODE_SVC_BACKUP" "$TRANSPORT_NODE_SVC"
+    chmod 0644 "$TRANSPORT_NODE_SVC"
+  fi
+  if [ "$INSTALL_NODE_TRANSPORT_PATH" -eq 1 ]; then
+    rm -f "$TRANSPORT_NODE_PATH"
+  elif [ "$UPDATE_NODE_TRANSPORT_PATH" -eq 1 ] && [ -f "$TRANSPORT_NODE_PATH_BACKUP" ]; then
+    cp -pf "$TRANSPORT_NODE_PATH_BACKUP" "$TRANSPORT_NODE_PATH"
+    chmod 0644 "$TRANSPORT_NODE_PATH"
+  fi
+  if [ "$UPDATE_TRANSPORT_UNITS" -eq 1 ] && [ -f "$TRANSPORT_SVC_BACKUP" ] && [ -f "$TRANSPORT_PATH_BACKUP" ]; then
+    cp -pf "$TRANSPORT_SVC_BACKUP" "$TRANSPORT_SVC_DEST"
+    chmod 0644 "$TRANSPORT_SVC_DEST"
+    cp -pf "$TRANSPORT_PATH_BACKUP" "$TRANSPORT_PATH_DEST"
+    chmod 0644 "$TRANSPORT_PATH_DEST"
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl daemon-reload >>"$LOG" 2>&1 || true
+      systemctl restart amnezia-node-transport.path >>"$LOG" 2>&1 || true
+    fi
+  fi
   case "$SHIM_ROLLBACK_ACTION" in
     remove_new_override)
       [ ! -L "$SHIM_SYSTEM_BIN" ] || rm -f "$SHIM_SYSTEM_BIN"
@@ -1062,6 +1175,61 @@ for rel in ${APPLY_SCRIPTS[@]+"${APPLY_SCRIPTS[@]}"}; do
   chmod "$script_mode" "$script_tmp" || { rm -f "$script_tmp"; rollback; fail_out "could not chmod ${rel}"; }
   mv -f "$script_tmp" "$dest" || { rm -f "$script_tmp"; rollback; fail_out "could not replace ${rel}"; }
 done
+
+if [ "$INSTALL_NODE_TRANSPORT_SVC" -eq 1 ] || [ "$UPDATE_NODE_TRANSPORT_SVC" -eq 1 ]; then
+  [ "$UPDATE_NODE_TRANSPORT_SVC" -eq 0 ] || cp -p "$TRANSPORT_NODE_SVC" "$TRANSPORT_NODE_SVC_BACKUP"
+  mkdir -p "$(dirname -- "$TRANSPORT_NODE_SVC")"
+  t_svc_tmp="$(mktemp "${TRANSPORT_NODE_SVC}.XXXXXX")" || { rollback; fail_out "could not stage systemd/amnezia-node-transport.service"; }
+  cat "$NEW_TRANSPORT_SVC" >"$t_svc_tmp" || { rm -f "$t_svc_tmp"; rollback; fail_out "could not write systemd/amnezia-node-transport.service"; }
+  chmod 0644 "$t_svc_tmp" || { rm -f "$t_svc_tmp"; rollback; fail_out "could not chmod systemd/amnezia-node-transport.service"; }
+  mv -f "$t_svc_tmp" "$TRANSPORT_NODE_SVC" || { rm -f "$t_svc_tmp"; rollback; fail_out "could not install systemd/amnezia-node-transport.service"; }
+fi
+if [ "$INSTALL_NODE_TRANSPORT_PATH" -eq 1 ] || [ "$UPDATE_NODE_TRANSPORT_PATH" -eq 1 ]; then
+  [ "$UPDATE_NODE_TRANSPORT_PATH" -eq 0 ] || cp -p "$TRANSPORT_NODE_PATH" "$TRANSPORT_NODE_PATH_BACKUP"
+  mkdir -p "$(dirname -- "$TRANSPORT_NODE_PATH")"
+  t_path_tmp="$(mktemp "${TRANSPORT_NODE_PATH}.XXXXXX")" || { rollback; fail_out "could not stage systemd/amnezia-node-transport.path"; }
+  cat "$NEW_TRANSPORT_PATH" >"$t_path_tmp" || { rm -f "$t_path_tmp"; rollback; fail_out "could not write systemd/amnezia-node-transport.path"; }
+  chmod 0644 "$t_path_tmp" || { rm -f "$t_path_tmp"; rollback; fail_out "could not chmod systemd/amnezia-node-transport.path"; }
+  mv -f "$t_path_tmp" "$TRANSPORT_NODE_PATH" || { rm -f "$t_path_tmp"; rollback; fail_out "could not install systemd/amnezia-node-transport.path"; }
+fi
+if [ "$BOOTSTRAP_TRANSPORT" -eq 1 ] && [ -f "${NODE_DIR}/scripts/transport-apply.sh" ] && /bin/bash -n "${NODE_DIR}/scripts/transport-apply.sh" >>"$LOG" 2>&1; then
+  install -d -m 0770 "$NODE_TRANSPORT_SPOOL_DIR" 2>/dev/null || true
+  if [ "$(id -u)" -eq 0 ]; then
+    chown "${NODE_AGENT_CONTAINER_UID}:${NODE_AGENT_CONTAINER_UID}" "$NODE_TRANSPORT_SPOOL_DIR" 2>/dev/null || true
+  fi
+  chmod 0770 "$NODE_TRANSPORT_SPOOL_DIR" 2>/dev/null || true
+  install -d -m 0755 "$NODE_TRANSPORT_UNIT_DIR" 2>/dev/null || true
+  boot_tsvc_tmp="$(mktemp "${TRANSPORT_SVC_DEST}.XXXXXX" 2>/dev/null || true)"
+  boot_tpath_tmp="$(mktemp "${TRANSPORT_PATH_DEST}.XXXXXX" 2>/dev/null || true)"
+  if [ -n "$boot_tsvc_tmp" ] && [ -n "$boot_tpath_tmp" ] &&
+     cat "$NEW_TRANSPORT_SVC_RENDERED" >"$boot_tsvc_tmp" && chmod 0644 "$boot_tsvc_tmp" && mv -f "$boot_tsvc_tmp" "$TRANSPORT_SVC_DEST" &&
+     cat "$NEW_TRANSPORT_PATH_RENDERED" >"$boot_tpath_tmp" && chmod 0644 "$boot_tpath_tmp" && mv -f "$boot_tpath_tmp" "$TRANSPORT_PATH_DEST" &&
+     systemctl daemon-reload >>"$LOG" 2>&1 &&
+     systemctl enable --now amnezia-node-transport.path >>"$LOG" 2>&1; then
+    log "bootstrapped amnezia-node-transport.path and spool (${NODE_TRANSPORT_SPOOL_DIR})"
+  else
+    rm -f "$boot_tsvc_tmp" "$boot_tpath_tmp" "$TRANSPORT_SVC_DEST" "$TRANSPORT_PATH_DEST"
+    systemctl daemon-reload >>"$LOG" 2>&1 || true
+    log "WARNING: could not bootstrap amnezia-node-transport.path automatically; run manually on host: sudo bash scripts/install-transport-applier.sh"
+  fi
+elif [ "$UPDATE_TRANSPORT_UNITS" -eq 1 ]; then
+  cp -p "$TRANSPORT_SVC_DEST" "$TRANSPORT_SVC_BACKUP"
+  cp -p "$TRANSPORT_PATH_DEST" "$TRANSPORT_PATH_BACKUP"
+  upd_tsvc_tmp="$(mktemp "${TRANSPORT_SVC_DEST}.XXXXXX")" || { rollback; fail_out "could not stage amnezia-node-transport.service"; }
+  upd_tpath_tmp="$(mktemp "${TRANSPORT_PATH_DEST}.XXXXXX")" || { rollback; fail_out "could not stage amnezia-node-transport.path"; }
+  if ! { cat "$NEW_TRANSPORT_SVC_RENDERED" >"$upd_tsvc_tmp" && chmod 0644 "$upd_tsvc_tmp" && mv -f "$upd_tsvc_tmp" "$TRANSPORT_SVC_DEST"; }; then
+    rm -f "$upd_tsvc_tmp" "$upd_tpath_tmp"
+    rollback
+    fail_out "could not replace amnezia-node-transport.service"
+  fi
+  if ! { cat "$NEW_TRANSPORT_PATH_RENDERED" >"$upd_tpath_tmp" && chmod 0644 "$upd_tpath_tmp" && mv -f "$upd_tpath_tmp" "$TRANSPORT_PATH_DEST"; }; then
+    rm -f "$upd_tpath_tmp"
+    rollback
+    fail_out "could not replace amnezia-node-transport.path"
+  fi
+  systemctl daemon-reload >>"$LOG" 2>&1 || true
+  systemctl restart amnezia-node-transport.path >>"$LOG" 2>&1 || true
+fi
 # Enable IPv6 forwarding sysctls live before bringing up the new agent so its
 # first /server report already reflects ipv6RejectStub.supported = true.
 ensure_awg3_ipv6_forwarding

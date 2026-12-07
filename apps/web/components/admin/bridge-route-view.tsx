@@ -87,12 +87,14 @@ export function BridgeRouteFacts({
             <dd className="font-mono">
               {(() => {
                 const cfg = normalizeWytunnelTransportConfig(route.transportConfig);
+                const modeTag =
+                  cfg.connectMode !== "forward" ? ` · ${cfg.connectMode}` : "";
                 const rot =
                   cfg.poolSize > 0 && cfg.poolRotateIntervalSec > 0
                     ? ` · rot ${Math.round(cfg.poolRotateIntervalSec / 60)}m`
                     : "";
                 const fec = cfg.fec ? ` · FEC ${cfg.fec.k}:${cfg.fec.m}` : "";
-                return `WyTunnel :${route.transportPort ?? "auto"} · ${
+                return `WyTunnel :${route.transportPort ?? "auto"}${modeTag} · ${
                   cfg.poolSize > 0 ? `pool ${cfg.poolSize}` : "direct"
                 }${rot}${fec}`;
               })()}
@@ -124,6 +126,12 @@ export function BridgeRouteFacts({
                   {route.telemetry.failoversTotal !== undefined ? (
                     <span>
                       {t("bridge.wytunnel.failovers")}: {route.telemetry.failoversTotal}
+                    </span>
+                  ) : null}
+                  {route.telemetry.failbacksTotal !== undefined &&
+                  route.telemetry.failbacksTotal > 0 ? (
+                    <span>
+                      {t("bridge.wytunnel.failbacks")}: {route.telemetry.failbacksTotal}
                     </span>
                   ) : null}
                 </dd>

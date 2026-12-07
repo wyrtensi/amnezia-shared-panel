@@ -1,0 +1,12 @@
+[Unit]
+Description=Amnezia bridge transport applier (WyTunnel and frps host actions on request)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=AMNEZIA_BRIDGE_DIR=/opt/amnezia-bridge
+Environment=BRIDGE_TRANSPORT_SPOOL_DIR=/var/lib/amnezia-bridge/transport
+Environment=BRIDGE_TRANSPORT_LOCK_DIR=/run/amnezia-bridge-transport
+ExecStart=/bin/bash /opt/amnezia-bridge/scripts/transport-apply.sh
+TimeoutStartSec=240

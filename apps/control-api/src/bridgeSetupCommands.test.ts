@@ -268,4 +268,80 @@ describe("bridge setup commands", () => {
     );
     expect(bridgeOut).toContain("version         = v0.2.1");
   });
+
+  it("emits bidirectional WyTunnel flags for reverse/auto without forcing --bridge-ip, and generates panel door setup", async () => {
+    const { bridgePanelDoorSetupCommands } = await import("./bridgeSetupCommands.js");
+    const autoCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41007,
+      udpPortStart: 41000,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      nodePublicIp: "203.0.113.12",
+      transport: "wytunnel",
+      transportPort: 14107,
+      transportConfig: {
+        connectMode: "auto",
+        poolSize: 10,
+        reverseTransportPort: 14117,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 20,
+        autoFailback: false,
+        autoFailbackProbeSec: 180,
+      },
+    });
+    expect(autoCmd.install).toContain("--connect-mode auto");
+    expect(autoCmd.install).toContain("--reverse-port 14117");
+    expect(autoCmd.install).toContain("--pool-size 10");
+    expect(autoCmd.install).toContain("--auto-preferred reverse");
+    expect(autoCmd.install).toContain("--auto-failover-delay 20");
+    expect(autoCmd.install).toContain("--no-auto-failback");
+    expect(autoCmd.bridgeInstall).toContain("--connect-mode auto");
+    expect(autoCmd.bridgeInstall).toContain("--reverse-port 14117");
+    expect(autoCmd.bridgeInstall).not.toContain("--bridge-ip ");
+
+    // Real installer dry-run parses every generated bidirectional flag cleanly
+    const autoNodeArgs = splitArgsFromCommand(
+      autoCmd.dryRun,
+      "/opt/amnezia-panel-node/scripts/install-wytunnel-node.sh",
+    );
+    const autoNodeOut = execFileSync(
+      "bash",
+      [NODE_WYTUNNEL_SCRIPT, ...autoNodeArgs, "--node-primary-ip", "203.0.113.12", "--wan-if", "eth0"],
+      { encoding: "utf8" },
+    );
+    expect(autoNodeOut).toContain("connect_mode    = auto");
+    expect(autoNodeOut).toContain("reverse_target  = 198.51.100.7:14117/tcp");
+    expect(autoNodeOut).toContain("--no-auto-failback");
+
+    const autoBridgeArgs = splitArgsFromCommand(
+      autoCmd.bridgeDryRun ?? "",
+      "/opt/amnezia-bridge/scripts/install-wytunnel-bridge.sh",
+    );
+    const autoBridgeOut = execFileSync(
+      "bash",
+      [BRIDGE_WYTUNNEL_SCRIPT, ...autoBridgeArgs, "--wan-if", "eth0", "--bridge-ip", "198.51.100.7"],
+      { encoding: "utf8" },
+    );
+    expect(autoBridgeOut).toContain("connect_mode    = auto");
+    expect(autoBridgeOut).toContain("reverse_port    = 14117");
+    expect(autoBridgeOut).toContain("bridge_local_ip = 198.51.100.7");
+    expect(autoBridgeOut).toContain("--auto-preferred reverse");
+    expect(autoBridgeOut).toContain("--no-auto-failback");
+
+    const door = bridgePanelDoorSetupCommands({
+      bridgeId: BRIDGE_ID,
+      bridgePublicIpv4: "198.51.100.7",
+      panelDnsHostname: "door.example.org",
+      panelPublicIpv4: "203.0.113.20",
+      panelDoorMode: "auto",
+      panelDoorLocalPort: 14443,
+    });
+    expect(door.tunnelCommand).toContain("add-bridge-panel-door-tunnel.sh");
+    expect(door.tunnelCommand).toContain(`--bridge-id ${BRIDGE_ID}`);
+    expect(door.tunnelCommand).toContain("--door-port 14443");
+    expect(door.haproxyBackendSnippet).toContain("server panel_tunnel 127.0.0.1:14443");
+    expect(door.haproxyBackendSnippet).toContain("server panel_direct 203.0.113.20:443 check inter 30s backup");
+  });
 });

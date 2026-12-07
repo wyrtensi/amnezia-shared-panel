@@ -109,15 +109,15 @@ describe("wytunnelReleases", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("falls back cleanly to v0.2.0 metadata when GitHub returns 404 or network fails", async () => {
+  it("falls back cleanly to v0.3.0 metadata when GitHub returns 404 or network fails", async () => {
     const fetchMock = vi.fn(() => Promise.resolve(new Response("Not Found", { status: 404 })));
     const resolver = createWytunnelReleaseResolver({
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
     const rel = await resolver.get();
     expect(rel.source).toBe("fallback");
-    expect(rel.tag).toBe("v0.2.0");
-    expect(rel.version).toBe("0.2.0");
+    expect(rel.tag).toBe("v0.3.0");
+    expect(rel.version).toBe("0.3.0");
     expect(rel.assets).toEqual({ amd64: null, arm64: null });
   });
 });

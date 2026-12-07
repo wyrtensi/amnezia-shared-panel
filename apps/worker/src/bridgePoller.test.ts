@@ -25,6 +25,7 @@ const repositoryFor = (
     apiUrl: string;
     apiKey: string | null;
     enrolledAt: Date;
+    agentVersion?: string | null;
     capabilities: string[] | null;
     capabilitiesCheckedAt: Date | null;
   } | null,
@@ -93,5 +94,71 @@ describe("createBridgeAgentPoll", () => {
     );
     expect(jobs.completeJob).toHaveBeenCalledWith("job-1");
     expect(jobs.failJob).not.toHaveBeenCalled();
+  });
+
+  it("refreshes capabilities immediately when agentVersion changes even within the 10-minute cache window", async () => {
+    const enrolledAt = new Date("2026-11-13T09:00:00.000Z");
+    const checkedAt = new Date("2026-11-13T09:59:00.000Z");
+    const repository = repositoryFor({
+      bridgeId: BRIDGE_ID,
+      apiUrl: "http://host.docker.internal:7605",
+      apiKey: "k".repeat(40),
+      enrolledAt,
+      agentVersion: "0.2.0",
+      capabilities: ["status.v1", "transport.v1"],
+      capabilitiesCheckedAt: checkedAt,
+    });
+    const jobs = { completeJob: vi.fn(() => Promise.resolve()), failJob: vi.fn(() => Promise.resolve()) };
+    const fetchImpl = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/v1/status")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              apiVersion: 1,
+              bridgeId: BRIDGE_ID,
+              agentVersion: "0.3.0",
+              observedAt: "2026-11-13T10:00:00.000Z",
+              frps: { enabled: false, reachable: false, version: null },
+              applied: { controlTcpPort: 7000, udpPortStart: 41000, udpPortEnd: 41031 },
+              proxies: [],
+              wytunnel: [],
+              errors: [],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/v1/identity")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              apiVersion: 1,
+              bridgeId: BRIDGE_ID,
+              agentVersion: "0.3.0",
+              capabilities: ["status.v1", "transport.v1", "wytunnel.bidirectional.v1"],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 404 }));
+    }) as unknown as typeof fetch;
+
+    const poll = createBridgeAgentPoll({
+      repository,
+      jobs,
+      jobsEnabled: true,
+      managementHosts: ["host.docker.internal"],
+      fetchImpl,
+      now: () => new Date("2026-11-13T10:00:00.000Z"),
+    });
+    await poll(job({ bridgeId: BRIDGE_ID }));
+    expect(repository.recordCapabilities).toHaveBeenCalledWith({
+      bridgeId: BRIDGE_ID,
+      enrolledAt,
+      capabilities: ["status.v1", "transport.v1", "wytunnel.bidirectional.v1"],
+      checkedAt: new Date("2026-11-13T10:00:00.000Z"),
+    });
   });
 });

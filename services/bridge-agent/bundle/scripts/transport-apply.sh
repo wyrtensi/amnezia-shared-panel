@@ -55,6 +55,9 @@ is_port() {
 
 mkdir -p "$LOCK_DIR" "$RESULTS_DIR"
 chmod 0700 "$LOCK_DIR"
+if [ ! -f "${RESULTS_DIR}/.applier-ready" ]; then
+  printf 'ready\n' | atomic_write "${RESULTS_DIR}/.applier-ready" 0644 || true
+fi
 exec 9<"$LOCK_DIR"
 if ! flock -n 9; then
   log "another run holds the lock; deferring"
@@ -145,6 +148,13 @@ for req in "${REQUESTS_DIR}"/*.json; do
       HANDSHAKE_PATH="$(json_str handshakePath)"
       HANDSHAKE_DATA="$(json_str handshakePacketData)"
       EBPF_ENABLED="$(json_bool ebpfEnabled)"
+      CONNECT_MODE="$(json_str connectMode)"
+      BRIDGE_IP="$(json_str bridgeIp)"
+      REVERSE_PORT="$(json_num reverseTransportPort)"
+      AUTO_PREFERRED="$(json_str autoPreferredDirection)"
+      AUTO_FAILOVER_DELAY="$(json_num autoFailoverDelaySec)"
+      AUTO_FAILBACK="$(json_bool autoFailback)"
+      AUTO_FAILBACK_PROBE="$(json_num autoFailbackProbeSec)"
       VERSION="$(json_str version)"
       REPO="$(json_str repo)"
       FEC_SPEC="$(printf '%s' "$BODY" | sed -n 's/.*"fec"[[:space:]]*:[[:space:]]*{[^}]*"k"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\)[^}]*"m"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\1:\2/p' | head -n1)"
@@ -170,6 +180,18 @@ for req in "${REQUESTS_DIR}"/*.json; do
       elif [ -n "$HANDSHAKE_DATA" ] && { [ "${#HANDSHAKE_DATA}" -lt 2 ] || [ "${#HANDSHAKE_DATA}" -gt 808 ] || [[ ! "$HANDSHAKE_DATA" =~ ^[A-Za-z0-9+/_-]+={0,2}$ ]]; }; then
         OUT_MSG="invalid handshakePacketData"
         RC=2
+      elif [ -n "$CONNECT_MODE" ] && [ "$CONNECT_MODE" != "forward" ] && [ "$CONNECT_MODE" != "reverse" ] && [ "$CONNECT_MODE" != "auto" ]; then
+        OUT_MSG="invalid connectMode"
+        RC=2
+      elif [ -n "$BRIDGE_IP" ] && ! is_ipv4 "$BRIDGE_IP"; then
+        OUT_MSG="invalid bridgeIp"
+        RC=2
+      elif [ -n "$REVERSE_PORT" ] && ! is_port "$REVERSE_PORT"; then
+        OUT_MSG="invalid reverseTransportPort"
+        RC=2
+      elif [ -n "$AUTO_PREFERRED" ] && [ "$AUTO_PREFERRED" != "forward" ] && [ "$AUTO_PREFERRED" != "reverse" ]; then
+        OUT_MSG="invalid autoPreferredDirection"
+        RC=2
       else
         cmd=(
           bash "${BRIDGE_DIR}/scripts/install-wytunnel-bridge.sh"
@@ -189,6 +211,15 @@ for req in "${REQUESTS_DIR}"/*.json; do
         [ -n "$HANDSHAKE_DATA" ] && cmd+=(--handshake-packet-data "$HANDSHAKE_DATA")
         [ -n "$FEC_SPEC" ] && cmd+=(--fec "$FEC_SPEC")
         [ "$EBPF_ENABLED" = "false" ] && cmd+=(--no-ebpf)
+        if [ -n "$CONNECT_MODE" ] && [ "$CONNECT_MODE" != "forward" ]; then
+          cmd+=(--connect-mode "$CONNECT_MODE")
+          [ -n "$BRIDGE_IP" ] && cmd+=(--bridge-ip "$BRIDGE_IP")
+          [ -n "$REVERSE_PORT" ] && cmd+=(--reverse-port "$REVERSE_PORT")
+          [ -n "$AUTO_PREFERRED" ] && cmd+=(--auto-preferred "$AUTO_PREFERRED")
+          [ -n "$AUTO_FAILOVER_DELAY" ] && cmd+=(--auto-failover-delay "$AUTO_FAILOVER_DELAY")
+          [ "$AUTO_FAILBACK" = "false" ] && cmd+=(--no-auto-failback)
+          [ -n "$AUTO_FAILBACK_PROBE" ] && cmd+=(--auto-failback-probe "$AUTO_FAILBACK_PROBE")
+        fi
         [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
         [ -n "$REPO" ] && cmd+=(--repo "$REPO")
         OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?

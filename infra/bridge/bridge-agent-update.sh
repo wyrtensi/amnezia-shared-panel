@@ -51,6 +51,7 @@ TRANSPORT_SPOOL_DIR="${BRIDGE_TRANSPORT_SPOOL_DIR:-/var/lib/amnezia-bridge/trans
 UPDATE_REPO="${BRIDGE_AGENT_UPDATE_REPO:-}"
 AGENT_PLATFORM="${BRIDGE_AGENT_PLATFORM:-linux/amd64}"
 IMAGE_BUNDLE_DIR="${BRIDGE_AGENT_IMAGE_BUNDLE_DIR:-/opt/amnezia-bridge-bundle}"
+UNIT_DIR="${AMNEZIA_UNIT_DIR:-/etc/systemd/system}"
 HEALTH_ATTEMPTS="${BRIDGE_AGENT_HEALTH_ATTEMPTS:-30}"
 HEALTH_INTERVAL="${BRIDGE_AGENT_HEALTH_INTERVAL:-2}"
 
@@ -305,9 +306,44 @@ reconcile_bundle_files() {
       if [ "$old_s" -eq 1 ] && cmp -s "$old_f" "$dest"; then
         atomic_write "$dest" 0755 <"$new_f" || true
         log "operation ${OP_ID}: updated helper ${rel} from candidate bundle"
+      else
+        log "operation ${OP_ID}: WARNING: helper ${rel} has local or pre-bundle differences; leaving host copy untouched"
       fi
     fi
   done
+
+  # Reconcile bridge transport systemd units shipped in bundle/systemd/ and
+  # bootstrap amnezia-bridge-transport.path on older hosts that predate transport.v1.
+  local unit_rel unit_dest unit_new unit_old unit_new_s unit_old_s units_present=0
+  for unit_rel in systemd/amnezia-bridge-transport.service systemd/amnezia-bridge-transport.path; do
+    unit_dest="${BRIDGE_DIR}/${unit_rel}"
+    unit_new="${SCRATCH}/new-${unit_rel##*/}"
+    unit_old="${SCRATCH}/old-${unit_rel##*/}"
+    unit_new_s=0
+    unit_old_s=0
+    if [ -n "$NEW_EXTRACT_CNAME" ] && docker cp "${NEW_EXTRACT_CNAME}:${IMAGE_BUNDLE_DIR}/${unit_rel}" "$unit_new" >/dev/null 2>&1 && [ -s "$unit_new" ]; then
+      unit_new_s=1
+    fi
+    if [ -n "$OLD_EXTRACT_CNAME" ] && docker cp "${OLD_EXTRACT_CNAME}:${IMAGE_BUNDLE_DIR}/${unit_rel}" "$unit_old" >/dev/null 2>&1 && [ -s "$unit_old" ]; then
+      unit_old_s=1
+    fi
+    [ "$unit_new_s" -eq 1 ] || continue
+    units_present=$((units_present + 1))
+    if [ ! -e "$unit_dest" ] && [ ! -L "$unit_dest" ]; then
+      mkdir -p "$(dirname "$unit_dest")"
+      atomic_write "$unit_dest" 0644 <"$unit_new" || true
+      log "operation ${OP_ID}: installed unit template ${unit_rel} from candidate bundle"
+    elif [ -f "$unit_dest" ] && [ ! -L "$unit_dest" ] && ! cmp -s "$unit_new" "$unit_dest"; then
+      if [ "$unit_old_s" -eq 1 ] && cmp -s "$unit_old" "$unit_dest"; then
+        atomic_write "$unit_dest" 0644 <"$unit_new" || true
+        log "operation ${OP_ID}: updated unit template ${unit_rel} from candidate bundle"
+      fi
+    fi
+  done
+
+  if [ "$units_present" -eq 2 ] && [ ! -e "${UNIT_DIR}/amnezia-bridge-transport.path" ]; then
+    log "operation ${OP_ID}: NOTE: transport unit templates staged under ${BRIDGE_DIR}/systemd; run install-bridge.sh once on host to enable amnezia-bridge-transport.path"
+  fi
 
   cleanup_scratch
   return 0

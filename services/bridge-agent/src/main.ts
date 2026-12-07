@@ -3,6 +3,7 @@ import { loadConfig } from "./config.js";
 import { createFrpsTlsSampler, FRPS_TRUST_DIRECTORY } from "./frpsTls.js";
 import { createHostMetricsSampler } from "./hostMetrics.js";
 import { createServer } from "./server.js";
+import { isTransportReady } from "./transport.js";
 import { readAgentVersion } from "./types.js";
 import { readWytunnelInstances } from "./wytunnel.js";
 
@@ -30,6 +31,7 @@ const main = (): void => {
       frps: config.frps,
       update: config.update,
       transport: config.transport,
+      isTransportReady: () => Boolean(config.transport && isTransportReady(config.transport)),
       sampleHostMetrics: createHostMetricsSampler(config.tokenFile),
       sampleFrpsTls: config.frps
         ? createFrpsTlsSampler(FRPS_TRUST_DIRECTORY, config.applied.controlTcpPort)

@@ -178,6 +178,11 @@ Never run a pre-bridge worker with the gate on.
 In addition to `frp_tcp` (`frps` / `frpc` over TLS/TCP), bridges and routes optionally support **`wytunnel`** ([`wyrtensi/wytunnel`](https://github.com/wyrtensi/wytunnel)) — a Rust FakeTCP transport combining `oexi/phantun` (eBPF `clsact` + GSO/GRO + optional SIMD FEC), `sagan/phantun` (random ISN, optional handshake mimicry, `--fwmark`), `b1gbr0/phantun` (session recovery + eBPF-aware keepalive), and `mYmNeo/phantun` (ephemeral UDP server sockets without `SO_REUSEPORT`).
 
 - **Persistent 10-tunnel pool (`--pool-size 10`, default):** maintains `10` pre-warmed FakeTCP streams per routed node with staggered startup jitter (`150–300 ms`), sticky client session hashing over a 6-byte binary header (`+6 B` vs `+33%` JSON+base64 in FRP), instant `0 ms` failover if a stream drops, and seamless background rotation (`--pool-rotate-interval 2700`, `--pool-rotate-drain 5`) so individual flows do not stay open forever and users feel zero interruption.
+- **Bidirectional connection modes (`wytunnel >= v0.3.0`, capability `wytunnel.bidirectional.v1`):**
+  - `forward` (default): bridge initiates FakeTCP toward the node.
+  - `reverse`: node initiates FakeTCP toward the bridge (`--reverse-port <tcp>`, default same as `transportPort`), surviving asymmetric blocks where bridge -> foreign egress is blocked while node -> bridge ingress works.
+  - `auto`: self-healing bidirectional pool with configurable preferred direction (`--preferred-direction=forward|reverse`), failover delay (`--auto-failover-delay=15`), and smooth 30-second canary failback (`--auto-failback=on|off`, `--auto-failback-probe=120`).
+  - Requires `poolSize >= 1` (`reverse` and `auto` operate in pool mode) and both `bridge-agent` and `node-agent` advertising `wytunnel.bidirectional.v1`. Live cutovers stage binaries on both hosts before restarting either live tunnel and roll back to WyTunnel (instead of `frpc`) on WyTunnel-only bridges.
 - **Deterministic host slots:** slot `N = publicUdpPort - udpPortStart` maps to FakeTCP port `14100 + N`, TUN interfaces `ptc-N` (`10.250.N.0/30` on the bridge) and `pts-N` (`10.251.N.0/30` on the node), with isolated `--no-nftables` rules compatible with dual-IP node routing and `ufw`/Docker. Only the bridge's public IPv4 is DNAT-allowed to reach `14100 + N` on the node.
 - **Zero-overhead inactive FRP:** switching a node route to WyTunnel prints `systemctl disable --now amnezia-frpc@<route-id>.service` for the node. When no active FRP routes remain on a bridge, set `frps` disabled (`bridge-update <id> --frps=off` or the bridge card in the UI) and run `/opt/amnezia-bridge/scripts/toggle-frps.sh --disable` on the bridge host so `amnezia-frps.service` consumes **0 RAM / 0 CPU** without triggering `FRPS_UNREACHABLE` alerts.
 - **Two migration patterns:**
@@ -223,6 +228,28 @@ traffic in clear.
    ufw allow 443/tcp && ufw allow 80/tcp
    ```
    It refuses every other name, and it does not touch frps, the agent or the UDP pool.
+   If bridge -> panel egress is blocked (or for resilience against future blocks),
+   choose `panelDoorMode` = `auto` (or `tunnel`) via
+   `amnezia-panel bridge-update <bridge-id> --panel-door-mode=auto --panel-door-port=14443`,
+   run the printed `scripts/add-bridge-panel-door-tunnel.sh` command **on the panel host**
+   (which creates an isolated `panel-door-bridge-<bridge-id>.service` reverse SSH unit
+   bound strictly to `127.0.0.1:14443` on the bridge), and paste the printed
+   `backend panel_host` active/backup snippet into `/etc/haproxy/haproxy.cfg`.
+   This keeps TLS end-to-end encrypted to the panel, works on WyTunnel-only bridges
+   without `frps`, and never grants `bridge-agent` write access to HAProxy config.
+   On the bridge host, set `ClientAliveInterval 15` and `ClientAliveCountMax 3` in
+   `/etc/ssh/sshd_config.d/99-amnezia-panel-door.conf` (then `systemctl reload ssh`)
+   so stale reverse forwards release `127.0.0.1:<door-port>` within ~45 s after an
+   unclean link drop instead of waiting for kernel TCP keepalive.
+   Note: if foreign -> bridge TCP/443 is also blocked (bilateral block), the panel's
+   built-in `panelDns` HTTPS probe may show `https_unreachable` even while users inside
+   the bridge's network reach the panel over the reverse tunnel — verify from a user
+   network (step 4).
+   For bridges with no foreign GitHub access when deploying WyTunnel `v0.3.0+`, pre-stage
+   the binary once via SSH (`scp`) and run
+   `sudo bash /opt/amnezia-bridge/scripts/install-wytunnel-bridge.sh --download-only --binary-dir <dir> --version v0.3.0`;
+   this populates `/opt/amnezia-wytunnel/v0.3.0/wytunnel_client` and `.sha256` so
+   subsequent panel applies reuse the local cache without contacting GitHub.
 3. **Panel host.** Serve the door with the same site as the panel. With Caddy:
    ```
    *.example.org {

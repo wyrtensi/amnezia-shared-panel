@@ -8,6 +8,8 @@ export const UPDATE_CAPABILITY = "update.v1";
 export const WYTUNNEL_CAPABILITY = "wytunnel.v1";
 /** Reported when the bridge transport control spool is mounted & usable. */
 export const TRANSPORT_CAPABILITY = "transport.v1";
+/** Reported when bridge-agent + host scripts support bidirectional WyTunnel (`reverse`/`auto`). */
+export const WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
 
 /** Fixed enum: the panel keys behavior off these, never off the message text. */
 export const ERROR_CODES = [
@@ -66,10 +68,14 @@ export type FrpsTlsStatus =
 export type WytunnelTelemetry = {
   version?: string;
   mode?: "direct" | "pool";
+  connectMode?: "forward" | "reverse" | "auto";
+  activeDirection?: "forward" | "reverse" | "mixed" | "none";
   ebpfMode?: "nic" | "userspace_fallback";
   uptimeSec?: number;
   activeSessions?: number;
   healthyStreams?: number;
+  forwardHealthyStreams?: number;
+  reverseHealthyStreams?: number;
   targetStreams?: number;
   drainingStreams?: number;
   poolRttMs?: number | null;
@@ -79,6 +85,7 @@ export type WytunnelTelemetry = {
   fecLostGroups?: number;
   keepaliveResets?: number;
   failoversTotal?: number;
+  failbacksTotal?: number;
   rotationsTotal?: number;
 };
 

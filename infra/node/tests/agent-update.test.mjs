@@ -1062,3 +1062,56 @@ test("SHIM_MODE=override skips fail-safely on containerd version mismatch or che
   assert.equal(await readFile(host.shimSysBin, "utf8"), stockText);
   assert.equal(await exists(host.divertState), false);
 });
+
+test("bootstraps amnezia-node-transport.path, units, and spool directory on OTA from legacy image", executing, async (t) => {
+  const transportSvc =
+    "[Unit]\nDescription=test\n[Service]\nEnvironment=AMNEZIA_NODE_DIR=/opt/amnezia-node\nEnvironment=NODE_TRANSPORT_SPOOL_DIR=/var/lib/amnezia-node/transport\nExecStart=/bin/bash /opt/amnezia-node/scripts/transport-apply.sh\n";
+  const transportPath =
+    "[Unit]\nDescription=watch\n[Path]\nPathExists=/var/lib/amnezia-node/transport/request.json\nUnit=amnezia-node-transport.service\n";
+  const transportScript = "#!/usr/bin/env bash\necho ok\n";
+
+  const f = await fixture({
+    compose: COMPOSE_V1,
+    shipped: {
+      [OLD_DIGEST]: { "compose.yaml": COMPOSE_V1 },
+      [NEW_DIGEST]: {
+        "compose.yaml": COMPOSE_V1,
+        "transport-apply.sh": transportScript,
+        "amnezia-node-transport.service": transportSvc,
+        "amnezia-node-transport.path": transportPath,
+      },
+    },
+  });
+  t.after(f.cleanup);
+
+  const unitDir = join(f.root, "systemd-units");
+  const runtimeDir = join(f.root, "run-systemd");
+  const transportSpool = join(f.root, "transport-spool");
+  const systemctlLog = join(f.root, "systemctl.log");
+  await mkdir(unitDir, { recursive: true });
+  await mkdir(runtimeDir, { recursive: true });
+  const fakeSystemctl = `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >>"${systemctlLog}"\nexit 0\n`;
+  await writeFile(join(f.root, "bin", "systemctl"), fakeSystemctl, { mode: 0o755 });
+
+  await f.request({ id: "req-transport-bootstrap", image: NEW_IMAGE });
+  const run = f.run({
+    AMNEZIA_UNIT_DIR: unitDir,
+    AMNEZIA_SYSTEMD_DIR: runtimeDir,
+    NODE_TRANSPORT_SPOOL_DIR: transportSpool,
+    AMNEZIA_TRANSPORT_ALLOW_NONROOT: "1",
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal((await f.result()).ok, true);
+  assert.equal(await exists(join(f.nodeDir, "scripts", "transport-apply.sh")), true);
+  assert.equal(await exists(join(f.nodeDir, "systemd", "amnezia-node-transport.service")), true);
+  assert.equal(await exists(join(f.nodeDir, "systemd", "amnezia-node-transport.path")), true);
+  assert.equal(await exists(transportSpool), true);
+  const renderedSvc = await readFile(join(unitDir, "amnezia-node-transport.service"), "utf8");
+  const renderedPath = await readFile(join(unitDir, "amnezia-node-transport.path"), "utf8");
+  assert.match(renderedSvc, new RegExp(`AMNEZIA_NODE_DIR=${f.nodeDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(renderedSvc, new RegExp(`NODE_TRANSPORT_SPOOL_DIR=${transportSpool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(renderedPath, new RegExp(`PathExists=${transportSpool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/request\\.json`));
+  const scLog = await readFile(systemctlLog, "utf8");
+  assert.match(scLog, /daemon-reload/);
+  assert.match(scLog, /enable --now amnezia-node-transport\.path/);
+});

@@ -43,7 +43,9 @@ type FakeRow = {
   publicUdpPort: number;
   routeTransport: "frp_tcp" | "wytunnel";
   transportPort: number | null;
+  reverseTransportPort?: number | null;
   transportConfigJson: unknown;
+  observedTelemetry?: unknown;
   bridgeName: string;
   bridgePublicIpv4: string;
   udpPortStart: number;
@@ -784,5 +786,375 @@ describe("BridgeTransportController", () => {
       message: "disabled",
     });
     expect(clean.bridgeUpdates[0]).toMatchObject({ frpsEnabled: false });
+  });
+
+  it("gates reverse/auto on wytunnel.bidirectional.v1 and >= 0.3.0, stages both binaries first, and rolls back to wytunnel on existing wytunnel route", async () => {
+    // 1. Rejects reverse/auto when bridge or node lacks capability or version < 0.3.0
+    const { db: dbOld } = makeFakeDb({});
+    dbOld;
+    const oldSetup = makeFakeDb({});
+    oldSetup.baseRow.transportConfigJson = { connectMode: "auto", poolSize: 10 };
+    const oldFetch = vi.fn((input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/server/transport")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ available: true, capabilities: [] }), { status: 200 }),
+        );
+      }
+      if (url.endsWith("/v1/identity")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              bridgeId,
+              agentVersion: "0.2.1",
+              apiVersion: 1,
+              capabilities: ["status.v1", "transport.v1"],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 503 }));
+    }) as unknown as typeof fetch;
+
+    const oldCtrl = new BridgeTransportController({
+      db: oldSetup.db,
+      keyring,
+      managementHosts: ["host.docker.internal"],
+      wytunnelRelease: () =>
+        Promise.resolve({
+          repository: "wyrtensi/wytunnel",
+          tag: "v0.3.0",
+          version: "0.3.0",
+          htmlUrl: "https://github.com/wyrtensi/wytunnel/releases/tag/v0.3.0",
+          publishedAt: null,
+          source: "github" as const,
+          assets: { amd64: null, arm64: null },
+        }),
+      fetchImpl: oldFetch,
+      pollIntervalMs: 0,
+      postApplyPollDelayMs: 0,
+    });
+    await expect(oldCtrl.applyRouteTransport(admin, routeId, { mode: "apply" })).rejects.toMatchObject({
+      code: "BRIDGE_TRANSPORT_UNSUPPORTED",
+    });
+
+    // 2. Two-phase staging + WyTunnel rollback (no start_frpc!) on WyTunnel-only bridge when bridge.apply_wytunnel fails
+    const wtOnly = makeFakeDb({});
+    wtOnly.baseRow.frpsEnabled = false;
+    wtOnly.baseRow.observedTelemetry = {
+      mode: "pool",
+      connectMode: "reverse",
+      activeDirection: "reverse",
+      healthyStreams: 10,
+      targetStreams: 10,
+    };
+    wtOnly.baseRow.transportConfigJson = {
+      connectMode: "auto",
+      poolSize: 10,
+      autoPreferredDirection: "forward",
+      autoFailoverDelaySec: 15,
+      autoFailback: true,
+      autoFailbackProbeSec: 120,
+      reverseTransportPort: 14114,
+      nodeTargetIp: "45.10.20.40",
+    };
+    const nodeActions: string[] = [];
+    const nodePayloads: Array<Record<string, unknown>> = [];
+    let bridgeOp = "";
+    let lastBridgeAction = "";
+    const modernFetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/server/transport") && method === "GET") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              available: true,
+              capabilities: ["wytunnel.bidirectional.v1"],
+              id: "op-n",
+              state: "succeeded",
+              message: "ok",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/server/transport") && method === "POST") {
+        const body = parseJsonBody(init);
+        nodeActions.push(String(body.action));
+        nodePayloads.push(body);
+        return Promise.resolve(new Response(JSON.stringify({ id: "op-n", accepted: true }), { status: 202 }));
+      }
+      if (url.endsWith("/v1/identity")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              bridgeId,
+              agentVersion: "0.3.0",
+              apiVersion: 1,
+              capabilities: ["status.v1", "transport.v1", "wytunnel.bidirectional.v1"],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/v1/transport") && method === "POST") {
+        const body = parseJsonBody(init);
+        bridgeOp = String(body.operationId);
+        lastBridgeAction = String(body.action);
+        return Promise.resolve(
+          new Response(JSON.stringify({ accepted: true, operationId: bridgeOp }), { status: 202 }),
+        );
+      }
+      if (url.includes("/v1/transport?operationId=")) {
+        const state = lastBridgeAction === "apply_wytunnel" ? "failed" : "succeeded";
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              state,
+              operationId: bridgeOp,
+              action: lastBridgeAction,
+              message: state === "failed" ? "reverse port busy" : "ok",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 503 }));
+    }) as unknown as typeof fetch;
+
+    const modernCtrl = new BridgeTransportController({
+      db: wtOnly.db,
+      keyring,
+      managementHosts: ["host.docker.internal"],
+      wytunnelRelease: () =>
+        Promise.resolve({
+          repository: "wyrtensi/wytunnel",
+          tag: "v0.3.0",
+          version: "0.3.0",
+          htmlUrl: "https://github.com/wyrtensi/wytunnel/releases/tag/v0.3.0",
+          publishedAt: null,
+          source: "github" as const,
+          assets: { amd64: null, arm64: null },
+        }),
+      fetchImpl: modernFetch,
+      pollIntervalMs: 0,
+      postApplyPollDelayMs: 0,
+    });
+    const res = await modernCtrl.applyRouteTransport(admin, routeId, { mode: "apply" });
+    expect(res.ok).toBe(false);
+    expect(res.rolledBack).toBe(true);
+    expect(res.steps.map((s) => `${s.target}:${s.action}`)).toEqual([
+      "bridge:stage_wytunnel",
+      "node:download_wytunnel",
+      "node:stage_wytunnel",
+      "bridge:apply_wytunnel",
+      "node:rollback_wytunnel",
+    ]);
+    expect(nodeActions).not.toContain("start_frpc");
+    // Every node transport POST (including download_wytunnel) must include routeId
+    expect(nodePayloads).toHaveLength(3);
+    for (const payload of nodePayloads) {
+      expect(payload.routeId).toBe(routeId);
+    }
+    expect(nodePayloads[0]).toMatchObject({ action: "download_wytunnel", routeId, version: "v0.3.0" });
+    // Rollback preserves prior observed reverse mode (including poolMode: true) instead of downgrading to forward-only
+    expect(nodePayloads[2]).toMatchObject({
+      action: "stage_wytunnel",
+      routeId,
+      poolMode: true,
+      connectMode: "reverse",
+      poolSize: 10,
+      reverseTransportPort: 14114,
+    });
+
+    // 2b. Switching from live reverse route to forward direct (poolSize: 0) still rolls back with poolMode: true
+    const directFallbackDb = makeFakeDb({});
+    directFallbackDb.baseRow.frpsEnabled = false;
+    directFallbackDb.baseRow.observedTelemetry = {
+      mode: "pool",
+      connectMode: "reverse",
+      activeDirection: "reverse",
+      healthyStreams: 8,
+      targetStreams: 8,
+    };
+    directFallbackDb.baseRow.transportConfigJson = {
+      connectMode: "forward",
+      poolSize: 0,
+      nodeTargetIp: "45.10.20.40",
+    };
+    nodePayloads.length = 0;
+    const directFallbackCtrl = new BridgeTransportController({
+      db: directFallbackDb.db,
+      keyring,
+      managementHosts: ["host.docker.internal"],
+      wytunnelRelease: () =>
+        Promise.resolve({
+          repository: "wyrtensi/wytunnel",
+          tag: "v0.3.0",
+          version: "0.3.0",
+          htmlUrl: "https://github.com/wyrtensi/wytunnel/releases/tag/v0.3.0",
+          publishedAt: null,
+          source: "github" as const,
+          assets: { amd64: null, arm64: null },
+        }),
+      fetchImpl: modernFetch,
+      pollIntervalMs: 0,
+      postApplyPollDelayMs: 0,
+    });
+    const directRes = await directFallbackCtrl.applyRouteTransport(admin, routeId, { mode: "apply" });
+    expect(directRes.ok).toBe(false);
+    expect(directRes.rolledBack).toBe(true);
+    expect(nodePayloads[2]).toMatchObject({
+      action: "stage_wytunnel",
+      routeId,
+      poolMode: true,
+      connectMode: "reverse",
+      poolSize: 8,
+    });
+
+    // 3. Rejects reverse/auto when wytunnel release is older than 0.3.0
+    const oldWtReleaseCtrl = new BridgeTransportController({
+      db: wtOnly.db,
+      keyring,
+      managementHosts: ["host.docker.internal"],
+      wytunnelRelease: () =>
+        Promise.resolve({
+          repository: "wyrtensi/wytunnel",
+          tag: "v0.2.1",
+          version: "0.2.1",
+          htmlUrl: "https://github.com/wyrtensi/wytunnel/releases/tag/v0.2.1",
+          publishedAt: null,
+          source: "github" as const,
+          assets: { amd64: null, arm64: null },
+        }),
+      fetchImpl: modernFetch,
+      pollIntervalMs: 0,
+      postApplyPollDelayMs: 0,
+    });
+    await expect(
+      oldWtReleaseCtrl.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({
+      code: "WYTUNNEL_VERSION_UNSUPPORTED",
+    });
+
+    // 4. Maps reverse port unique index conflict to 409 BRIDGE_REVERSE_PORT_CONFLICT
+    const { mapBridgeConstraintError } = await import("./bridgeRepository.js");
+    const mapped = mapBridgeConstraintError({
+      cause: { code: "23505", constraint_name: "vpn_bridge_routes_bridge_reverse_port_uidx" },
+    });
+    expect(mapped).toMatchObject({
+      statusCode: 409,
+      code: "BRIDGE_REVERSE_PORT_CONFLICT",
+    });
+  });
+
+  it("falls back to rollback_wytunnel when rollback_start_frpc reports FRPC_UNIT_NOT_INSTALLED", async () => {
+    const { db, baseRow } = makeFakeDb({});
+    baseRow.frpsEnabled = true;
+    baseRow.observedTelemetry = null;
+    baseRow.transportConfigJson = {
+      connectMode: "forward",
+      poolSize: 10,
+      nodeTargetIp: "45.10.20.40",
+    };
+
+    const nodeActions: string[] = [];
+    let lastNodeAction = "";
+    let currentBridgeOpId = "";
+    let lastBridgeAction = "";
+
+    const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/server/transport") && method === "GET") {
+        const failedFrpc = lastNodeAction === "start_frpc";
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              available: true,
+              capabilities: ["wytunnel.bidirectional.v1"],
+              id: "op-node-fb",
+              state: failedFrpc ? "failed" : "succeeded",
+              message: failedFrpc ? "FRPC_UNIT_NOT_INSTALLED" : "ok",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/server/transport") && method === "POST") {
+        const body = parseJsonBody(init);
+        lastNodeAction = typeof body.action === "string" ? body.action : "";
+        nodeActions.push(lastNodeAction);
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: "op-node-fb", accepted: true }), { status: 202 }),
+        );
+      }
+      if (url.endsWith("/v1/identity")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              bridgeId,
+              agentVersion: "0.3.0",
+              apiVersion: 1,
+              capabilities: ["status.v1", "transport.v1", "wytunnel.bidirectional.v1"],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/v1/transport") && method === "POST") {
+        const body = parseJsonBody(init);
+        currentBridgeOpId = String(body.operationId);
+        lastBridgeAction = typeof body.action === "string" ? body.action : "";
+        return Promise.resolve(
+          new Response(JSON.stringify({ accepted: true, operationId: currentBridgeOpId }), { status: 202 }),
+        );
+      }
+      if (url.includes("/v1/transport?operationId=")) {
+        const state = lastBridgeAction === "apply_wytunnel" ? "failed" : "succeeded";
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              state,
+              operationId: currentBridgeOpId,
+              action: lastBridgeAction,
+              message: state === "failed" ? "bridge apply failed" : "ok",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 503 }));
+    }) as unknown as typeof fetch;
+
+    const ctrl = new BridgeTransportController({
+      db,
+      keyring,
+      managementHosts: ["host.docker.internal"],
+      fetchImpl,
+      pollIntervalMs: 0,
+      postApplyPollDelayMs: 0,
+    });
+    const res = await ctrl.applyRouteTransport(admin, routeId, { mode: "apply" });
+    expect(res.ok).toBe(false);
+    expect(res.rolledBack).toBe(true);
+    expect(nodeActions).toEqual([
+      "download_wytunnel",
+      "stage_wytunnel",
+      "stop_frpc",
+      "start_frpc",
+      "stage_wytunnel",
+    ]);
+    expect(res.steps.map((s) => `${s.target}:${s.action}:${s.ok}`)).toEqual([
+      "bridge:stage_wytunnel:true",
+      "node:download_wytunnel:true",
+      "node:stage_wytunnel:true",
+      "node:stop_frpc:true",
+      "bridge:apply_wytunnel:false",
+      "node:rollback_start_frpc:false",
+      "node:rollback_wytunnel:true",
+    ]);
   });
 });

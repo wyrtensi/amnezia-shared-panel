@@ -66,6 +66,7 @@ export class PostgresBridgePollRepository implements BridgePollRepository {
         authTag: vpnBridges.managementCredentialAuthTag,
         keyVersion: vpnBridges.managementCredentialKeyVersion,
         enrolledAt: vpnBridges.managementEnrolledAt,
+        agentVersion: vpnBridges.agentVersion,
         capabilities: vpnBridges.agentCapabilities,
         capabilitiesCheckedAt: vpnBridges.agentCapabilitiesCheckedAt,
       })
@@ -101,6 +102,7 @@ export class PostgresBridgePollRepository implements BridgePollRepository {
       apiUrl: row.apiUrl,
       apiKey,
       enrolledAt: row.enrolledAt,
+      agentVersion: row.agentVersion,
       capabilities: row.capabilities,
       capabilitiesCheckedAt: row.capabilitiesCheckedAt,
     };

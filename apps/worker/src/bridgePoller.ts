@@ -26,6 +26,8 @@ export type BridgePollTarget = {
   /** The decrypted credential; null when it cannot be decrypted. */
   apiKey: string | null;
   enrolledAt: Date;
+  /** The last stored agent version; undefined when omitted by callers/tests. */
+  agentVersion?: string | null;
   /** The capabilities the agent last reported; null when never read. */
   capabilities: readonly string[] | null;
   /** When they were last read from `/v1/identity`; null when never. */
@@ -169,9 +171,14 @@ export const createBridgeAgentPoll = ({
       // Capabilities change only when the agent is replaced (an update adds
       // `update.v1`): re-read them when unknown, older than ten minutes or
       // while an update is outstanding, not on every poll.
+      const versionChanged =
+        outcome.kind === "ok" &&
+        target.agentVersion !== undefined &&
+        target.agentVersion !== outcome.agentVersion;
       const stale =
         !target.capabilities ||
         !target.capabilitiesCheckedAt ||
+        versionChanged ||
         startedAt.getTime() - target.capabilitiesCheckedAt.getTime() >=
           BRIDGE_CAPABILITIES_MAX_AGE_MS ||
         ((await isUpdateOutstanding?.(bridgeId)) ?? false);

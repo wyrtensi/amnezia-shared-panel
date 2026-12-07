@@ -184,6 +184,7 @@ export type CapacityStatus = {
 };
 
 export type NodeTransportAction =
+  | "download_wytunnel"
   | "stage_wytunnel"
   | "stop_frpc"
   | "start_frpc"
@@ -206,6 +207,15 @@ export type NodeTransportRequestPayload = {
   transportPort?: number;
   udpPoolStart?: number;
   poolMode?: boolean;
+  connectMode?: "forward" | "reverse" | "auto";
+  reverseTransportPort?: number;
+  poolSize?: number;
+  poolRotateIntervalSec?: number;
+  poolRotateDrainSec?: number;
+  autoPreferredDirection?: "forward" | "reverse";
+  autoFailoverDelaySec?: number;
+  autoFailback?: boolean;
+  autoFailbackProbeSec?: number;
   keepaliveSec?: number;
   handshakeMode?: "none" | "tls_client_hello" | "http_ws_upgrade" | "custom";
   handshakeSni?: string;
@@ -222,6 +232,7 @@ export type NodeTransportStatus = {
   id: string | null;
   action: NodeTransportAction | null;
   state: NodeTransportState;
+  capabilities?: string[];
   log: string;
   updatedAt: string | null;
   message: string | null;

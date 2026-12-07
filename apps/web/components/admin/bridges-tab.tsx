@@ -20,8 +20,10 @@ import {
   BRIDGE_DEFAULT_CONTROL_TCP_PORT,
   BRIDGE_DEFAULT_UDP_PORT_END,
   BRIDGE_DEFAULT_UDP_PORT_START,
+  BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT,
   type Bridge,
   type BridgeFrpsTlsStatus,
+  type BridgePanelDoorMode,
   type BridgeRouteTransport,
 } from "@amnezia/contracts";
 import { Badge } from "@/components/ui/badge";
@@ -474,16 +476,27 @@ function BridgePanelDnsDetails({ bridge, t }: { bridge: Bridge; t: Translate }) 
   const panelDns = bridge.panelDns;
   const state = panelDns?.state ?? "unconfigured";
   const hostname = panelDns?.hostname ?? bridge.panelDnsHostname ?? null;
+  const doorMode = bridge.panelDoorMode ?? bridge.panelDoorSetup?.mode ?? "direct";
+  const doorSetup = bridge.panelDoorSetup;
   return (
     <details
       className="rounded-md border px-2 py-1.5"
-      open={state === "https_unreachable" || state === "dns_mismatch"}
+      open={
+        state === "https_unreachable" ||
+        state === "dns_mismatch" ||
+        (doorSetup !== undefined && doorSetup.mode !== "direct")
+      }
     >
       <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-xs font-medium">
         <span>{t("bridge.panelDnsIpv4")}</span>
         <span className="flex items-center gap-1.5">
           {hostname ? (
             <span className="font-mono text-muted-foreground">{hostname}</span>
+          ) : null}
+          {doorMode !== "direct" ? (
+            <Badge variant="secondary" className="font-mono text-[10px]">
+              {doorMode} :{bridge.panelDoorLocalPort ?? BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT}
+            </Badge>
           ) : null}
           <Badge variant={PANEL_DNS_VARIANT[state]}>
             {t(`bridge.panelDns.state.${state}`)}
@@ -508,6 +521,22 @@ function BridgePanelDnsDetails({ bridge, t }: { bridge: Bridge; t: Translate }) 
         ) : null}
         <CommandBlock label={t("bridge.panelDnsIpv4")} command={bridge.publicIpv4} hideLabel />
         <p className="text-xs text-muted-foreground">{t("bridge.panelDnsIpv4Hint")}</p>
+        {doorSetup && doorSetup.mode !== "direct" ? (
+          <div className="space-y-2 rounded-md border bg-well/60 p-2">
+            <p className="text-xs font-medium">{t("bridge.panelDoor.setupTitle")}</p>
+            <p className="text-[11px] text-muted-foreground">{t("bridge.panelDoor.setupHint")}</p>
+            {doorSetup.tunnelCommand ? (
+              <CommandBlock
+                label={t("bridge.panelDoor.tunnelCmdLabel")}
+                command={doorSetup.tunnelCommand}
+              />
+            ) : null}
+            <CommandBlock
+              label={t("bridge.panelDoor.haproxySnippetLabel")}
+              command={doorSetup.haproxyBackendSnippet}
+            />
+          </div>
+        ) : null}
       </div>
     </details>
   );
@@ -1172,6 +1201,10 @@ function RenameBridgeDialog({
   const { t } = useT();
   const [name, setName] = React.useState("");
   const [panelDomain, setPanelDomain] = React.useState("");
+  const [panelDoorMode, setPanelDoorMode] = React.useState<BridgePanelDoorMode>("direct");
+  const [panelDoorLocalPort, setPanelDoorLocalPort] = React.useState(
+    BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT,
+  );
   const [defaultTransport, setDefaultTransport] =
     React.useState<BridgeRouteTransport>("frp_tcp");
   const [frpsEnabled, setFrpsEnabled] = React.useState(true);
@@ -1182,6 +1215,8 @@ function RenameBridgeDialog({
   React.useEffect(() => {
     setName(bridge?.name ?? "");
     setPanelDomain(bridge?.panelDnsHostname ?? bridge?.panelDns?.hostname ?? "");
+    setPanelDoorMode(bridge?.panelDoorMode ?? "direct");
+    setPanelDoorLocalPort(bridge?.panelDoorLocalPort ?? BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT);
     setDefaultTransport(bridge?.defaultTransport ?? "frp_tcp");
     setFrpsEnabled(bridge?.frpsEnabled ?? true);
     setApplyingFrps(false);
@@ -1222,7 +1257,7 @@ function RenameBridgeDialog({
         bridge.id,
         name.trim(),
         trimmedDomain ? trimmedDomain : null,
-        { defaultTransport, frpsEnabled },
+        { defaultTransport, frpsEnabled, panelDoorMode, panelDoorLocalPort },
       );
       toast.success(t("bridge.renamed"));
       onClose();
@@ -1262,6 +1297,41 @@ function RenameBridgeDialog({
               value={panelDomain}
               onChange={(event) => setPanelDomain(event.target.value)}
             />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>{t("bridge.panelDoor.modeLabel")}</Label>
+              <Select
+                value={panelDoorMode}
+                onValueChange={(value) => setPanelDoorMode(value as BridgePanelDoorMode)}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="direct">{t("bridge.panelDoor.mode.direct")}</SelectItem>
+                  <SelectItem value="auto">{t("bridge.panelDoor.mode.auto")}</SelectItem>
+                  <SelectItem value="tunnel">{t("bridge.panelDoor.mode.tunnel")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {panelDoorMode !== "direct" ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="bridge-edit-door-port">{t("bridge.panelDoor.localPort")}</Label>
+                <Input
+                  id="bridge-edit-door-port"
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  value={panelDoorLocalPort}
+                  onChange={(event) =>
+                    setPanelDoorLocalPort(
+                      Math.max(1024, Math.min(65535, Number(event.target.value) || 14443)),
+                    )
+                  }
+                />
+              </div>
+            ) : null}
           </div>
           <div className="space-y-1.5">
             <Label>{t("bridge.transport.defaultLabel")}</Label>

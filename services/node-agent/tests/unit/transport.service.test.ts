@@ -71,4 +71,60 @@ describe("TransportService", () => {
     expect(done.id).toBe(id);
     expect(done.message).toContain("staged on port 14100");
   });
+
+  it("advertises wytunnel.bidirectional.v1 capability, supports download_wytunnel, and validates bidirectional stage_wytunnel", async () => {
+    const svc = new TransportService({ spoolDir });
+    const st = await svc.getStatus();
+    expect(st.capabilities).toContain("wytunnel.bidirectional.v1");
+
+    const dl = await svc.requestTransport({
+      action: "download_wytunnel",
+      routeId: ROUTE_ID,
+      version: "v0.3.0",
+      repo: "wyrtensi/wytunnel",
+    });
+    expect(dl.action).toBe("download_wytunnel");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({ id: dl.id, action: "download_wytunnel", ok: true, message: "staged" }),
+    );
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wytunnel",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        remotePort: 41000,
+        transportPort: 14100,
+        udpPoolStart: 41000,
+        connectMode: "reverse",
+        poolSize: 0,
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+
+    const staged = await svc.requestTransport({
+      action: "stage_wytunnel",
+      routeId: ROUTE_ID,
+      bridgeIp: "198.51.100.10",
+      nodePrimaryIp: "203.0.113.20",
+      remotePort: 41000,
+      transportPort: 14100,
+      udpPoolStart: 41000,
+      poolMode: true,
+      connectMode: "auto",
+      reverseTransportPort: 14114,
+      poolSize: 10,
+      poolRotateIntervalSec: 2700,
+      poolRotateDrainSec: 5,
+      autoPreferredDirection: "forward",
+      autoFailoverDelaySec: 15,
+      autoFailback: true,
+      autoFailbackProbeSec: 120,
+      keepaliveSec: 25,
+      handshakeMode: "none",
+      version: "v0.3.0",
+    });
+    expect(staged.action).toBe("stage_wytunnel");
+  });
 });

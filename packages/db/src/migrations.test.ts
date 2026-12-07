@@ -601,3 +601,25 @@ describe("0073_bridge_wytunnel_and_key_notices", () => {
     expect(sql).toContain('ALTER TABLE "vpn_keys" ADD COLUMN "config_delivered_at" timestamp with time zone;');
   });
 });
+
+describe("0075_wytunnel_reverse_and_panel_door", () => {
+  const sql = readFileSync(
+    fileURLToPath(
+      new URL("../migrations/0075_wytunnel_reverse_and_panel_door.sql", import.meta.url),
+    ),
+    "utf8",
+  );
+
+  it("adds reverse_transport_port with partial unique index and bridge panel door columns", () => {
+    expect(sql).toContain('ALTER TABLE "vpn_bridge_routes" ADD COLUMN "reverse_transport_port" integer;');
+    expect(sql).toContain(
+      'CREATE UNIQUE INDEX "vpn_bridge_routes_bridge_reverse_port_uidx" ON "vpn_bridge_routes" ("bridge_id", "reverse_transport_port") WHERE "reverse_transport_port" IS NOT NULL AND "state" IN (\'draft\', \'active\', \'retiring\');',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "vpn_bridges" ADD COLUMN "panel_door_mode" text DEFAULT \'direct\' NOT NULL;',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "vpn_bridges" ADD COLUMN "panel_door_local_port" integer DEFAULT 14443 NOT NULL;',
+    );
+  });
+});

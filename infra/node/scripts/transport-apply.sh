@@ -117,6 +117,25 @@ fi
 log "transport-apply ${ID}: action=${ACTION} routeId=${ROUTE_ID}"
 
 case "$ACTION" in
+  download_wytunnel)
+    [ -f "${NODE_DIR}/scripts/install-wytunnel-node.sh" ] || fail_out "missing scripts/install-wytunnel-node.sh"
+    VERSION="$(json_string version)"
+    REPO="$(json_string repo)"
+    if [[ ! "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+      fail_out "invalid WyTunnel version"
+    fi
+    if [ -n "$REPO" ] && [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+      fail_out "invalid WyTunnel repo"
+    fi
+    cmd=(bash "${NODE_DIR}/scripts/install-wytunnel-node.sh" --download-only --version "$VERSION")
+    [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+    if ! "${cmd[@]}" >>"$LOG" 2>&1; then
+      tail_msg="$(tail -n 5 "$LOG" 2>/dev/null | tr '\n' ' ')"
+      fail_out "${tail_msg:-install-wytunnel-node.sh --download-only failed}"
+    fi
+    write_result true "WyTunnel node server ${VERSION} downloaded"
+    ;;
+
   stage_wytunnel)
     [ -f "${NODE_DIR}/scripts/install-wytunnel-node.sh" ] || fail_out "missing scripts/install-wytunnel-node.sh"
     BRIDGE_IP="$(json_string bridgeIp)"
@@ -125,6 +144,15 @@ case "$ACTION" in
     TRANSPORT_PORT="$(json_number transportPort)"
     UDP_POOL_START="$(json_number udpPoolStart)"
     POOL_MODE="$(json_bool poolMode)"
+    CONNECT_MODE="$(json_string connectMode)"
+    REVERSE_PORT="$(json_number reverseTransportPort)"
+    POOL_SIZE="$(json_number poolSize)"
+    ROTATE_INTERVAL="$(json_number poolRotateIntervalSec)"
+    ROTATE_DRAIN="$(json_number poolRotateDrainSec)"
+    AUTO_PREFERRED="$(json_string autoPreferredDirection)"
+    AUTO_FAILOVER_DELAY="$(json_number autoFailoverDelaySec)"
+    AUTO_FAILBACK="$(json_bool autoFailback)"
+    AUTO_FAILBACK_PROBE="$(json_number autoFailbackProbeSec)"
     KEEPALIVE="$(json_number keepaliveSec)"
     HANDSHAKE_MODE="$(json_string handshakeMode)"
     HANDSHAKE_SNI="$(json_string handshakeSni)"
@@ -181,6 +209,28 @@ case "$ACTION" in
     [ -n "$HANDSHAKE_DATA" ] && cmd+=(--handshake-packet-data "$HANDSHAKE_DATA")
     [ -n "$FEC_SPEC" ] && cmd+=(--fec "$FEC_SPEC")
     [ "$EBPF_ENABLED" = "false" ] && cmd+=(--no-ebpf)
+    if [ -n "$CONNECT_MODE" ] && [ "$CONNECT_MODE" != "forward" ]; then
+      if [ "$CONNECT_MODE" != "reverse" ] && [ "$CONNECT_MODE" != "auto" ]; then
+        fail_out "invalid connectMode"
+      fi
+      cmd+=(--connect-mode "$CONNECT_MODE")
+      if [ -n "$REVERSE_PORT" ]; then
+        is_port "$REVERSE_PORT" || fail_out "invalid reverseTransportPort"
+        cmd+=(--reverse-port "$REVERSE_PORT")
+      fi
+      [ -n "$POOL_SIZE" ] && cmd+=(--pool-size "$POOL_SIZE")
+      [ -n "$ROTATE_INTERVAL" ] && cmd+=(--pool-rotate-interval "$ROTATE_INTERVAL")
+      [ -n "$ROTATE_DRAIN" ] && cmd+=(--pool-rotate-drain "$ROTATE_DRAIN")
+      if [ -n "$AUTO_PREFERRED" ]; then
+        if [ "$AUTO_PREFERRED" != "forward" ] && [ "$AUTO_PREFERRED" != "reverse" ]; then
+          fail_out "invalid autoPreferredDirection"
+        fi
+        cmd+=(--auto-preferred "$AUTO_PREFERRED")
+      fi
+      [ -n "$AUTO_FAILOVER_DELAY" ] && cmd+=(--auto-failover-delay "$AUTO_FAILOVER_DELAY")
+      [ "$AUTO_FAILBACK" = "false" ] && cmd+=(--no-auto-failback)
+      [ -n "$AUTO_FAILBACK_PROBE" ] && cmd+=(--auto-failback-probe "$AUTO_FAILBACK_PROBE")
+    fi
     [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
     [ -n "$REPO" ] && cmd+=(--repo "$REPO")
 

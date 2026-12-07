@@ -13,7 +13,7 @@
 set -euo pipefail
 
 WYTUNNEL_REPO="${WYTUNNEL_REPO:-wyrtensi/wytunnel}"
-WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.2.0}"
+WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.3.0}"
 WYTUNNEL_SHA256="${WYTUNNEL_SHA256:-}"
 WYTUNNEL_BIN="${WYTUNNEL_BIN:-/usr/local/bin/wytunnel_client}"
 WYTUNNEL_OPT_DIR="${WYTUNNEL_OPT_DIR:-/opt/amnezia-wytunnel}"
@@ -40,8 +40,16 @@ HANDSHAKE_SNI=""
 HANDSHAKE_PATH=""
 HANDSHAKE_PACKET_DATA=""
 EBPF_ENABLED="true"
+CONNECT_MODE="forward"
+BRIDGE_IP=""
+REVERSE_PORT=""
+AUTO_PREFERRED="forward"
+AUTO_FAILOVER_DELAY=15
+AUTO_FAILBACK="true"
+AUTO_FAILBACK_PROBE=120
 WAN_IF=""
 BINARY_DIR=""
+VERSION_EXPLICIT=0
 DRY_RUN=0
 REMOVE=0
 DISABLE_FRPS=0
@@ -77,9 +85,17 @@ Options:
   --handshake-path <path>         Optional HTTP path for http_ws_upgrade (default: /ws)
   --handshake-packet-data <b64>   Base64 payload for custom handshake mode
   --no-ebpf                       Disable eBPF NIC offload in direct mode
+  --connect-mode <mode>           forward | reverse | auto (default: forward)
+  --bridge-ip <ipv4>              Optional explicit local bridge IPv4 override (auto-detected if omitted)
+  --reverse-port <port>           Inbound FakeTCP port on bridge for reverse/auto (default: transport-port)
+  --auto-preferred <dir>          Preferred direction in auto mode: forward | reverse (default: forward)
+  --auto-failover-delay <sec>     Seconds before reserve refills in auto mode (5..300; default: 15)
+  --auto-failback                 Enable canary failback in auto mode (default)
+  --no-auto-failback              Disable canary failback in auto mode
+  --auto-failback-probe <sec>     Base probe interval for canary failback (30..3600; default: 120)
   --wan-if <iface>                Override detected outbound WAN interface
   --repo <owner/repo>             GitHub repository for releases (default: wyrtensi/wytunnel)
-  --version <tag>                 WyTunnel release tag (default: v0.2.0)
+  --version <tag>                 WyTunnel release tag (default: v0.3.0)
   --sha256 <hex>                  Expected SHA-256 of release tarball (else fetched from SHA256SUMS)
   --binary-dir <dir>              Install wytunnel_client from local directory
   --download-only                 Stage & verify wytunnel_client binary without touching units
@@ -113,9 +129,17 @@ while [ "$#" -gt 0 ]; do
     --handshake-path) need_val "$@"; HANDSHAKE_PATH="$2"; shift 2 ;;
     --handshake-packet-data) need_val "$@"; HANDSHAKE_PACKET_DATA="$2"; shift 2 ;;
     --no-ebpf) EBPF_ENABLED="false"; shift ;;
+    --connect-mode) need_val "$@"; CONNECT_MODE="$2"; shift 2 ;;
+    --bridge-ip) need_val "$@"; BRIDGE_IP="$2"; shift 2 ;;
+    --reverse-port) need_val "$@"; REVERSE_PORT="$2"; shift 2 ;;
+    --auto-preferred) need_val "$@"; AUTO_PREFERRED="$2"; shift 2 ;;
+    --auto-failover-delay) need_val "$@"; AUTO_FAILOVER_DELAY="$2"; shift 2 ;;
+    --auto-failback) AUTO_FAILBACK="true"; shift ;;
+    --no-auto-failback) AUTO_FAILBACK="false"; shift ;;
+    --auto-failback-probe) need_val "$@"; AUTO_FAILBACK_PROBE="$2"; shift 2 ;;
     --wan-if) need_val "$@"; WAN_IF="$2"; shift 2 ;;
     --repo) need_val "$@"; WYTUNNEL_REPO="$2"; shift 2 ;;
-    --version) need_val "$@"; WYTUNNEL_VERSION="$2"; shift 2 ;;
+    --version) need_val "$@"; WYTUNNEL_VERSION="$2"; VERSION_EXPLICIT=1; shift 2 ;;
     --sha256) need_val "$@"; WYTUNNEL_SHA256="$2"; shift 2 ;;
     --binary-dir) need_val "$@"; BINARY_DIR="$2"; shift 2 ;;
     --download-only) DOWNLOAD_ONLY=1; shift ;;
@@ -232,6 +256,34 @@ if [ "$HANDSHAKE_MODE" = "custom" ] && [ -z "$HANDSHAKE_PACKET_DATA" ]; then
   echo "Error: --handshake-mode custom requires --handshake-packet-data" >&2
   exit 2
 fi
+if [ "$CONNECT_MODE" != "forward" ] && [ "$CONNECT_MODE" != "reverse" ] && [ "$CONNECT_MODE" != "auto" ]; then
+  echo "Error: --connect-mode must be 'forward', 'reverse', or 'auto'" >&2
+  exit 2
+fi
+if [ "$CONNECT_MODE" != "forward" ] && [ "$POOL_SIZE" -eq 0 ]; then
+  echo "Error: --connect-mode ${CONNECT_MODE} requires --pool-size >= 1" >&2
+  exit 2
+fi
+if [ -n "$BRIDGE_IP" ] && ! is_ipv4 "$BRIDGE_IP"; then
+  echo "Error: --bridge-ip must be a valid IPv4 address" >&2
+  exit 2
+fi
+if [ -n "$REVERSE_PORT" ] && ! is_port "$REVERSE_PORT"; then
+  echo "Error: --reverse-port must be 1..65535" >&2
+  exit 2
+fi
+if [ "$AUTO_PREFERRED" != "forward" ] && [ "$AUTO_PREFERRED" != "reverse" ]; then
+  echo "Error: --auto-preferred must be 'forward' or 'reverse'" >&2
+  exit 2
+fi
+if ! [[ "$AUTO_FAILOVER_DELAY" =~ ^[0-9]+$ ]] || [ "$AUTO_FAILOVER_DELAY" -lt 5 ] || [ "$AUTO_FAILOVER_DELAY" -gt 300 ]; then
+  echo "Error: --auto-failover-delay must be 5..300" >&2
+  exit 2
+fi
+if ! [[ "$AUTO_FAILBACK_PROBE" =~ ^[0-9]+$ ]] || [ "$AUTO_FAILBACK_PROBE" -lt 30 ] || [ "$AUTO_FAILBACK_PROBE" -gt 3600 ]; then
+  echo "Error: --auto-failback-probe must be 30..3600" >&2
+  exit 2
+fi
 if [[ ! "$WYTUNNEL_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
   echo "Error: --repo must be '<owner>/<repo>'" >&2
   exit 2
@@ -252,11 +304,34 @@ fi
 if [ -z "$TRANSPORT_PORT" ]; then
   TRANSPORT_PORT=$(( 14100 + SLOT ))
 fi
+if [ -z "$REVERSE_PORT" ]; then
+  REVERSE_PORT="$TRANSPORT_PORT"
+fi
 
 TUN_NAME="ptc-${SLOT}"
 TUN_LOCAL="10.250.${SLOT}.1"
 TUN_PEER="10.250.${SLOT}.2"
 
+BRIDGE_LOCAL_IP=""
+if [ -n "$BRIDGE_IP" ]; then
+  if [ "$DRY_RUN" -eq 0 ] && command -v ip >/dev/null 2>&1; then
+    if ! ip -4 -o addr show 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | grep -Fqx "$BRIDGE_IP"; then
+      echo "Error: explicit --bridge-ip ${BRIDGE_IP} is not assigned to any local interface" >&2
+      exit 2
+    fi
+  fi
+  BRIDGE_LOCAL_IP="$BRIDGE_IP"
+fi
+
+if command -v ip >/dev/null 2>&1; then
+  route_line="$(ip -4 route get "$NODE_IP" 2>/dev/null | head -n1 || true)"
+  if [ -z "$WAN_IF" ]; then
+    WAN_IF="$(printf '%s\n' "$route_line" | awk '{for(i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' || true)"
+  fi
+  if [ -z "$BRIDGE_LOCAL_IP" ]; then
+    BRIDGE_LOCAL_IP="$(printf '%s\n' "$route_line" | awk '{for(i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+  fi
+fi
 if [ -z "$WAN_IF" ]; then
   WAN_IF=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' || true)
   WAN_IF="${WAN_IF:-eth0}"
@@ -267,8 +342,19 @@ if [[ ! "$WAN_IF" =~ ^[A-Za-z0-9._:-]{1,32}$ ]]; then
 fi
 
 EXTRA_ARGS=""
+if [ "$CONNECT_MODE" = "forward" ] || [ "$CONNECT_MODE" = "auto" ]; then
+  EXTRA_ARGS="--remote ${NODE_IP}:${TRANSPORT_PORT}"
+fi
+if [ "$CONNECT_MODE" = "reverse" ]; then
+  EXTRA_ARGS="${EXTRA_ARGS} --connect-mode reverse --listen-port ${REVERSE_PORT} --allow-peer ${NODE_IP}"
+elif [ "$CONNECT_MODE" = "auto" ]; then
+  EXTRA_ARGS="${EXTRA_ARGS} --connect-mode auto --listen-port ${REVERSE_PORT} --allow-peer ${NODE_IP} --auto-preferred ${AUTO_PREFERRED} --auto-failover-delay ${AUTO_FAILOVER_DELAY} --auto-failback-probe ${AUTO_FAILBACK_PROBE}"
+  if [ "$AUTO_FAILBACK" = "false" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --no-auto-failback"
+  fi
+fi
 if [ "$POOL_SIZE" -gt 0 ]; then
-  EXTRA_ARGS="--pool-size ${POOL_SIZE} --pool-rotate-interval ${POOL_ROTATE_INTERVAL} --pool-rotate-drain ${POOL_ROTATE_DRAIN}"
+  EXTRA_ARGS="${EXTRA_ARGS} --pool-size ${POOL_SIZE} --pool-rotate-interval ${POOL_ROTATE_INTERVAL} --pool-rotate-drain ${POOL_ROTATE_DRAIN}"
 fi
 if [ "$KEEPALIVE_SEC" -gt 0 ]; then
   EXTRA_ARGS="${EXTRA_ARGS} --keepalive-time ${KEEPALIVE_SEC} --keepalive-interval 5 --keepalive-retries 3"
@@ -307,8 +393,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
   cat <<EOF
 [dry-run] WyTunnel bridge install plan
   route_id        = ${ROUTE_ID}
+  connect_mode    = ${CONNECT_MODE}
   listen_udp      = 0.0.0.0:${REMOTE_PORT}
   target_faketcp  = ${NODE_IP}:${TRANSPORT_PORT}
+  reverse_port    = ${REVERSE_PORT}
+  bridge_local_ip = ${BRIDGE_LOCAL_IP:-auto}
   tun             = ${TUN_NAME} (${TUN_LOCAL} <-> ${TUN_PEER})
   wan_if          = ${WAN_IF}
   pool_size       = ${POOL_SIZE}
@@ -354,7 +443,11 @@ install_binary() {
 
   if [ -n "$BINARY_DIR" ]; then
     [ -x "${BINARY_DIR}/wytunnel_client" ] || { echo "Error: missing executable ${BINARY_DIR}/wytunnel_client" >&2; exit 1; }
-    version_dir="${WYTUNNEL_OPT_DIR}/local"
+    if [ "$VERSION_EXPLICIT" -eq 1 ]; then
+      version_dir="${WYTUNNEL_OPT_DIR}/${WYTUNNEL_VERSION}"
+    else
+      version_dir="${WYTUNNEL_OPT_DIR}/local"
+    fi
     mkdir -p "$version_dir"
     target_bin="${version_dir}/wytunnel_client"
     if [ ! -f "$target_bin" ] || ! cmp -s "${BINARY_DIR}/wytunnel_client" "$target_bin"; then
@@ -362,6 +455,18 @@ install_binary() {
       install -m 0755 "${BINARY_DIR}/wytunnel_client" "$tmp_bin"
       mv -f "$tmp_bin" "$target_bin"
       BINARY_CHANGED=1
+    fi
+    if [ "$VERSION_EXPLICIT" -eq 1 ]; then
+      actual_sha="$(sha256sum "$target_bin" | awk '{print tolower($1)}')"
+      if [ -n "$WYTUNNEL_SHA256" ]; then
+        expected_sha="$(printf '%s' "$WYTUNNEL_SHA256" | tr 'A-F' 'a-f')"
+        if [ "$actual_sha" != "$expected_sha" ]; then
+          rm -f -- "$target_bin"
+          echo "Error: SHA-256 mismatch for local ${target_bin} (expected ${expected_sha}, got ${actual_sha})" >&2
+          exit 1
+        fi
+      fi
+      printf '%s\n' "$actual_sha" | atomic_write "${target_bin}.sha256" 0644
     fi
     return
   fi
@@ -493,69 +598,77 @@ UNIT_FILE="${SYSTEMD_DIR}/amnezia-wytunnel-client@.service"
 TMP_BACKUP="$(mktemp -d)"
 OLD_ENV_BAK="${TMP_BACKUP}/env"
 OLD_UNIT_BAK="${TMP_BACKUP}/unit"
-[ -f "$ENV_FILE" ] && cp -f "$ENV_FILE" "$OLD_ENV_BAK" || true
-[ -f "$UNIT_FILE" ] && cp -f "$UNIT_FILE" "$OLD_UNIT_BAK" || true
+if [ -f "$ENV_FILE" ]; then cp -f "$ENV_FILE" "$OLD_ENV_BAK" || true; fi
+if [ -f "$UNIT_FILE" ]; then cp -f "$UNIT_FILE" "$OLD_UNIT_BAK" || true; fi
 
 NEW_FW="${TMP_BACKUP}/fw.sh"
 cat >"$NEW_FW" <<'FWEOF'
 #!/usr/bin/env bash
 set -euo pipefail
-ACTION="${1:?up|down|meta}"
+ACTION="${1:?up|down|meta|prune}"
 if [ "$ACTION" = "meta" ]; then
   ROUTE_ID="${2:?}"
   RUN_DIR="${3:?}"
   REMOTE_PORT="${4:?}"
   TRANSPORT_PORT="${5:?}"
+  CONNECT_MODE="${6:-forward}"
+  REVERSE_PORT="${7:-$TRANSPORT_PORT}"
   mkdir -p "$RUN_DIR"
   tmp="$(mktemp "${RUN_DIR}/.client-${ROUTE_ID}.meta.json.XXXXXX")"
-  printf '{"remotePort":%s,"transportPort":%s,"startedAt":"%s"}\n' "$REMOTE_PORT" "$TRANSPORT_PORT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
+  printf '{"remotePort":%s,"transportPort":%s,"connectMode":"%s","reversePort":%s,"startedAt":"%s"}\n' \
+    "$REMOTE_PORT" "$TRANSPORT_PORT" "$CONNECT_MODE" "$REVERSE_PORT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "${RUN_DIR}/client-${ROUTE_ID}.meta.json"
   exit 0
 fi
-ROLE="${2:?bridge}"
-ROUTE_ID="${3:?}"
-COMMENT="amnezia-wt-${ROUTE_ID}"
-shift 3
-[ "$ROLE" = "bridge" ] || exit 0
-
-# One rule per line, for the 5 settings of a route. No field contains spaces.
-route_rules() {
-  local tun_if="$1" tun_peer="$2" peer_ip="$3" port="$4" wan_if="$5"
-  echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j MASQUERADE -m comment --comment ${COMMENT}"
-  echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --dport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
-  echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --sport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
-}
-
-del_rule() {
-  local table="$1"; shift
-  while iptables -w 5 -t "$table" -D "$@" 2>/dev/null; do :; done
-}
-
 if [ "$ACTION" = "prune" ]; then
-  # prune <old settings> <current settings>: removes the rules only the old
-  # settings use. A rule both use is never deleted, not even for a moment.
-  [ "$#" -eq 10 ] || exit 2
-  current="$(route_rules "${@:6:5}")"
-  while read -r rule; do
-    if ! grep -Fxq -e "$rule" <<<"$current"; then
-      read -ra args <<<"$rule"
-      del_rule "${args[@]}"
-    fi
-  done < <(route_rules "${@:1:5}")
+  # up/down already purges all route-tagged rules via --comment amnezia-wt-${ROUTE_ID}.
   exit 0
 fi
+ROLE="${2:?bridge}"
+ROUTE_ID="${3:?}"
+TUN_IF="${4:?}"
+TUN_PEER="${5:?}"
+PEER_IP="${6:?}"
+TRANSPORT_PORT="${7:?}"
+WAN_IF="${8:?}"
+CONNECT_MODE="${9:-forward}"
+REVERSE_PORT="${10:-$TRANSPORT_PORT}"
+BRIDGE_LOCAL_IP="${11:-}"
+COMMENT="amnezia-wt-${ROUTE_ID}"
 
-[ "$#" -eq 5 ] || exit 2
-while read -r rule; do
-  read -ra args <<<"$rule"
-  del_rule "${args[@]}"
-done < <(route_rules "$@")
-if [ "$ACTION" = "up" ]; then
-  while read -r rule; do
-    read -ra args <<<"$rule"
-    iptables -w 5 -t "${args[0]}" -I "${args[1]}" 1 "${args[@]:2}"
-  done < <(route_rules "$@")
+purge_comment_rules() {
+  local table="$1" line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    # Convert `-A CHAIN ...` from iptables-save into `-D CHAIN ...`
+    eval "iptables -w 5 -t \"$table\" ${line/-A /-D }" 2>/dev/null || true
+  done < <(iptables-save -t "$table" 2>/dev/null | grep -E -- "-A (PREROUTING|POSTROUTING|FORWARD) .*--comment \"?${COMMENT}\"?" || true)
+}
+
+if [ "$ROLE" = "bridge" ]; then
+  purge_comment_rules nat
+  purge_comment_rules filter
+  if [ "$ACTION" = "up" ]; then
+    if [ "$CONNECT_MODE" = "forward" ] || [ "$CONNECT_MODE" = "auto" ]; then
+      if [ -n "$BRIDGE_LOCAL_IP" ]; then
+        iptables -w 5 -t nat -I POSTROUTING 1 -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -o "$WAN_IF" -j SNAT --to-source "$BRIDGE_LOCAL_IP" -m comment --comment "$COMMENT"
+      else
+        iptables -w 5 -t nat -I POSTROUTING 1 -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -o "$WAN_IF" -j MASQUERADE -m comment --comment "$COMMENT"
+      fi
+      iptables -w 5 -I FORWARD 1 -i "$TUN_IF" -o "$WAN_IF" -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -p tcp --dport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
+      iptables -w 5 -I FORWARD 1 -i "$WAN_IF" -o "$TUN_IF" -s "${PEER_IP}/32" -d "${TUN_PEER}/32" -p tcp --sport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
+    fi
+    if [ "$CONNECT_MODE" = "reverse" ] || [ "$CONNECT_MODE" = "auto" ]; then
+      if [ -n "$BRIDGE_LOCAL_IP" ]; then
+        iptables -w 5 -t nat -I PREROUTING 1 -i "$WAN_IF" -s "${PEER_IP}/32" -d "${BRIDGE_LOCAL_IP}/32" -p tcp --dport "$REVERSE_PORT" -j DNAT --to-destination "${TUN_PEER}:${REVERSE_PORT}" -m comment --comment "$COMMENT"
+      else
+        iptables -w 5 -t nat -I PREROUTING 1 -i "$WAN_IF" -s "${PEER_IP}/32" -p tcp --dport "$REVERSE_PORT" -j DNAT --to-destination "${TUN_PEER}:${REVERSE_PORT}" -m comment --comment "$COMMENT"
+      fi
+      iptables -w 5 -I FORWARD 1 -i "$WAN_IF" -o "$TUN_IF" -s "${PEER_IP}/32" -d "${TUN_PEER}/32" -p tcp --dport "$REVERSE_PORT" -j ACCEPT -m comment --comment "$COMMENT"
+      iptables -w 5 -I FORWARD 1 -i "$TUN_IF" -o "$WAN_IF" -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -p tcp --sport "$REVERSE_PORT" -j ACCEPT -m comment --comment "$COMMENT"
+    fi
+  fi
 fi
 FWEOF
 
@@ -572,10 +685,10 @@ Type=simple
 EnvironmentFile=${ETC_DIR}/%i.env
 RuntimeDirectory=amnezia-wytunnel
 RuntimeDirectoryPreserve=yes
-ExecStartPre=${FW_HELPER} up bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF}
-ExecStartPre=${FW_HELPER} meta %i ${RUN_DIR} \${REMOTE_PORT} \${TRANSPORT_PORT}
-ExecStart=${WYTUNNEL_BIN} --local 0.0.0.0:\${REMOTE_PORT} --remote \${NODE_IP}:\${TRANSPORT_PORT} --tun \${TUN_NAME} --tun-local \${TUN_LOCAL} --tun-peer \${TUN_PEER} --ipv4-only --metrics-listen ${RUN_DIR}/client-%i.sock \$EXTRA_ARGS
-ExecStopPost=-${FW_HELPER} down bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF}
+ExecStartPre=${FW_HELPER} up bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${CONNECT_MODE} \${REVERSE_PORT} \${BRIDGE_LOCAL_IP}
+ExecStartPre=${FW_HELPER} meta %i ${RUN_DIR} \${REMOTE_PORT} \${TRANSPORT_PORT} \${CONNECT_MODE} \${REVERSE_PORT}
+ExecStart=${WYTUNNEL_BIN} --local 0.0.0.0:\${REMOTE_PORT} --tun \${TUN_NAME} --tun-local \${TUN_LOCAL} --tun-peer \${TUN_PEER} --ipv4-only --metrics-listen ${RUN_DIR}/client-%i.sock \$EXTRA_ARGS
+ExecStopPost=-${FW_HELPER} down bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${CONNECT_MODE} \${REVERSE_PORT} \${BRIDGE_LOCAL_IP}
 ExecStopPost=-/bin/rm -f ${RUN_DIR}/client-%i.sock ${RUN_DIR}/client-%i.meta.json
 Restart=always
 RestartSec=2
@@ -592,6 +705,9 @@ ROUTE_ID=${ROUTE_ID}
 NODE_IP=${NODE_IP}
 REMOTE_PORT=${REMOTE_PORT}
 TRANSPORT_PORT=${TRANSPORT_PORT}
+CONNECT_MODE=${CONNECT_MODE}
+REVERSE_PORT=${REVERSE_PORT}
+BRIDGE_LOCAL_IP=${BRIDGE_LOCAL_IP}
 TUN_NAME=${TUN_NAME}
 TUN_LOCAL=${TUN_LOCAL}
 TUN_PEER=${TUN_PEER}
@@ -632,11 +748,11 @@ prune_rules() {
 
 rollback_bridge_route() {
   echo "Error: WyTunnel route ${ROUTE_ID} failed health verification; rolling back..." >&2
-  [ -f "$OLD_ENV_BAK" ] && atomic_write "$ENV_FILE" 0640 <"$OLD_ENV_BAK" || true
-  [ -f "$OLD_UNIT_BAK" ] && atomic_write "$UNIT_FILE" 0644 <"$OLD_UNIT_BAK" || true
+  if [ -f "$OLD_ENV_BAK" ]; then atomic_write "$ENV_FILE" 0640 <"$OLD_ENV_BAK" || true; fi
+  if [ -f "$OLD_UNIT_BAK" ]; then atomic_write "$UNIT_FILE" 0644 <"$OLD_UNIT_BAK" || true; fi
   if [ "$BINARY_CHANGED" -eq 1 ] && [ -n "$PREV_BIN_TARGET" ] && [ -e "$PREV_BIN_TARGET" ]; then
     tmp_link="$(mktemp "$(dirname -- "$WYTUNNEL_BIN")/.wytunnel_client.link.XXXXXX")"
-    ln -sf "$PREV_BIN_TARGET" "$tmp_link" && mv -Tf "$tmp_link" "$WYTUNNEL_BIN" || true
+    if ln -sf "$PREV_BIN_TARGET" "$tmp_link"; then mv -Tf "$tmp_link" "$WYTUNNEL_BIN" || true; fi
   fi
   systemctl daemon-reload || true
   if [ -f "$OLD_ENV_BAK" ]; then
@@ -653,6 +769,14 @@ rollback_bridge_route() {
 }
 
 if [ "$CONFIG_CHANGED" -eq 1 ] || [ "$BINARY_CHANGED" -eq 1 ] || ! systemctl is-active --quiet "$SERVICE_NAME" || ! runs_target_binary "$SERVICE_NAME"; then
+  # Verify inbound TCP REVERSE_PORT is not owned by another host service (e.g. sshd, haproxy, frps)
+  if { [ "$CONNECT_MODE" = "reverse" ] || [ "$CONNECT_MODE" = "auto" ]; } && command -v ss >/dev/null 2>&1; then
+    tcp_holders="$(ss -Htlpn "sport = :${REVERSE_PORT}" 2>/dev/null || true)"
+    if [ -n "$tcp_holders" ] && ! printf '%s' "$tcp_holders" | grep -Fq 'wytunnel_client'; then
+      echo "Error: reverse FakeTCP port ${REVERSE_PORT}/tcp is already in use on bridge host: ${tcp_holders}" >&2
+      rollback_bridge_route
+    fi
+  fi
   # Wait briefly for a stopping listener (e.g. frps releasing REMOTE_PORT after stop_frpc)
   if command -v ss >/dev/null 2>&1; then
     for _ in $(seq 1 25); do

@@ -394,8 +394,15 @@ mkdir -p "$UNIT_DIR"
   die 65 E_UPDATER "enabling $UPDATER_UNIT.path failed; the agent runs, but the panel cannot update it (inspect: systemctl status $UPDATER_UNIT.path)"
 if [ -f "$TRANSPORT_SCRIPT" ] && [ -f "$HERE/systemd/$TRANSPORT_UNIT.service" ] && [ -f "$HERE/systemd/$TRANSPORT_UNIT.path" ]; then
   if bash -n "$TRANSPORT_SCRIPT" 2>/dev/null; then
-    render_unit "$TRANSPORT_UNIT.service" && render_unit "$TRANSPORT_UNIT.path" &&
-      systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now "$TRANSPORT_UNIT.path" >/dev/null 2>&1 || true
+    if render_unit "$TRANSPORT_UNIT.service" && render_unit "$TRANSPORT_UNIT.path" &&
+       systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now "$TRANSPORT_UNIT.path" >/dev/null 2>&1; then
+      TMP_READY="$(mktemp "$TRANSPORT_SPOOL_DIR/results/.applier-ready.XXXXXX")"
+      if printf 'ready\n' >"$TMP_READY" && chmod 0644 "$TMP_READY"; then
+        mv -f "$TMP_READY" "$TRANSPORT_SPOOL_DIR/results/.applier-ready" || rm -f -- "$TMP_READY"
+      else
+        rm -f -- "$TMP_READY"
+      fi
+    fi
   fi
 fi
 

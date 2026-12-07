@@ -7,6 +7,8 @@ import {
   bridgeRouteTelemetrySchema,
   bridgeTrafficTodaySchema,
   publicIpv4Schema,
+  wytunnelAutoDirectionSchema,
+  wytunnelConnectModeSchema,
   wytunnelFecConfigSchema,
   wytunnelHandshakeModeSchema,
   type BridgeMetrics,
@@ -27,6 +29,8 @@ export const BRIDGE_AGENT_STATUS_CAPABILITY = "status.v1";
 export const BRIDGE_AGENT_WYTUNNEL_CAPABILITY = "wytunnel.v1";
 /** Capability reported by bridge-agents that accept host transport/frps operations via spool. */
 export const BRIDGE_AGENT_TRANSPORT_CAPABILITY = "transport.v1";
+/** Capability reported by bridge-agents and node-agents supporting bidirectional WyTunnel (`reverse`/`auto`). */
+export const BRIDGE_AGENT_WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
 
 const wytunnelReleaseTagSchema = z.string().regex(/^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/);
 const wytunnelRepoSchema = z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/);
@@ -56,6 +60,13 @@ export const bridgeAgentTransportApplyRequestSchema = z.strictObject({
   handshakePacketData: z.string().min(2).max(808).optional(),
   fec: wytunnelFecConfigSchema.nullable().optional(),
   ebpfEnabled: z.boolean().optional(),
+  connectMode: wytunnelConnectModeSchema.optional(),
+  bridgeIp: publicIpv4Schema.optional(),
+  reverseTransportPort: z.int().min(1).max(65_535).optional(),
+  autoPreferredDirection: wytunnelAutoDirectionSchema.optional(),
+  autoFailoverDelaySec: z.int().min(5).max(300).optional(),
+  autoFailback: z.boolean().optional(),
+  autoFailbackProbeSec: z.int().min(30).max(3600).optional(),
   version: wytunnelReleaseTagSchema.optional(),
   repo: wytunnelRepoSchema.optional(),
 });

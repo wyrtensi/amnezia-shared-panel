@@ -30,7 +30,10 @@ const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
 const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
 const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
+const NODE_TRANSPORT_CAPABILITIES = ["wytunnel.bidirectional.v1"] as const;
+
 const VALID_ACTIONS = new Set<NodeTransportAction>([
+  "download_wytunnel",
   "stage_wytunnel",
   "stop_frpc",
   "start_frpc",
@@ -124,6 +127,7 @@ export class TransportService {
         id: null,
         action: null,
         state: "idle",
+        capabilities: [],
         log: "",
         updatedAt: null,
         message: null,
@@ -163,7 +167,15 @@ export class TransportService {
       updatedAt = result.finishedAt ?? null;
     }
 
-    return { id, action, state, log, updatedAt, message };
+    return {
+      id,
+      action,
+      state,
+      capabilities: [...NODE_TRANSPORT_CAPABILITIES],
+      log,
+      updatedAt,
+      message,
+    };
   }
 
   private validatePayload(payload: NodeTransportRequestPayload): void {
@@ -176,6 +188,16 @@ export class TransportService {
       throw invalid();
     }
 
+    if (payload.action === "download_wytunnel") {
+      if (!payload.version || !VERSION_RE.test(payload.version)) {
+        throw invalid();
+      }
+      if (payload.repo !== undefined && !REPO_RE.test(payload.repo)) {
+        throw invalid();
+      }
+      return;
+    }
+
     if (payload.action === "stage_wytunnel") {
       if (
         !isIpv4(payload.bridgeIp) ||
@@ -183,6 +205,69 @@ export class TransportService {
         !isPort(payload.remotePort) ||
         !isPort(payload.transportPort) ||
         !isPort(payload.udpPoolStart)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.connectMode !== undefined &&
+        !["forward", "reverse", "auto"].includes(payload.connectMode)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.reverseTransportPort !== undefined &&
+        !isPort(payload.reverseTransportPort)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.poolSize !== undefined &&
+        (!Number.isInteger(payload.poolSize) || payload.poolSize < 0 || payload.poolSize > 64)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.connectMode &&
+        payload.connectMode !== "forward" &&
+        (payload.poolSize === undefined || payload.poolSize < 1 || payload.poolMode === false)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.poolRotateIntervalSec !== undefined &&
+        (!Number.isInteger(payload.poolRotateIntervalSec) ||
+          (payload.poolRotateIntervalSec !== 0 &&
+            (payload.poolRotateIntervalSec < 60 || payload.poolRotateIntervalSec > 86_400)))
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.poolRotateDrainSec !== undefined &&
+        (!Number.isInteger(payload.poolRotateDrainSec) ||
+          payload.poolRotateDrainSec < 1 ||
+          payload.poolRotateDrainSec > 60)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.autoPreferredDirection !== undefined &&
+        !["forward", "reverse"].includes(payload.autoPreferredDirection)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.autoFailoverDelaySec !== undefined &&
+        (!Number.isInteger(payload.autoFailoverDelaySec) ||
+          payload.autoFailoverDelaySec < 5 ||
+          payload.autoFailoverDelaySec > 300)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.autoFailbackProbeSec !== undefined &&
+        (!Number.isInteger(payload.autoFailbackProbeSec) ||
+          payload.autoFailbackProbeSec < 30 ||
+          payload.autoFailbackProbeSec > 3600)
       ) {
         throw invalid();
       }

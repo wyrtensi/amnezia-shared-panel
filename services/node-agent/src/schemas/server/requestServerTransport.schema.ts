@@ -14,7 +14,14 @@ export const requestServerTransportSchema = {
     properties: {
       action: {
         type: "string",
-        enum: ["stage_wytunnel", "stop_frpc", "start_frpc", "stop_wytunnel", "stop_all"],
+        enum: [
+          "download_wytunnel",
+          "stage_wytunnel",
+          "stop_frpc",
+          "start_frpc",
+          "stop_wytunnel",
+          "stop_all",
+        ],
       },
       routeId: { type: "string", format: "uuid" },
       bridgeIp: { type: "string" },
@@ -23,6 +30,15 @@ export const requestServerTransportSchema = {
       transportPort: { type: "integer", minimum: 1, maximum: 65535 },
       udpPoolStart: { type: "integer", minimum: 1, maximum: 65535 },
       poolMode: { type: "boolean" },
+      connectMode: { type: "string", enum: ["forward", "reverse", "auto"] },
+      reverseTransportPort: { type: "integer", minimum: 1, maximum: 65535 },
+      poolSize: { type: "integer", minimum: 0, maximum: 64 },
+      poolRotateIntervalSec: { type: "integer", minimum: 0, maximum: 86400 },
+      poolRotateDrainSec: { type: "integer", minimum: 1, maximum: 60 },
+      autoPreferredDirection: { type: "string", enum: ["forward", "reverse"] },
+      autoFailoverDelaySec: { type: "integer", minimum: 5, maximum: 300 },
+      autoFailback: { type: "boolean" },
+      autoFailbackProbeSec: { type: "integer", minimum: 30, maximum: 3600 },
       keepaliveSec: { type: "integer", minimum: 0, maximum: 300 },
       handshakeMode: {
         type: "string",

@@ -12,11 +12,20 @@ export const getServerTransportSchema = {
       required: ["available", "id", "action", "state", "log", "updatedAt", "message"],
       properties: {
         available: { type: "boolean" },
+        capabilities: { type: "array", items: { type: "string" } },
         id: { type: "string", nullable: true },
         action: {
           type: "string",
           nullable: true,
-          enum: ["stage_wytunnel", "stop_frpc", "start_frpc", "stop_wytunnel", "stop_all", null],
+          enum: [
+            "download_wytunnel",
+            "stage_wytunnel",
+            "stop_frpc",
+            "start_frpc",
+            "stop_wytunnel",
+            "stop_all",
+            null,
+          ],
         },
         state: {
           type: "string",

@@ -4,6 +4,8 @@ import * as React from "react";
 import { SlidersHorizontal, Zap } from "lucide-react";
 import { toast } from "sonner";
 import {
+  BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
+  BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
   BRIDGE_WYTUNNEL_DEFAULT_ROTATE_DRAIN_SEC,
@@ -13,6 +15,8 @@ import {
   type ApplyBridgeRouteTransportResult,
   type BridgeRouteTelemetry,
   type BridgeRouteTransport,
+  type WytunnelAutoDirection,
+  type WytunnelConnectMode,
   type WytunnelHandshakeMode,
   type WytunnelTransportConfig,
 } from "@amnezia/contracts";
@@ -45,6 +49,7 @@ import { cn } from "@/lib/utils";
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
 const POOL_PRESETS = [0, 4, 8, 10, 16] as const;
+const FAILOVER_DELAY_PRESETS = [5, 15, 30, 60] as const;
 const ROTATE_PRESETS = [
   { labelKey: "bridge.wytunnel.rotateOff", sec: 0 },
   { label: "15m", sec: 900 },
@@ -52,6 +57,15 @@ const ROTATE_PRESETS = [
   { label: "45m", sec: 2700 },
   { label: "60m", sec: 3600 },
 ] as const;
+
+/** Enforce pool mode (`poolSize >= 1`) whenever `reverse` or `auto` is chosen. */
+export const normalizePoolSizeForConnectMode = (
+  mode: WytunnelConnectMode,
+  currentPoolSize: number,
+): number =>
+  mode !== "forward" && currentPoolSize === 0
+    ? BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE
+    : currentPoolSize;
 
 export type EditableRouteTransportTarget = {
   id: string;
@@ -89,6 +103,28 @@ export function BridgeRouteTransportStrip({
     );
   }
   const cfg = normalizeWytunnelTransportConfig(transportConfig);
+  const connectMode = telemetry?.connectMode ?? cfg.connectMode;
+  const modeShort =
+    connectMode === "reverse" ? "rev" : connectMode === "auto" ? "auto" : null;
+  const fwdHealthy = telemetry?.forwardHealthyStreams;
+  const revHealthy = telemetry?.reverseHealthyStreams;
+  const dirCounts =
+    fwdHealthy !== undefined || revHealthy !== undefined
+      ? (() => {
+          const f = fwdHealthy ?? 0;
+          const r = revHealthy ?? 0;
+          if (f > 0 && r > 0) return `(${f}→ ${r}←)`;
+          if (r > 0) return `(${r}←)`;
+          if (f > 0 && connectMode !== "forward") return `(${f}→)`;
+          return null;
+        })()
+      : null;
+  const onReserveDirection =
+    connectMode === "auto" &&
+    telemetry?.activeDirection != null &&
+    telemetry.activeDirection !== "none" &&
+    telemetry.activeDirection !== "mixed" &&
+    telemetry.activeDirection !== cfg.autoPreferredDirection;
   const poolHealth =
     telemetry?.mode === "pool" && telemetry.targetStreams !== undefined
       ? `${telemetry.healthyStreams ?? 0}/${telemetry.targetStreams}`
@@ -104,10 +140,21 @@ export function BridgeRouteTransportStrip({
         <Zap className="size-3 text-primary" />
         WyTunnel
         {transportPort ? ` :${transportPort}` : ""}
+        {modeShort ? ` · ${modeShort}` : ""}
         {" · "}
         {poolHealth}
+        {dirCounts ? ` ${dirCounts}` : ""}
         {rtt ? ` · ${rtt}` : ""}
       </Badge>
+      {onReserveDirection ? (
+        <Badge
+          variant="warning"
+          className="font-mono text-[10px]"
+          title={t("bridge.wytunnel.reserveDirectionHint")}
+        >
+          {t("bridge.wytunnel.reserveDirectionBadge")}
+        </Badge>
+      ) : null}
       {outdated && telemetry?.version && latestWytunnelVersion ? (
         <Badge
           variant="warning"
@@ -131,6 +178,14 @@ export function BridgeRouteTransportStrip({
           title={t("bridge.wytunnel.failovers")}
         >
           fo {telemetry.failoversTotal}
+        </span>
+      ) : null}
+      {telemetry?.failbacksTotal ? (
+        <span
+          className="text-[11px] text-muted-foreground tabular"
+          title={t("bridge.wytunnel.failbacks")}
+        >
+          fb {telemetry.failbacksTotal}
         </span>
       ) : null}
     </span>
@@ -157,6 +212,17 @@ export function BridgeTransportDialog({
   const { t } = useT();
   const [transport, setTransport] = React.useState<BridgeRouteTransport>("wytunnel");
   const [transportPort, setTransportPort] = React.useState("");
+  const [connectMode, setConnectMode] = React.useState<WytunnelConnectMode>("forward");
+  const [autoPreferredDirection, setAutoPreferredDirection] =
+    React.useState<WytunnelAutoDirection>("forward");
+  const [autoFailoverDelaySec, setAutoFailoverDelaySec] = React.useState(
+    BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
+  );
+  const [autoFailback, setAutoFailback] = React.useState(true);
+  const [autoFailbackProbeSec, setAutoFailbackProbeSec] = React.useState(
+    BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
+  );
+  const [reverseTransportPort, setReverseTransportPort] = React.useState("");
   const [poolSize, setPoolSize] = React.useState(BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE);
   const [rotateIntervalSec, setRotateIntervalSec] = React.useState(
     BRIDGE_WYTUNNEL_DEFAULT_ROTATE_INTERVAL_SEC,
@@ -184,6 +250,12 @@ export function BridgeTransportDialog({
     const cfg = normalizeWytunnelTransportConfig(route.transportConfig);
     setTransport(route.transport ?? "frp_tcp");
     setTransportPort(route.transportPort ? String(route.transportPort) : "");
+    setConnectMode(cfg.connectMode);
+    setAutoPreferredDirection(cfg.autoPreferredDirection);
+    setAutoFailoverDelaySec(cfg.autoFailoverDelaySec);
+    setAutoFailback(cfg.autoFailback);
+    setAutoFailbackProbeSec(cfg.autoFailbackProbeSec);
+    setReverseTransportPort(cfg.reverseTransportPort ? String(cfg.reverseTransportPort) : "");
     setPoolSize(cfg.poolSize);
     setRotateIntervalSec(cfg.poolRotateIntervalSec);
     setRotateDrainSec(cfg.poolRotateDrainSec);
@@ -224,6 +296,9 @@ export function BridgeTransportDialog({
               return k && m ? { k, m } : null;
             })();
       const parsedPort = transportPort.trim() === "" ? null : Number(transportPort);
+      const parsedReversePort =
+        reverseTransportPort.trim() === "" ? null : Number(reverseTransportPort);
+      const effectivePoolSize = normalizePoolSizeForConnectMode(connectMode, poolSize);
       const trimmedTargetIp = nodeTargetIp.trim();
       await updateRouteTransport(request, route.id, {
         transport,
@@ -231,7 +306,13 @@ export function BridgeTransportDialog({
           ? {
               transportPort: parsedPort,
               transportConfig: {
-                poolSize,
+                connectMode,
+                autoPreferredDirection,
+                autoFailoverDelaySec,
+                autoFailback,
+                autoFailbackProbeSec,
+                reverseTransportPort: connectMode === "forward" ? null : parsedReversePort,
+                poolSize: effectivePoolSize,
                 poolRotateIntervalSec: rotateIntervalSec,
                 poolRotateDrainSec: rotateDrainSec,
                 keepaliveSec,
@@ -361,33 +442,147 @@ export function BridgeTransportDialog({
           {transport === "wytunnel" ? (
             <div className="space-y-4 rounded-lg border bg-well p-3">
               <div className="space-y-2">
+                <Label>{t("bridge.wytunnel.connectMode")}</Label>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(["forward", "reverse", "auto"] as const).map((modeOption) => (
+                    <button
+                      key={modeOption}
+                      type="button"
+                      onClick={() => {
+                        setConnectMode(modeOption);
+                        setPoolSize((prev) => normalizePoolSizeForConnectMode(modeOption, prev));
+                      }}
+                      className={cn(
+                        "flex flex-col gap-0.5 rounded-md border p-2 text-left transition-colors",
+                        connectMode === modeOption
+                          ? "border-primary bg-primary/[0.08] ring-1 ring-primary/40"
+                          : "border-border bg-card hover:bg-accent/40",
+                      )}
+                    >
+                      <span className="text-xs font-medium">
+                        {t(`bridge.wytunnel.mode.${modeOption}`)}
+                      </span>
+                      <span className="text-[11px] leading-snug text-muted-foreground">
+                        {t(`bridge.wytunnel.mode.${modeOption}Desc`)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {connectMode === "auto" ? (
+                <div className="space-y-3 rounded-md border bg-card p-2.5">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">{t("bridge.wytunnel.autoPreferred")}</Label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(["forward", "reverse"] as const).map((dir) => (
+                        <button
+                          key={dir}
+                          type="button"
+                          onClick={() => setAutoPreferredDirection(dir)}
+                          className={cn(
+                            "rounded border px-2 py-1 text-xs transition-colors",
+                            autoPreferredDirection === dir
+                              ? "border-primary bg-primary/10 font-medium text-primary"
+                              : "border-border bg-card text-muted-foreground hover:bg-accent",
+                          )}
+                        >
+                          {t(
+                            dir === "forward"
+                              ? "bridge.wytunnel.autoPreferredForward"
+                              : "bridge.wytunnel.autoPreferredReverse",
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label htmlFor="wt-failover-delay" className="text-xs">
+                        {t("bridge.wytunnel.autoFailoverDelay")}
+                      </Label>
+                      <div className="flex flex-wrap gap-1">
+                        {FAILOVER_DELAY_PRESETS.map((sec) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            onClick={() => setAutoFailoverDelaySec(sec)}
+                            className={cn(
+                              "rounded border px-2 py-0.5 font-mono text-xs transition-colors",
+                              autoFailoverDelaySec === sec
+                                ? "border-primary bg-primary/10 text-primary"
+                                : "border-border bg-card text-muted-foreground hover:bg-accent",
+                            )}
+                          >
+                            {sec}s
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <Input
+                      id="wt-failover-delay"
+                      type="number"
+                      min={5}
+                      max={300}
+                      className="h-8 text-xs"
+                      value={autoFailoverDelaySec}
+                      onChange={(e) =>
+                        setAutoFailoverDelaySec(
+                          Math.max(5, Math.min(300, Number(e.target.value) || 15)),
+                        )
+                      }
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      {t("bridge.wytunnel.autoFailoverDelayHint")}
+                    </p>
+                  </div>
+                  <label className="flex items-start justify-between gap-2 text-xs">
+                    <span className="space-y-0.5">
+                      <span className="block font-medium">{t("bridge.wytunnel.autoFailback")}</span>
+                      <span className="block text-[11px] text-muted-foreground">
+                        {t("bridge.wytunnel.autoFailbackHint")}
+                      </span>
+                    </span>
+                    <Switch checked={autoFailback} onCheckedChange={setAutoFailback} />
+                  </label>
+                </div>
+              ) : null}
+
+              <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Label htmlFor="wt-pool-size">{t("bridge.wytunnel.poolSize")}</Label>
                   <div className="flex flex-wrap gap-1">
-                    {POOL_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setPoolSize(preset)}
-                        className={cn(
-                          "rounded border px-2 py-0.5 font-mono text-xs transition-colors",
-                          poolSize === preset
-                            ? "border-primary bg-primary/10 text-primary"
-                            : "border-border bg-card text-muted-foreground hover:bg-accent",
-                        )}
-                      >
-                        {preset === 0 ? t("bridge.wytunnel.directMode") : preset}
-                      </button>
-                    ))}
+                    {POOL_PRESETS.map((preset) => {
+                      const disabled = preset === 0 && connectMode !== "forward";
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => setPoolSize(preset)}
+                          className={cn(
+                            "rounded border px-2 py-0.5 font-mono text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                            poolSize === preset
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-card text-muted-foreground hover:bg-accent",
+                          )}
+                        >
+                          {preset === 0 ? t("bridge.wytunnel.directMode") : preset}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
                 <Input
                   id="wt-pool-size"
                   type="number"
-                  min={0}
+                  min={connectMode === "forward" ? 0 : 1}
                   max={64}
                   value={poolSize}
-                  onChange={(e) => setPoolSize(Math.max(0, Math.min(64, Number(e.target.value) || 0)))}
+                  onChange={(e) => {
+                    const minPool = connectMode === "forward" ? 0 : 1;
+                    setPoolSize(Math.max(minPool, Math.min(64, Number(e.target.value) || minPool)));
+                  }}
                 />
                 <p className="text-xs text-muted-foreground">
                   {t("bridge.wytunnel.poolSizeHint")}
@@ -469,6 +664,44 @@ export function BridgeTransportDialog({
                       />
                     </div>
                   </div>
+
+                  {connectMode !== "forward" ? (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="wt-reverse-port" className="text-xs">
+                          {t("bridge.wytunnel.reversePort")}
+                        </Label>
+                        <Input
+                          id="wt-reverse-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          placeholder={t("bridge.wytunnel.reversePortAuto")}
+                          value={reverseTransportPort}
+                          onChange={(e) => setReverseTransportPort(e.target.value)}
+                        />
+                      </div>
+                      {connectMode === "auto" ? (
+                        <div className="space-y-1">
+                          <Label htmlFor="wt-failback-probe" className="text-xs">
+                            {t("bridge.wytunnel.autoFailbackProbe")}
+                          </Label>
+                          <Input
+                            id="wt-failback-probe"
+                            type="number"
+                            min={30}
+                            max={3600}
+                            value={autoFailbackProbeSec}
+                            onChange={(e) =>
+                              setAutoFailbackProbeSec(
+                                Math.max(30, Math.min(3600, Number(e.target.value) || 120)),
+                              )
+                            }
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1">

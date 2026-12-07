@@ -18,7 +18,12 @@ import type {
   BridgeEligibility,
   BridgeFrpsTlsStatus,
   BridgePanelDnsStatus,
+  BridgePanelDoorMode,
+  BridgePanelDoorSetup,
   InfrastructureItem,
+  WytunnelActiveDirection,
+  WytunnelAutoDirection,
+  WytunnelConnectMode,
   WytunnelRelease,
 } from "@amnezia/contracts";
 
@@ -36,6 +41,12 @@ type RouteState = "draft" | "active" | "retiring";
 type RouteTransport = "frp_tcp" | "wytunnel";
 
 type WytunnelConfigView = {
+  connectMode?: WytunnelConnectMode;
+  autoPreferredDirection?: WytunnelAutoDirection;
+  autoFailoverDelaySec?: number;
+  autoFailback?: boolean;
+  autoFailbackProbeSec?: number;
+  reverseTransportPort?: number | null;
   poolSize?: number;
   poolRotateIntervalSec?: number;
   poolRotateDrainSec?: number;
@@ -52,10 +63,14 @@ type WytunnelConfigView = {
 type RouteTelemetryView = {
   version?: string | null;
   mode?: "direct" | "pool";
+  connectMode?: WytunnelConnectMode;
+  activeDirection?: WytunnelActiveDirection;
   ebpfMode?: "nic" | "userspace_fallback";
   uptimeSec?: number;
   activeSessions?: number;
   healthyStreams?: number;
+  forwardHealthyStreams?: number;
+  reverseHealthyStreams?: number;
   targetStreams?: number;
   drainingStreams?: number;
   poolRttMs?: number | null;
@@ -65,6 +80,7 @@ type RouteTelemetryView = {
   fecLostGroups?: number;
   keepaliveResets?: number;
   failoversTotal?: number;
+  failbacksTotal?: number;
   rotationsTotal?: number;
 };
 
@@ -142,6 +158,9 @@ export type BridgeView = {
   management?: BridgeManagementView | null;
   metrics?: { frpsTls?: BridgeFrpsTlsStatus };
   panelDns?: BridgePanelDnsStatus;
+  panelDoorMode?: BridgePanelDoorMode;
+  panelDoorLocalPort?: number;
+  panelDoorSetup?: BridgePanelDoorSetup;
   routes: BridgeRouteSummary[];
   setupCommands?: SetupCommands | null;
 };
@@ -397,6 +416,9 @@ export function projectBridge(b: BridgeView): Record<string, unknown> {
     management: projectManagement(b.management),
     ...(frpsTls ? { frpsTls } : {}),
     ...(b.panelDns ? { panelDns: b.panelDns } : {}),
+    ...(b.panelDoorMode ? { panelDoorMode: b.panelDoorMode } : {}),
+    ...(b.panelDoorLocalPort !== undefined ? { panelDoorLocalPort: b.panelDoorLocalPort } : {}),
+    ...(b.panelDoorSetup ? { panelDoorSetup: b.panelDoorSetup } : {}),
     routes: b.routes.map((r) => ({
       id: r.id,
       nodeId: r.nodeId,
@@ -547,6 +569,12 @@ const BRIDGE_ERROR_HINTS: Record<string, string> = {
   NODE_TRANSPORT_UNSUPPORTED:
     "The node-agent does not have the host transport applier installed. Sync infra/node and run install-transport-applier.sh on the node host.",
   NODE_TRANSPORT_FAILED: "The remote node transport operation failed on the VPN node host.",
+  WYTUNNEL_VERSION_UNSUPPORTED:
+    "The resolved WyTunnel release is older than v0.3.0 and does not support reverse or auto mode.",
+  BRIDGE_REVERSE_PORT_CONFLICT:
+    "That reverse WyTunnel TCP port is reserved or already used by another route on this bridge.",
+  BRIDGE_PANEL_DOOR_PORT_CONFLICT:
+    "That panel door loopback port conflicts with a reserved bridge port.",
 };
 
 /** One readable line appended to the API error for a known bridge error code. */
@@ -588,16 +616,26 @@ function describeRoute(route: NodeRouteView): string {
           const tel = route.telemetry;
           const cfg = route.transportConfig;
           const portPart = route.transportPort ? `:${route.transportPort}` : "";
+          const connectMode = tel?.connectMode ?? cfg?.connectMode ?? "forward";
+          const modePart =
+            connectMode === "reverse" ? " rev" : connectMode === "auto" ? " auto" : "";
+          const dirPart =
+            tel &&
+            (tel.forwardHealthyStreams !== undefined ||
+              tel.reverseHealthyStreams !== undefined)
+              ? ` (${tel.forwardHealthyStreams ?? 0}f/${tel.reverseHealthyStreams ?? 0}r)`
+              : "";
           const poolPart =
             tel?.mode === "pool" && tel.targetStreams !== undefined
-              ? ` pool ${tel.healthyStreams ?? 0}/${tel.targetStreams}` +
+              ? ` pool ${tel.healthyStreams ?? 0}/${tel.targetStreams}${dirPart}` +
                 (tel.poolRttMs != null ? ` ${Math.round(tel.poolRttMs)}ms` : "") +
                 (tel.rotationsTotal ? ` rot=${tel.rotationsTotal}` : "") +
-                (tel.failoversTotal ? ` fo=${tel.failoversTotal}` : "")
+                (tel.failoversTotal ? ` fo=${tel.failoversTotal}` : "") +
+                (tel.failbacksTotal ? ` fb=${tel.failbacksTotal}` : "")
               : cfg?.poolSize
                 ? ` pool=${cfg.poolSize}`
                 : " direct";
-          return `wytunnel${portPart}${poolPart}`;
+          return `wytunnel${portPart}${modePart}${poolPart}`;
         })()
       : `proxy=${show(route.frpProxyName)}`;
   return `${route.id}  ${route.state}  ${show(route.bridgeName)} ${target}  ${transportTag}  ${observed}  ${verified}`;
@@ -703,6 +741,12 @@ function parseTransportFlag(raw: string, flagName: string, usage: string): Route
 const WYTUNNEL_VALUE_FLAGS = [
   "transport",
   "transport-port",
+  "connect-mode",
+  "preferred-direction",
+  "auto-failover-delay",
+  "auto-failback",
+  "auto-failback-probe",
+  "reverse-port",
   "pool-size",
   "pool-rotate-interval",
   "pool-rotate-drain",
@@ -733,6 +777,45 @@ function parseWytunnelOptions(args: string[], usage: string): {
   const transportPort = intFlag(args, "transport-port");
   if (transportPort !== undefined) out.transportPort = transportPort;
   const cfg: WytunnelConfigView = {};
+  const rawConnectMode = flagOf(args, "connect-mode");
+  if (rawConnectMode !== undefined) {
+    const norm = rawConnectMode.trim().toLowerCase();
+    if (norm !== "forward" && norm !== "reverse" && norm !== "auto") {
+      throw new Error(
+        `--connect-mode expects forward, reverse, or auto, got "${rawConnectMode}"\n${usage}`,
+      );
+    }
+    cfg.connectMode = norm;
+  }
+  const rawPreferred = flagOf(args, "preferred-direction");
+  if (rawPreferred !== undefined) {
+    const norm = rawPreferred.trim().toLowerCase();
+    if (norm !== "forward" && norm !== "reverse") {
+      throw new Error(
+        `--preferred-direction expects forward or reverse, got "${rawPreferred}"\n${usage}`,
+      );
+    }
+    cfg.autoPreferredDirection = norm;
+  }
+  const failoverDelay = intFlag(args, "auto-failover-delay");
+  if (failoverDelay !== undefined) cfg.autoFailoverDelaySec = failoverDelay;
+  const rawFailback = flagOf(args, "auto-failback");
+  if (rawFailback !== undefined) {
+    cfg.autoFailback = parseOnOffFlag(rawFailback, "auto-failback", usage);
+  }
+  const failbackProbe = intFlag(args, "auto-failback-probe");
+  if (failbackProbe !== undefined) cfg.autoFailbackProbeSec = failbackProbe;
+  const rawReversePort = flagOf(args, "reverse-port");
+  if (rawReversePort !== undefined) {
+    const norm = rawReversePort.trim().toLowerCase();
+    if (norm === "auto" || norm === "clear" || norm === "none" || norm === "") {
+      cfg.reverseTransportPort = null;
+    } else if (/^\d+$/.test(norm)) {
+      cfg.reverseTransportPort = Number(norm);
+    } else {
+      throw new Error(`--reverse-port expects a TCP port or auto, got "${rawReversePort}"\n${usage}`);
+    }
+  }
   const poolSize = intFlag(args, "pool-size");
   if (poolSize !== undefined) cfg.poolSize = poolSize;
   const rotateInterval = intFlag(args, "pool-rotate-interval");
@@ -873,10 +956,18 @@ export async function cmdBridgeAdd(api: BridgeApi, args: string[]): Promise<void
 
 export async function cmdBridgeUpdate(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-update <bridge-id> [--name=<name>] [--panel-dns=<hostname|none>] [--reachability=on|off] [--default-transport=frp_tcp|wytunnel] [--frps=on|off] [--json]";
+    "Usage: bridge-update <bridge-id> [--name=<name>] [--panel-dns=<hostname|none>] [--panel-door-mode=direct|tunnel|auto] [--panel-door-port=<1024..65535>] [--reachability=on|off] [--default-transport=frp_tcp|wytunnel] [--frps=on|off] [--json]";
   assertStrictArgs(args, {
     positionals: 1,
-    valueFlags: ["name", "panel-dns", "reachability", "default-transport", "frps"],
+    valueFlags: [
+      "name",
+      "panel-dns",
+      "panel-door-mode",
+      "panel-door-port",
+      "reachability",
+      "default-transport",
+      "frps",
+    ],
     usage,
   });
   const id = requireUuid(positionals(args)[0], "bridge-id", usage);
@@ -892,6 +983,23 @@ export async function cmdBridgeUpdate(api: BridgeApi, args: string[]): Promise<v
     const trimmed = rawPanelDns.trim();
     body.panelDnsHostname =
       trimmed === "" || trimmed === "none" || trimmed === "null" ? null : trimmed;
+  }
+  const rawPanelDoorMode = flagOf(args, "panel-door-mode");
+  if (rawPanelDoorMode !== undefined) {
+    const norm = rawPanelDoorMode.trim().toLowerCase();
+    if (norm !== "direct" && norm !== "tunnel" && norm !== "auto") {
+      throw new Error(
+        `--panel-door-mode expects direct, tunnel, or auto, got "${rawPanelDoorMode}"\n${usage}`,
+      );
+    }
+    body.panelDoorMode = norm;
+  }
+  const panelDoorPort = intFlag(args, "panel-door-port");
+  if (panelDoorPort !== undefined) {
+    if (panelDoorPort < 1024 || panelDoorPort > 65535) {
+      throw new Error(`--panel-door-port must be in 1024..65535, got "${panelDoorPort}"\n${usage}`);
+    }
+    body.panelDoorLocalPort = panelDoorPort;
   }
   const rawReachability = flagOf(args, "reachability");
   if (rawReachability !== undefined) {
@@ -914,6 +1022,18 @@ export async function cmdBridgeUpdate(api: BridgeApi, args: string[]): Promise<v
   console.log(`bridge ${bridge.name} (${bridge.id}) updated: ${Object.keys(body).join(", ")}`);
   if (bridge.panelDns) {
     console.log(`  panel DNS: ${bridge.panelDns.hostname ?? "—"} (${bridge.panelDns.state})`);
+  }
+  if (bridge.panelDoorSetup && bridge.panelDoorSetup.mode !== "direct") {
+    console.log(
+      `  panel door: ${bridge.panelDoorSetup.mode} (127.0.0.1:${bridge.panelDoorSetup.localPort})`,
+    );
+    if (bridge.panelDoorSetup.tunnelCommand) {
+      console.log(`  panel host tunnel: ${bridge.panelDoorSetup.tunnelCommand}`);
+    }
+    console.log("  bridge HAProxy backend snippet:");
+    for (const line of bridge.panelDoorSetup.haproxyBackendSnippet.split("\n")) {
+      console.log(`    ${line}`);
+    }
   }
   if (body.frpsEnabled === false) {
     console.log("  To free RAM/CPU on the bridge host, run: sudo bash /opt/amnezia-bridge/scripts/toggle-frps.sh --disable");
@@ -1281,7 +1401,7 @@ function printApplySteps(result: ApplyRouteTransportResultView): void {
   console.log(
     `transport ${result.mode} (${result.transport}) for route ${result.routeId} -> ${result.ok ? "OK" : "FAILED"}` +
       (result.nodeTargetIp ? ` (node target ${result.nodeTargetIp})` : "") +
-      (result.rolledBack ? " [ROLLED BACK to frpc]" : ""),
+      (result.rolledBack ? " [ROLLED BACK]" : ""),
   );
   if (result.connected === false) {
     console.log("  warning: applied, but not connected yet; check the route status");
@@ -1678,9 +1798,10 @@ export const BRIDGE_USAGE_LINES = `  infrastructure [--json]                 Lis
              [--frps=on|off] --confirm    Register a bridge (metadata only; nothing is
                                           installed on the host)
   bridge-update <bridge-id> [--name=<name>] [--panel-dns=<host|none>]
+                [--panel-door-mode=direct|tunnel|auto] [--panel-door-port=<1024..65535>]
                 [--reachability=on|off] [--default-transport=frp_tcp|wytunnel]
                 [--frps=on|off]           Rename a bridge, configure panelDnsHostname,
-                                          default transport, optional frps, or alerts
+                                          panel door mode, default transport, frps, or alerts
   bridge-enroll <bridge-id> --api-url=<url> --api-key-file=<path|-> --confirm
                                           Connect the bridge-agent: verifies its bridge id and
                                           status capability, stores the key encrypted. The key
@@ -1706,7 +1827,10 @@ export const BRIDGE_USAGE_LINES = `  infrastructure [--json]                 Lis
                        [--handshake-data=<base64|clear>] --confirm
                                           Reserve a bridge UDP port for a node
   bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel]
-                         [--transport-port=<port>] [--pool-size=<0..64>]
+                         [--transport-port=<port>] [--connect-mode=forward|reverse|auto]
+                         [--reverse-port=<port|auto>] [--preferred-direction=forward|reverse]
+                         [--auto-failover-delay=<5..300>] [--auto-failback=on|off]
+                         [--auto-failback-probe=<30..3600>] [--pool-size=<0..64>]
                          [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>]
                          [--keepalive=<sec>] [--fec=<K:M|off>]
                          [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>]

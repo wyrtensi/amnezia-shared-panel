@@ -89,7 +89,7 @@ export const BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC = 25;
 export const WYTUNNEL_HANDSHAKE_MAX_BYTES = 600;
 export const WYTUNNEL_HANDSHAKE_DEFAULT_WS_PATH = "/ws";
 export const WYTUNNEL_DEFAULT_REPO = "wyrtensi/wytunnel";
-export const WYTUNNEL_FALLBACK_TAG = "v0.2.0";
+export const WYTUNNEL_FALLBACK_TAG = "v0.3.0";
 
 const WYTUNNEL_RELEASE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const WYTUNNEL_RELEASE_VERSION_RE = /^v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)$/;
@@ -198,12 +198,47 @@ export const wytunnelHandshakeModeSchema = z.enum([
 ]);
 export type WytunnelHandshakeMode = z.infer<typeof wytunnelHandshakeModeSchema>;
 
+export const WYTUNNEL_CONNECT_MODES = ["forward", "reverse", "auto"] as const;
+export const wytunnelConnectModeSchema = z.enum(WYTUNNEL_CONNECT_MODES);
+export type WytunnelConnectMode = z.infer<typeof wytunnelConnectModeSchema>;
+
+export const WYTUNNEL_AUTO_DIRECTIONS = ["forward", "reverse"] as const;
+export const wytunnelAutoDirectionSchema = z.enum(WYTUNNEL_AUTO_DIRECTIONS);
+export type WytunnelAutoDirection = z.infer<typeof wytunnelAutoDirectionSchema>;
+
+export const WYTUNNEL_ACTIVE_DIRECTIONS = ["forward", "reverse", "mixed", "none"] as const;
+export const wytunnelActiveDirectionSchema = z.enum(WYTUNNEL_ACTIVE_DIRECTIONS);
+export type WytunnelActiveDirection = z.infer<typeof wytunnelActiveDirectionSchema>;
+
+export const BRIDGE_PANEL_DOOR_MODES = ["direct", "tunnel", "auto"] as const;
+export const bridgePanelDoorModeSchema = z.enum(BRIDGE_PANEL_DOOR_MODES);
+export type BridgePanelDoorMode = z.infer<typeof bridgePanelDoorModeSchema>;
+
+export const BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT = 14443;
+export const WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
+export const WYTUNNEL_BIDIRECTIONAL_MIN_VERSION = "0.3.0";
+
+export const BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILOVER_DELAY_SEC = 15;
+export const BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILBACK_PROBE_SEC = 120;
+
 // The fields WITHOUT their defaults. `.partial()` makes a key optional but keeps
 // its `.default()`, so a partial built from a defaulted schema would reset every
 // setting a request does not name.
 const wytunnelTransportConfigFields = {
   /** Persistent pre-warmed FakeTCP tunnel count per node (`0` = on-demand direct mode; `10` recommended). */
   poolSize: z.int().min(0).max(64),
+  /** FakeTCP initiation mode: `forward` (bridge -> node), `reverse` (node -> bridge), or `auto` (bidirectional). */
+  connectMode: wytunnelConnectModeSchema,
+  /** Preferred initiation direction when `connectMode === "auto"`. */
+  autoPreferredDirection: wytunnelAutoDirectionSchema,
+  /** Seconds of degraded pool before reserve direction refills in `auto` mode (`5..300`). */
+  autoFailoverDelaySec: z.int().min(5).max(300),
+  /** Whether `auto` mode smoothly migrates streams back to the preferred direction. */
+  autoFailback: z.boolean(),
+  /** Base interval in seconds between canary failback probes in `auto` mode (`30..3600`). */
+  autoFailbackProbeSec: z.int().min(30).max(3600),
+  /** Optional inbound FakeTCP port on the bridge for `reverse`/`auto` (`null`/`undefined` = same as `transportPort`). */
+  reverseTransportPort: z.int().min(1).max(65_535).nullable().optional(),
   /** Seconds between seamless background rotations of the oldest pool tunnel (`0` = disabled). */
   poolRotateIntervalSec: z
     .int()
@@ -269,6 +304,15 @@ const wytunnelTransportConfigFields = {
 export const wytunnelTransportConfigBaseSchema = z.object({
   ...wytunnelTransportConfigFields,
   poolSize: wytunnelTransportConfigFields.poolSize.default(BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE),
+  connectMode: wytunnelTransportConfigFields.connectMode.default("forward"),
+  autoPreferredDirection: wytunnelTransportConfigFields.autoPreferredDirection.default("forward"),
+  autoFailoverDelaySec: wytunnelTransportConfigFields.autoFailoverDelaySec.default(
+    BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
+  ),
+  autoFailback: wytunnelTransportConfigFields.autoFailback.default(true),
+  autoFailbackProbeSec: wytunnelTransportConfigFields.autoFailbackProbeSec.default(
+    BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
+  ),
   poolRotateIntervalSec: wytunnelTransportConfigFields.poolRotateIntervalSec.default(BRIDGE_WYTUNNEL_DEFAULT_ROTATE_INTERVAL_SEC),
   poolRotateDrainSec: wytunnelTransportConfigFields.poolRotateDrainSec.default(BRIDGE_WYTUNNEL_DEFAULT_ROTATE_DRAIN_SEC),
   keepaliveSec: wytunnelTransportConfigFields.keepaliveSec.default(BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC),
@@ -308,6 +352,13 @@ export const wytunnelTransportConfigSchema = wytunnelTransportConfigBaseSchema.s
         message: "Custom handshake mode requires Base64 handshakePacketData",
       });
     }
+    if (value.connectMode !== "forward" && value.poolSize === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["poolSize"],
+        message: "Reverse and Auto connect modes require poolSize >= 1",
+      });
+    }
   },
 );
 export type WytunnelTransportConfig = z.infer<typeof wytunnelTransportConfigSchema>;
@@ -335,10 +386,14 @@ export const deriveWytunnelTransportPort = (
 export const bridgeRouteTelemetrySchema = z.object({
   version: z.string().max(64).nullable().optional(),
   mode: z.enum(["direct", "pool"]).optional(),
+  connectMode: wytunnelConnectModeSchema.optional(),
+  activeDirection: wytunnelActiveDirectionSchema.optional(),
   ebpfMode: z.enum(["nic", "userspace_fallback"]).optional(),
   uptimeSec: z.int().nonnegative().optional(),
   activeSessions: z.int().nonnegative().optional(),
   healthyStreams: z.int().nonnegative().optional(),
+  forwardHealthyStreams: z.int().nonnegative().optional(),
+  reverseHealthyStreams: z.int().nonnegative().optional(),
   targetStreams: z.int().nonnegative().optional(),
   drainingStreams: z.int().nonnegative().optional(),
   poolRttMs: z.number().nonnegative().nullable().optional(),
@@ -348,6 +403,7 @@ export const bridgeRouteTelemetrySchema = z.object({
   fecLostGroups: z.int().nonnegative().optional(),
   keepaliveResets: z.int().nonnegative().optional(),
   failoversTotal: z.int().nonnegative().optional(),
+  failbacksTotal: z.int().nonnegative().optional(),
   rotationsTotal: z.int().nonnegative().optional(),
 });
 export type BridgeRouteTelemetry = z.infer<typeof bridgeRouteTelemetrySchema>;
@@ -388,6 +444,8 @@ export const createBridgeRequestSchema = z
     udpPortStart: portSchema.default(BRIDGE_DEFAULT_UDP_PORT_START),
     udpPortEnd: portSchema.default(BRIDGE_DEFAULT_UDP_PORT_END),
     panelDnsHostname: bridgePanelDnsHostnameSchema.nullable().optional(),
+    panelDoorMode: bridgePanelDoorModeSchema.optional(),
+    panelDoorLocalPort: z.int().min(1024).max(65_535).optional(),
     defaultTransport: bridgeRouteTransportSchema.optional(),
     frpsEnabled: z.boolean().optional(),
   })
@@ -443,6 +501,8 @@ export const updateBridgeRequestSchema = z
   .object({
     name: bridgeNameSchema.optional(),
     panelDnsHostname: bridgePanelDnsHostnameSchema.nullable().optional(),
+    panelDoorMode: bridgePanelDoorModeSchema.optional(),
+    panelDoorLocalPort: z.int().min(1024).max(65_535).optional(),
     reachabilityEnabled: z.boolean().optional(),
     defaultTransport: bridgeRouteTransportSchema.optional(),
     frpsEnabled: z.boolean().optional(),
@@ -768,11 +828,24 @@ export const bridgeAlertStateSchema = z.object({
 });
 export type BridgeAlertState = z.infer<typeof bridgeAlertStateSchema>;
 
+export const bridgePanelDoorSetupSchema = z.object({
+  mode: bridgePanelDoorModeSchema,
+  localPort: z.int().min(1024).max(65_535),
+  tunnelCommand: z.string().optional(),
+  tunnelDryRunCommand: z.string().optional(),
+  tunnelRemoveCommand: z.string().optional(),
+  haproxyBackendSnippet: z.string(),
+});
+export type BridgePanelDoorSetup = z.infer<typeof bridgePanelDoorSetupSchema>;
+
 export const bridgeSchema = z.object({
   id: z.uuid(),
   name: z.string(),
   publicIpv4: z.string(),
   panelDnsHostname: z.string().nullable().optional(),
+  panelDoorMode: bridgePanelDoorModeSchema.optional(),
+  panelDoorLocalPort: z.int().min(1024).max(65_535).optional(),
+  panelDoorSetup: bridgePanelDoorSetupSchema.optional(),
   reachabilityEnabled: z.boolean().optional(),
   defaultTransport: bridgeRouteTransportSchema.optional(),
   frpsEnabled: z.boolean().optional(),
@@ -1072,6 +1145,9 @@ export const BRIDGE_ERROR_CODES = [
   "BRIDGE_TRANSPORT_FAILED",
   "NODE_TRANSPORT_UNSUPPORTED",
   "NODE_TRANSPORT_FAILED",
+  "WYTUNNEL_VERSION_UNSUPPORTED",
+  "BRIDGE_REVERSE_PORT_CONFLICT",
+  "BRIDGE_PANEL_DOOR_PORT_CONFLICT",
 ] as const;
 export const bridgeErrorCodeSchema = z.enum(BRIDGE_ERROR_CODES);
 

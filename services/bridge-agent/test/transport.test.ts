@@ -3,7 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { readTransport, submitTransport } from "../src/transport.js";
+import {
+  isTransportReady,
+  readTransport,
+  submitTransport,
+  TRANSPORT_READY_MARKER,
+} from "../src/transport.js";
+import { identity } from "../src/status.js";
+import { createServer } from "../src/server.js";
 
 const OP_1 = "11111111-2222-4333-8444-555555555555";
 const OP_2 = "22222222-2222-4333-8444-555555555555";
@@ -69,6 +76,106 @@ describe("bridge-agent transport spool", () => {
       expect(done?.ok).toBe(true);
       expect(done?.message).toBe("staged v0.1.0");
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts bidirectional apply_wytunnel payloads and rejects reverse/auto with poolSize=0", async () => {
+    const { applyWytunnelSchema } = await import("../src/transport.js");
+    const base = {
+      operationId: OP_1,
+      action: "apply_wytunnel" as const,
+      routeId: ROUTE_1,
+      remotePort: 41004,
+      nodeIp: "198.51.100.20",
+      transportPort: 14104,
+      udpPoolStart: 41000,
+      poolSize: 10,
+      poolRotateIntervalSec: 2700,
+      poolRotateDrainSec: 5,
+      keepaliveSec: 25,
+      handshakeMode: "none" as const,
+    };
+    expect(applyWytunnelSchema.safeParse(base).success).toBe(true);
+    expect(
+      applyWytunnelSchema.safeParse({
+        ...base,
+        connectMode: "auto",
+        reverseTransportPort: 14114,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 20,
+        autoFailback: true,
+        autoFailbackProbeSec: 180,
+      }).success,
+    ).toBe(true);
+    expect(
+      applyWytunnelSchema.safeParse({
+        ...base,
+        poolSize: 0,
+        connectMode: "reverse",
+      }).success,
+    ).toBe(false);
+    expect(
+      applyWytunnelSchema.safeParse({
+        ...base,
+        poolSize: 0,
+        connectMode: "auto",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("gates transport.v1 / wytunnel.bidirectional.v1 and /v1/transport on host applier readiness marker", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bridge-transport-ready-"));
+    const requestsDir = join(dir, "requests");
+    const resultsDir = join(dir, "results");
+    mkdirSync(requestsDir);
+    mkdirSync(resultsDir);
+    const spool = { requestsDir, resultsDir };
+    const token = "t".repeat(48);
+    const ctx = {
+      bridgeId: ROUTE_1,
+      agentVersion: "0.2.1",
+      applied: { controlTcpPort: 7000, udpPortStart: 41000, udpPortEnd: 41031 },
+      frps: null,
+      transport: spool,
+      isTransportReady: () => isTransportReady(spool),
+    };
+    const server = createServer({ apiToken: token, context: ctx });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("expected tcp address");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    try {
+      expect(isTransportReady(spool)).toBe(false);
+      expect(identity(ctx).capabilities).not.toContain("transport.v1");
+      expect(identity(ctx).capabilities).not.toContain("wytunnel.bidirectional.v1");
+
+      const beforeRes = await fetch(`${baseUrl}/v1/transport`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ operationId: OP_1, action: "stage_wytunnel", version: "v0.3.0" }),
+      });
+      expect(beforeRes.status).toBe(404);
+
+      writeFileSync(join(resultsDir, TRANSPORT_READY_MARKER), "ready\n");
+      expect(isTransportReady(spool)).toBe(true);
+      expect(identity(ctx).capabilities).toContain("transport.v1");
+      expect(identity(ctx).capabilities).toContain("wytunnel.bidirectional.v1");
+
+      const afterRes = await fetch(`${baseUrl}/v1/transport`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ operationId: OP_1, action: "stage_wytunnel", version: "v0.3.0" }),
+      });
+      expect(afterRes.status).toBe(202);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(dir, { recursive: true, force: true });
     }
   });
