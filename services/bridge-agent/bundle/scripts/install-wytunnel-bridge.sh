@@ -621,54 +621,81 @@ if [ "$ACTION" = "meta" ]; then
   mv -f "$tmp" "${RUN_DIR}/client-${ROUTE_ID}.meta.json"
   exit 0
 fi
-if [ "$ACTION" = "prune" ]; then
-  # up/down already purges all route-tagged rules via --comment amnezia-wt-${ROUTE_ID}.
-  exit 0
-fi
 ROLE="${2:?bridge}"
 ROUTE_ID="${3:?}"
-TUN_IF="${4:?}"
-TUN_PEER="${5:?}"
-PEER_IP="${6:?}"
-TRANSPORT_PORT="${7:?}"
-WAN_IF="${8:?}"
-CONNECT_MODE="${9:-forward}"
-REVERSE_PORT="${10:-$TRANSPORT_PORT}"
-BRIDGE_LOCAL_IP="${11:-}"
 COMMENT="amnezia-wt-${ROUTE_ID}"
+shift 3
+[ "$ROLE" = "bridge" ] || exit 0
 
-purge_comment_rules() {
-  local table="$1" line
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    # Convert `-A CHAIN ...` from iptables-save into `-D CHAIN ...`
-    eval "iptables -w 5 -t \"$table\" ${line/-A /-D }" 2>/dev/null || true
-  done < <(iptables-save -t "$table" 2>/dev/null | grep -E -- "-A (PREROUTING|POSTROUTING|FORWARD) .*--comment \"?${COMMENT}\"?" || true)
+del_rule() {
+  local table="$1" chain="$2" n=0
+  shift 2
+  while [ "$n" -lt 16 ] && iptables -w 5 -t "$table" -D "$chain" "$@" 2>/dev/null; do
+    n=$((n + 1))
+  done
 }
 
-if [ "$ROLE" = "bridge" ]; then
-  purge_comment_rules nat
-  purge_comment_rules filter
-  if [ "$ACTION" = "up" ]; then
-    if [ "$CONNECT_MODE" = "forward" ] || [ "$CONNECT_MODE" = "auto" ]; then
-      if [ -n "$BRIDGE_LOCAL_IP" ]; then
-        iptables -w 5 -t nat -I POSTROUTING 1 -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -o "$WAN_IF" -j SNAT --to-source "$BRIDGE_LOCAL_IP" -m comment --comment "$COMMENT"
-      else
-        iptables -w 5 -t nat -I POSTROUTING 1 -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -o "$WAN_IF" -j MASQUERADE -m comment --comment "$COMMENT"
-      fi
-      iptables -w 5 -I FORWARD 1 -i "$TUN_IF" -o "$WAN_IF" -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -p tcp --dport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-      iptables -w 5 -I FORWARD 1 -i "$WAN_IF" -o "$TUN_IF" -s "${PEER_IP}/32" -d "${TUN_PEER}/32" -p tcp --sport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
+# One rule per line, for the 5..8 settings of a route. No field contains spaces.
+route_rules() {
+  local tun_if="$1" tun_peer="$2" peer_ip="$3" port="$4" wan_if="$5"
+  local connect_mode="${6:-forward}" reverse_port="${7:-$port}" bridge_local_ip="${8:-}"
+  [ "$connect_mode" != "-" ] || connect_mode="forward"
+  [ "$reverse_port" != "-" ] || reverse_port="$port"
+  [ "$bridge_local_ip" != "-" ] || bridge_local_ip=""
+  if [ "$connect_mode" = "forward" ] || [ "$connect_mode" = "auto" ]; then
+    if [ -n "$bridge_local_ip" ]; then
+      echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j SNAT --to-source ${bridge_local_ip} -m comment --comment ${COMMENT}"
+    else
+      echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j MASQUERADE -m comment --comment ${COMMENT}"
     fi
-    if [ "$CONNECT_MODE" = "reverse" ] || [ "$CONNECT_MODE" = "auto" ]; then
-      if [ -n "$BRIDGE_LOCAL_IP" ]; then
-        iptables -w 5 -t nat -I PREROUTING 1 -i "$WAN_IF" -s "${PEER_IP}/32" -d "${BRIDGE_LOCAL_IP}/32" -p tcp --dport "$REVERSE_PORT" -j DNAT --to-destination "${TUN_PEER}:${REVERSE_PORT}" -m comment --comment "$COMMENT"
-      else
-        iptables -w 5 -t nat -I PREROUTING 1 -i "$WAN_IF" -s "${PEER_IP}/32" -p tcp --dport "$REVERSE_PORT" -j DNAT --to-destination "${TUN_PEER}:${REVERSE_PORT}" -m comment --comment "$COMMENT"
-      fi
-      iptables -w 5 -I FORWARD 1 -i "$WAN_IF" -o "$TUN_IF" -s "${PEER_IP}/32" -d "${TUN_PEER}/32" -p tcp --dport "$REVERSE_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-      iptables -w 5 -I FORWARD 1 -i "$TUN_IF" -o "$WAN_IF" -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -p tcp --sport "$REVERSE_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-    fi
+    echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --dport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
+    echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --sport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
   fi
+  if [ "$connect_mode" = "reverse" ] || [ "$connect_mode" = "auto" ]; then
+    if [ -n "$bridge_local_ip" ]; then
+      echo "nat PREROUTING -i ${wan_if} -s ${peer_ip}/32 -d ${bridge_local_ip}/32 -p tcp --dport ${reverse_port} -j DNAT --to-destination ${tun_peer}:${reverse_port} -m comment --comment ${COMMENT}"
+    else
+      echo "nat PREROUTING -i ${wan_if} -s ${peer_ip}/32 -p tcp --dport ${reverse_port} -j DNAT --to-destination ${tun_peer}:${reverse_port} -m comment --comment ${COMMENT}"
+    fi
+    echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --sport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
+  fi
+}
+
+if [ "$ACTION" = "prune" ]; then
+  # prune <old settings> <current settings>: removes only rules the old
+  # settings use and the current settings do not.
+  if [ "$#" -eq 16 ]; then
+    current="$(route_rules "${@:9:8}")"
+    old_rules="$(route_rules "${@:1:8}")"
+  elif [ "$#" -eq 10 ]; then
+    current="$(route_rules "${@:6:5}")"
+    old_rules="$(route_rules "${@:1:5}")"
+  else
+    exit 2
+  fi
+  while IFS= read -r rule; do
+    [ -n "$rule" ] || continue
+    if ! grep -Fxq -e "$rule" <<<"$current"; then
+      read -ra args <<<"$rule"
+      del_rule "${args[@]}"
+    fi
+  done <<<"$old_rules"
+  exit 0
+fi
+
+[ "$#" -ge 5 ] && [ "$#" -le 8 ] || exit 2
+while IFS= read -r rule; do
+  [ -n "$rule" ] || continue
+  read -ra args <<<"$rule"
+  del_rule "${args[@]}"
+done < <(route_rules "$@")
+if [ "$ACTION" = "up" ]; then
+  while IFS= read -r rule; do
+    [ -n "$rule" ] || continue
+    read -ra args <<<"$rule"
+    iptables -w 5 -t "${args[0]}" -I "${args[1]}" 1 "${args[@]:2}"
+  done < <(route_rules "$@")
 fi
 FWEOF
 
@@ -740,6 +767,10 @@ prune_rules() {
       # Incomplete settings cannot be compared safely, so keep every rule.
       [ -n "$value" ] || return 0
       settings+=("$value")
+    done
+    for key in CONNECT_MODE REVERSE_PORT BRIDGE_LOCAL_IP; do
+      value="$(sed -n "s/^${key}=//p" "$file" | tail -n 1)"
+      settings+=("${value:--}")
     done
   done
   "$FW_HELPER" prune bridge "$ROUTE_ID" "${settings[@]}" ||

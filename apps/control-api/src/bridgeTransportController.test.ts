@@ -790,8 +790,6 @@ describe("BridgeTransportController", () => {
 
   it("gates reverse/auto on wytunnel.bidirectional.v1 and >= 0.3.0, stages both binaries first, and rolls back to wytunnel on existing wytunnel route", async () => {
     // 1. Rejects reverse/auto when bridge or node lacks capability or version < 0.3.0
-    const { db: dbOld } = makeFakeDb({});
-    dbOld;
     const oldSetup = makeFakeDb({});
     oldSetup.baseRow.transportConfigJson = { connectMode: "auto", poolSize: 10 };
     const oldFetch = vi.fn((input: RequestInfo | URL) => {

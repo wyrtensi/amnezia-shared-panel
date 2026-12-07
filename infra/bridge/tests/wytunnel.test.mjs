@@ -194,7 +194,8 @@ test("install-wytunnel-bridge.sh supports forward (compat), reverse, and auto co
 
   // Verify comment-based iptables purge and DNAT/SNAT helper logic + bundle script identity.
   const src = readFileSync(bridgeScript, "utf8");
-  assert.match(src, /purge_comment_rules/);
+  assert.match(src, /route_rules/);
+  assert.match(src, /prune_rules/);
   assert.match(src, /DNAT --to-destination/);
   const bundleBridge = fileURLToPath(new URL("../../../services/bridge-agent/bundle/scripts/install-wytunnel-bridge.sh", import.meta.url));
   const bundleApply = fileURLToPath(new URL("../../../services/bridge-agent/bundle/scripts/transport-apply.sh", import.meta.url));

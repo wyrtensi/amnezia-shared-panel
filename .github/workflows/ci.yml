@@ -129,7 +129,8 @@ jobs:
           sudo apt-get install -y -qq shellcheck
           shellcheck -s sh infra/bridge/install-bridge.sh infra/bridge/install-frps.sh infra/node/scripts/install-frpc.sh scripts/add-bridge-tunnel.sh scripts/add-bridge-panel-door-tunnel.sh
           shellcheck -s sh infra/bridge/frps-tls-issue.sh infra/bridge/frps-tls-gate-ssh.sh infra/bridge/frps-tls-gate-command.sh
-          shellcheck -s bash infra/bridge/bridge-agent-update.sh infra/bridge/scripts/install-wytunnel-bridge.sh infra/bridge/scripts/transport-apply.sh
+          shellcheck -s bash infra/bridge/bridge-agent-update.sh
+          shellcheck -s bash infra/bridge/scripts/install-wytunnel-bridge.sh infra/bridge/scripts/transport-apply.sh
           shellcheck -s bash infra/bridge/frps-tls-rotate.sh
           shellcheck -s bash scripts/repair-updater-units.sh infra/prod/install-updater.sh infra/node/scripts/install-agent-updater.sh infra/node/scripts/install-transport-applier.sh infra/node/scripts/install-wytunnel-node.sh infra/node/scripts/transport-apply.sh
           shellcheck -s sh -x -P SCRIPTDIR infra/node/scripts/common.sh infra/node/scripts/backup.sh infra/node/scripts/rollback.sh infra/node/scripts/deploy.sh infra/node/scripts/preflight.sh infra/node/scripts/awg3-entrypoint.sh infra/node/scripts/install-egressd.sh infra/node/scripts/install-host-services.sh infra/node/scripts/switch-egress-mode.sh

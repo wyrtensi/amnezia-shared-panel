@@ -635,62 +635,102 @@ cat >"$NEW_FW" <<'FWEOF'
 #!/usr/bin/env bash
 set -euo pipefail
 ACTION="${1:?up|down|prune}"
-if [ "$ACTION" = "prune" ]; then
-  # up/down already purges all route-tagged rules via --comment amnezia-wt-${ROUTE_ID}.
-  exit 0
-fi
 ROLE="${2:?node}"
 ROUTE_ID="${3:?}"
-TUN_IF="${4:?}"
-TUN_PEER="${5:?}"
-PEER_IP="${6:?}"
-TRANSPORT_PORT="${7:?}"
-WAN_IF="${8:?}"
-NODE_PRIMARY_IP="${9:?}"
-CONNECT_MODE="${10:-forward}"
-REVERSE_PORT="${11:-$TRANSPORT_PORT}"
-SLOT="${12:-0}"
-ROUTE_TABLE="${13:-}"
 COMMENT="amnezia-wt-${ROUTE_ID}"
-POLICY_PREF=$((18000 + SLOT))
+shift 3
+[ "$ROLE" = "node" ] || exit 0
 
-purge_comment_rules() {
-  local table="$1" line
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    eval "iptables -w 5 -t \"$table\" ${line/-A /-D }" 2>/dev/null || true
-  done < <(iptables-save -t "$table" 2>/dev/null | grep -E -- "-A (PREROUTING|POSTROUTING|FORWARD) .*--comment \"?${COMMENT}\"?" || true)
+del_rule() {
+  local table="$1" chain="$2" n=0
+  shift 2
+  while [ "$n" -lt 16 ] && iptables -w 5 -t "$table" -D "$chain" "$@" 2>/dev/null; do
+    n=$((n + 1))
+  done
 }
 
 purge_policy_rule() {
-  if command -v ip >/dev/null 2>&1; then
-    while ip -4 rule del pref "$POLICY_PREF" from "${TUN_PEER}/32" 2>/dev/null; do :; done
+  local pref="$1" tun_peer="$2"
+  if command -v ip >/dev/null 2>&1 && ip -4 rule show pref "$pref" 2>/dev/null | grep -Fq "${tun_peer}"; then
+    for _ in 1 2 3 4 5 6 7 8; do
+      ip -4 rule del pref "$pref" from "${tun_peer}/32" 2>/dev/null || break
+    done
   fi
 }
 
-if [ "$ROLE" = "node" ]; then
-  purge_comment_rules nat
-  purge_comment_rules filter
-  purge_policy_rule
-  if [ "$ACTION" = "up" ]; then
-    if [ "$CONNECT_MODE" = "forward" ] || [ "$CONNECT_MODE" = "auto" ]; then
-      iptables -w 5 -t nat -I PREROUTING 1 -i "$WAN_IF" -s "${PEER_IP}/32" -d "${NODE_PRIMARY_IP}/32" -p tcp --dport "$TRANSPORT_PORT" -j DNAT --to-destination "${TUN_PEER}:${TRANSPORT_PORT}" -m comment --comment "$COMMENT"
-      iptables -w 5 -I FORWARD 1 -i "$WAN_IF" -o "$TUN_IF" -s "${PEER_IP}/32" -d "${TUN_PEER}/32" -p tcp --dport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-      iptables -w 5 -I FORWARD 1 -i "$TUN_IF" -o "$WAN_IF" -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -p tcp --sport "$TRANSPORT_PORT" -j ACCEPT -m comment --comment "$COMMENT"
+# One rule per line, for the 6..10 settings of a route. No field contains spaces.
+route_rules() {
+  local tun_if="$1" tun_peer="$2" peer_ip="$3" port="$4" wan_if="$5" node_ip="$6"
+  local connect_mode="${7:-forward}" reverse_port="${8:-$port}"
+  [ "$connect_mode" != "-" ] || connect_mode="forward"
+  [ "$reverse_port" != "-" ] || reverse_port="$port"
+  if [ "$connect_mode" = "forward" ] || [ "$connect_mode" = "auto" ]; then
+    echo "nat PREROUTING -i ${wan_if} -s ${peer_ip}/32 -d ${node_ip}/32 -p tcp --dport ${port} -j DNAT --to-destination ${tun_peer}:${port} -m comment --comment ${COMMENT}"
+    echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --dport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
+    echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --sport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
+  fi
+  if [ "$connect_mode" = "reverse" ] || [ "$connect_mode" = "auto" ]; then
+    echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j SNAT --to-source ${node_ip} -m comment --comment ${COMMENT}"
+    echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --sport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
+  fi
+}
+
+if [ "$ACTION" = "prune" ]; then
+  # prune <old settings> <current settings>: removes only rules the old
+  # settings use and the current settings do not.
+  if [ "$#" -eq 16 ]; then
+    current="$(route_rules "${@:9:8}")"
+    old_rules="$(route_rules "${@:1:8}")"
+  elif [ "$#" -eq 12 ]; then
+    current="$(route_rules "${@:7:6}")"
+    old_rules="$(route_rules "${@:1:6}")"
+  else
+    exit 2
+  fi
+  while IFS= read -r rule; do
+    [ -n "$rule" ] || continue
+    if ! grep -Fxq -e "$rule" <<<"$current"; then
+      read -ra args <<<"$rule"
+      del_rule "${args[@]}"
     fi
-    if [ "$CONNECT_MODE" = "reverse" ] || [ "$CONNECT_MODE" = "auto" ]; then
-      if [ -n "$ROUTE_TABLE" ] && [ "$ROUTE_TABLE" != "main" ] && command -v ip >/dev/null 2>&1; then
-        ip -4 rule add pref "$POLICY_PREF" from "${TUN_PEER}/32" to "${PEER_IP}/32" lookup "$ROUTE_TABLE"
-        rp_path="/proc/sys/net/ipv4/conf/${WAN_IF}/rp_filter"
-        if [ -w "$rp_path" ] && [ "$(cat "$rp_path" 2>/dev/null || true)" = "1" ]; then
-          printf '2\n' >"$rp_path" 2>/dev/null || true
-        fi
+  done <<<"$old_rules"
+  exit 0
+fi
+
+[ "$#" -ge 6 ] && [ "$#" -le 10 ] || exit 2
+TUN_PEER="$2"
+PEER_IP="$3"
+WAN_IF="$5"
+CONNECT_MODE="${7:-forward}"
+SLOT="${9:-0}"
+ROUTE_TABLE="${10:-}"
+[ "$CONNECT_MODE" != "-" ] || CONNECT_MODE="forward"
+[ "$SLOT" != "-" ] || SLOT="0"
+[ "$ROUTE_TABLE" != "-" ] || ROUTE_TABLE=""
+POLICY_PREF=$((18000 + SLOT))
+
+while IFS= read -r rule; do
+  [ -n "$rule" ] || continue
+  read -ra args <<<"$rule"
+  del_rule "${args[@]}"
+done < <(route_rules "$@")
+purge_policy_rule "$POLICY_PREF" "$TUN_PEER"
+if [ "$ACTION" = "up" ]; then
+  if [ "$CONNECT_MODE" = "reverse" ] || [ "$CONNECT_MODE" = "auto" ]; then
+    if [ -n "$ROUTE_TABLE" ] && [ "$ROUTE_TABLE" != "main" ] && command -v ip >/dev/null 2>&1; then
+      ip -4 rule add pref "$POLICY_PREF" from "${TUN_PEER}/32" to "${PEER_IP}/32" lookup "$ROUTE_TABLE"
+      rp_path="/proc/sys/net/ipv4/conf/${WAN_IF}/rp_filter"
+      if [ -w "$rp_path" ] && [ "$(cat "$rp_path" 2>/dev/null || true)" = "1" ]; then
+        printf '2\n' >"$rp_path" 2>/dev/null || true
       fi
-      iptables -w 5 -t nat -I POSTROUTING 1 -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -o "$WAN_IF" -j SNAT --to-source "$NODE_PRIMARY_IP" -m comment --comment "$COMMENT"
-      iptables -w 5 -I FORWARD 1 -i "$TUN_IF" -o "$WAN_IF" -s "${TUN_PEER}/32" -d "${PEER_IP}/32" -p tcp --dport "$REVERSE_PORT" -j ACCEPT -m comment --comment "$COMMENT"
-      iptables -w 5 -I FORWARD 1 -i "$WAN_IF" -o "$TUN_IF" -s "${PEER_IP}/32" -d "${TUN_PEER}/32" -p tcp --sport "$REVERSE_PORT" -j ACCEPT -m comment --comment "$COMMENT"
     fi
   fi
+  while IFS= read -r rule; do
+    [ -n "$rule" ] || continue
+    read -ra args <<<"$rule"
+    iptables -w 5 -t "${args[0]}" -I "${args[1]}" 1 "${args[@]:2}"
+  done < <(route_rules "$@")
 fi
 FWEOF
 
@@ -764,6 +804,10 @@ prune_rules() {
       [ -n "$value" ] || return 0
       settings+=("$value")
     done
+    for key in CONNECT_MODE REVERSE_PORT; do
+      value="$(sed -n "s/^${key}=//p" "$file" | tail -n 1)"
+      settings+=("${value:--}")
+    done
   done
   "$FW_HELPER" prune node "$ROUTE_ID" "${settings[@]}" ||
     echo "Warning: could not remove old firewall rules of WyTunnel route ${ROUTE_ID}" >&2
@@ -771,8 +815,10 @@ prune_rules() {
 
 rollback_node_route() {
   echo "Error: WyTunnel node route ${ROUTE_ID} failed health verification; rolling back..." >&2
-  if command -v ip >/dev/null 2>&1; then
-    while ip -4 rule del pref $((18000 + SLOT)) from "${TUN_PEER}/32" 2>/dev/null; do :; done
+  if command -v ip >/dev/null 2>&1 && ip -4 rule show pref $((18000 + SLOT)) 2>/dev/null | grep -Fq "${TUN_PEER}"; then
+    for _ in 1 2 3 4 5 6 7 8; do
+      ip -4 rule del pref $((18000 + SLOT)) from "${TUN_PEER}/32" 2>/dev/null || break
+    done
   fi
   if [ -f "$OLD_ENV_BAK" ]; then atomic_write "$ENV_FILE" 0640 <"$OLD_ENV_BAK" || true; fi
   if [ -f "$OLD_UNIT_BAK" ]; then atomic_write "$UNIT_FILE" 0644 <"$OLD_UNIT_BAK" || true; fi
@@ -801,7 +847,11 @@ if [ -f "$OLD_ENV_BAK" ] && command -v ip >/dev/null 2>&1; then
   OLD_TUN_PEER="$(sed -n 's/^TUN_PEER=//p' "$OLD_ENV_BAK" | head -n1 || true)"
   if [[ "$OLD_SLOT" =~ ^[0-9]+$ ]] && is_ipv4 "$OLD_TUN_PEER"; then
     if [ "$OLD_SLOT" != "$SLOT" ] || [ "$OLD_TUN_PEER" != "$TUN_PEER" ]; then
-      while ip -4 rule del pref $((18000 + OLD_SLOT)) from "${OLD_TUN_PEER}/32" 2>/dev/null; do :; done
+      if ip -4 rule show pref $((18000 + OLD_SLOT)) 2>/dev/null | grep -Fq "${OLD_TUN_PEER}"; then
+        for _ in 1 2 3 4 5 6 7 8; do
+          ip -4 rule del pref $((18000 + OLD_SLOT)) from "${OLD_TUN_PEER}/32" 2>/dev/null || break
+        done
+      fi
     fi
   fi
 fi

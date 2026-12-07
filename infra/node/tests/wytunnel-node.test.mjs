@@ -157,7 +157,8 @@ test("install-wytunnel-node.sh supports --download-only, reverse/auto connect mo
 
   const src = readFileSync(nodeScript, "utf8");
   assert.match(src, /MemoryMax=64M/);
-  assert.match(src, /purge_comment_rules/);
+  assert.match(src, /route_rules/);
+  assert.match(src, /prune_rules/);
   assert.match(src, /SNAT --to-source/);
   assert.match(src, /18000 \+ SLOT|18000 \+ \$SLOT/);
   assert.match(src, /OLD_SLOT/);
