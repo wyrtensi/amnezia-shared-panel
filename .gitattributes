@@ -21,6 +21,7 @@ pnpm-lock.yaml text eol=lf
 # than more extensions, so a file added to these trees later is covered too.
 infra/** text eol=lf
 scripts/** text eol=lf
+services/bridge-agent/bundle/** text eol=lf
 
 # Treat lockfiles and generated artifacts as such in diffs.
 pnpm-lock.yaml linguist-generated=true

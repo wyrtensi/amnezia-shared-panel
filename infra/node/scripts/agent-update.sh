@@ -617,12 +617,6 @@ OLD_TRANSPORT_SVC_RENDERED="${SCRATCH}/old-node-transport-rendered.service"
 OLD_TRANSPORT_PATH_RENDERED="${SCRATCH}/old-node-transport-rendered.path"
 TRANSPORT_SVC_BACKUP="${SCRATCH}/backup-node-transport.service"
 TRANSPORT_PATH_BACKUP="${SCRATCH}/backup-node-transport.path"
-TRANSPORT_NODE_SVC_BACKUP="${SCRATCH}/backup-node-tpl-transport.service"
-TRANSPORT_NODE_PATH_BACKUP="${SCRATCH}/backup-node-tpl-transport.path"
-INSTALL_NODE_TRANSPORT_SVC=0
-UPDATE_NODE_TRANSPORT_SVC=0
-INSTALL_NODE_TRANSPORT_PATH=0
-UPDATE_NODE_TRANSPORT_PATH=0
 BOOTSTRAP_TRANSPORT=0
 UPDATE_TRANSPORT_UNITS=0
 
@@ -638,17 +632,6 @@ if extract_from_new "systemd/amnezia-node-transport.service" "$NEW_TRANSPORT_SVC
    extract_from_new "systemd/amnezia-node-transport.path" "$NEW_TRANSPORT_PATH"; then
   render_transport_unit "$NEW_TRANSPORT_SVC" "$NEW_TRANSPORT_SVC_RENDERED"
   render_transport_unit "$NEW_TRANSPORT_PATH" "$NEW_TRANSPORT_PATH_RENDERED"
-
-  if [ ! -e "$TRANSPORT_NODE_SVC" ] && [ ! -L "$TRANSPORT_NODE_SVC" ]; then
-    INSTALL_NODE_TRANSPORT_SVC=1
-  elif [ -f "$TRANSPORT_NODE_SVC" ] && ! cmp -s "$NEW_TRANSPORT_SVC" "$TRANSPORT_NODE_SVC"; then
-    UPDATE_NODE_TRANSPORT_SVC=1
-  fi
-  if [ ! -e "$TRANSPORT_NODE_PATH" ] && [ ! -L "$TRANSPORT_NODE_PATH" ]; then
-    INSTALL_NODE_TRANSPORT_PATH=1
-  elif [ -f "$TRANSPORT_NODE_PATH" ] && ! cmp -s "$NEW_TRANSPORT_PATH" "$TRANSPORT_NODE_PATH"; then
-    UPDATE_NODE_TRANSPORT_PATH=1
-  fi
 
   if { [ "$(id -u)" -eq 0 ] || [ "$NODE_TRANSPORT_ALLOW_NONROOT" = "1" ]; } &&
      [ -d "$SYSTEMD_RUNTIME_DIR" ] && command -v systemctl >/dev/null 2>&1; then
@@ -1038,18 +1021,6 @@ rollback() {
       systemctl restart amnezia-egressd.service >>"$LOG" 2>&1 || true
     fi
   fi
-  if [ "$INSTALL_NODE_TRANSPORT_SVC" -eq 1 ]; then
-    rm -f "$TRANSPORT_NODE_SVC"
-  elif [ "$UPDATE_NODE_TRANSPORT_SVC" -eq 1 ] && [ -f "$TRANSPORT_NODE_SVC_BACKUP" ]; then
-    cp -pf "$TRANSPORT_NODE_SVC_BACKUP" "$TRANSPORT_NODE_SVC"
-    chmod 0644 "$TRANSPORT_NODE_SVC"
-  fi
-  if [ "$INSTALL_NODE_TRANSPORT_PATH" -eq 1 ]; then
-    rm -f "$TRANSPORT_NODE_PATH"
-  elif [ "$UPDATE_NODE_TRANSPORT_PATH" -eq 1 ] && [ -f "$TRANSPORT_NODE_PATH_BACKUP" ]; then
-    cp -pf "$TRANSPORT_NODE_PATH_BACKUP" "$TRANSPORT_NODE_PATH"
-    chmod 0644 "$TRANSPORT_NODE_PATH"
-  fi
   if [ "$UPDATE_TRANSPORT_UNITS" -eq 1 ] && [ -f "$TRANSPORT_SVC_BACKUP" ] && [ -f "$TRANSPORT_PATH_BACKUP" ]; then
     cp -pf "$TRANSPORT_SVC_BACKUP" "$TRANSPORT_SVC_DEST"
     chmod 0644 "$TRANSPORT_SVC_DEST"
@@ -1176,22 +1147,6 @@ for rel in ${APPLY_SCRIPTS[@]+"${APPLY_SCRIPTS[@]}"}; do
   mv -f "$script_tmp" "$dest" || { rm -f "$script_tmp"; rollback; fail_out "could not replace ${rel}"; }
 done
 
-if [ "$INSTALL_NODE_TRANSPORT_SVC" -eq 1 ] || [ "$UPDATE_NODE_TRANSPORT_SVC" -eq 1 ]; then
-  [ "$UPDATE_NODE_TRANSPORT_SVC" -eq 0 ] || cp -p "$TRANSPORT_NODE_SVC" "$TRANSPORT_NODE_SVC_BACKUP"
-  mkdir -p "$(dirname -- "$TRANSPORT_NODE_SVC")"
-  t_svc_tmp="$(mktemp "${TRANSPORT_NODE_SVC}.XXXXXX")" || { rollback; fail_out "could not stage systemd/amnezia-node-transport.service"; }
-  cat "$NEW_TRANSPORT_SVC" >"$t_svc_tmp" || { rm -f "$t_svc_tmp"; rollback; fail_out "could not write systemd/amnezia-node-transport.service"; }
-  chmod 0644 "$t_svc_tmp" || { rm -f "$t_svc_tmp"; rollback; fail_out "could not chmod systemd/amnezia-node-transport.service"; }
-  mv -f "$t_svc_tmp" "$TRANSPORT_NODE_SVC" || { rm -f "$t_svc_tmp"; rollback; fail_out "could not install systemd/amnezia-node-transport.service"; }
-fi
-if [ "$INSTALL_NODE_TRANSPORT_PATH" -eq 1 ] || [ "$UPDATE_NODE_TRANSPORT_PATH" -eq 1 ]; then
-  [ "$UPDATE_NODE_TRANSPORT_PATH" -eq 0 ] || cp -p "$TRANSPORT_NODE_PATH" "$TRANSPORT_NODE_PATH_BACKUP"
-  mkdir -p "$(dirname -- "$TRANSPORT_NODE_PATH")"
-  t_path_tmp="$(mktemp "${TRANSPORT_NODE_PATH}.XXXXXX")" || { rollback; fail_out "could not stage systemd/amnezia-node-transport.path"; }
-  cat "$NEW_TRANSPORT_PATH" >"$t_path_tmp" || { rm -f "$t_path_tmp"; rollback; fail_out "could not write systemd/amnezia-node-transport.path"; }
-  chmod 0644 "$t_path_tmp" || { rm -f "$t_path_tmp"; rollback; fail_out "could not chmod systemd/amnezia-node-transport.path"; }
-  mv -f "$t_path_tmp" "$TRANSPORT_NODE_PATH" || { rm -f "$t_path_tmp"; rollback; fail_out "could not install systemd/amnezia-node-transport.path"; }
-fi
 if [ "$BOOTSTRAP_TRANSPORT" -eq 1 ] && [ -f "${NODE_DIR}/scripts/transport-apply.sh" ] && /bin/bash -n "${NODE_DIR}/scripts/transport-apply.sh" >>"$LOG" 2>&1; then
   install -d -m 0770 "$NODE_TRANSPORT_SPOOL_DIR" 2>/dev/null || true
   if [ "$(id -u)" -eq 0 ]; then
