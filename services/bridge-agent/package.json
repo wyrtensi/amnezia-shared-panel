@@ -1,6 +1,6 @@
 {
   "name": "bridge-agent",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Versioned, authenticated status and identity API for an AWG node bridge, read from the local frps dashboard API",
   "private": true,
   "license": "MIT",

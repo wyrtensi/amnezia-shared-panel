@@ -587,6 +587,40 @@ route_healthy() {
 
 # Other routes restarted onto the new binary, for the rollback.
 RESTARTED_SERVICES=()
+MIGRATED_ENV_IDS=()
+
+# Upgrade pre-v0.3.0 sibling env files in place before restarting them under
+# the v0.3.0 template unit (which moves --local from ExecStart into EXTRA_ARGS).
+migrate_legacy_sibling_env() {
+  local rid="$1" env_path="${ETC_DIR}/${1}.env"
+  [ -f "$env_path" ] || return 0
+  if grep -q '^CONNECT_MODE=' "$env_path"; then
+    return 0
+  fi
+  local t_port tun_name extra_args new_extra slot="0"
+  t_port="$(sed -n 's/^TRANSPORT_PORT=//p' "$env_path" | tail -n 1)"
+  tun_name="$(sed -n 's/^TUN_NAME=//p' "$env_path" | tail -n 1)"
+  extra_args="$(sed -n 's/^EXTRA_ARGS=//p' "$env_path" | tail -n 1)"
+  [ -n "$t_port" ] || return 0
+  if [[ "$tun_name" =~ ^pts-([0-9]+)$ ]]; then
+    slot="${BASH_REMATCH[1]}"
+  fi
+  cp -f "$env_path" "${TMP_BACKUP}/sibling-${rid}.env" || return 1
+  MIGRATED_ENV_IDS+=("$rid")
+  new_extra="$extra_args"
+  case " ${extra_args} " in
+    *" --local "*|*" --connect-mode "*) ;;
+    *) new_extra="--local 0.0.0.0:${t_port}${extra_args:+ ${extra_args}}" ;;
+  esac
+  {
+    grep -v -E '^(CONNECT_MODE|REVERSE_PORT|SLOT|ROUTE_TABLE|EXTRA_ARGS)=' "$env_path"
+    printf 'CONNECT_MODE=forward\n'
+    printf 'REVERSE_PORT=%s\n' "$t_port"
+    printf 'SLOT=%s\n' "$slot"
+    printf 'ROUTE_TABLE=\n'
+    printf 'EXTRA_ARGS=%s\n' "$new_extra"
+  } | atomic_write "$env_path" 0640
+}
 
 # All routes run the same binary, so each one still on an old version is
 # restarted and checked in turn. This briefly interrupts that route.
@@ -598,6 +632,7 @@ update_other_routes() {
     if [ "$service" = "$SERVICE_NAME" ] || runs_target_binary "$service"; then
       continue
     fi
+    migrate_legacy_sibling_env "$route_id" || return 1
     RESTARTED_SERVICES+=("$service")
     if ! systemctl restart "$service" || ! route_healthy "$service" "$route_id"; then
       echo "Error: WyTunnel route ${route_id} failed on the new binary" >&2
@@ -833,6 +868,11 @@ rollback_node_route() {
   else
     systemctl disable --now "$SERVICE_NAME" 2>/dev/null || true
   fi
+  for rid in ${MIGRATED_ENV_IDS[@]+"${MIGRATED_ENV_IDS[@]}"}; do
+    if [ -f "${TMP_BACKUP}/sibling-${rid}.env" ]; then
+      atomic_write "${ETC_DIR}/${rid}.env" 0640 <"${TMP_BACKUP}/sibling-${rid}.env" || true
+    fi
+  done
   for service in ${RESTARTED_SERVICES[@]+"${RESTARTED_SERVICES[@]}"}; do
     systemctl restart "$service" || true
   done

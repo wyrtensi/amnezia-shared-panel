@@ -202,6 +202,41 @@ for (const installer of installers) {
     assert.equal(await f.running(ROUTE), f.oldBinary);
     assert.equal((await f.restarts()).includes(f.service(OTHER)), false);
   });
+
+  test(`${side}: migrates pre-v0.3.0 sibling env files before restarting them and restores them on rollback`, executing, async (t) => {
+    const f = await fixture(t, installer);
+    await prepareOldVersion(f);
+    assert.equal(f.apply("old").status, 0);
+    const etcDir = join(f.oldBinary, "..", "..", "..", "etc");
+    const legacyOther = side === "bridge"
+      ? "ROUTE_ID=22222222-2222-4333-8444-555555555555\nNODE_IP=198.51.100.20\nREMOTE_PORT=41005\nTRANSPORT_PORT=14105\nTUN_NAME=ptc-5\nTUN_LOCAL=10.250.5.1\nTUN_PEER=10.250.5.2\nWAN_IF=eth0\nEXTRA_ARGS=--pool-size 10 --handshake-mode tls13\n"
+      : "ROUTE_ID=22222222-2222-4333-8444-555555555555\nBRIDGE_IP=203.0.113.50\nNODE_PRIMARY_IP=198.51.100.20\nTRANSPORT_PORT=14105\nLOCAL_IP=127.0.0.1\nLOCAL_UDP_PORT=51890\nTUN_NAME=pts-5\nTUN_LOCAL=10.251.5.1\nTUN_PEER=10.251.5.2\nWAN_IF=eth0\nEXTRA_ARGS=--pool-mode --handshake-mode tls13\n";
+    await writeFile(join(etcDir, `${OTHER}.env`), legacyOther);
+    f.start(OTHER);
+
+    const ok = f.apply();
+    assert.equal(ok.status, 0, ok.stderr);
+    const migrated = await readFile(join(etcDir, `${OTHER}.env`), "utf8");
+    assert.match(migrated, /^CONNECT_MODE=forward$/m);
+    assert.match(migrated, /^REVERSE_PORT=14105$/m);
+    if (side === "bridge") {
+      assert.match(migrated, /^EXTRA_ARGS=--remote 198\.51\.100\.20:14105 --pool-size 10 --handshake-mode tls13$/m);
+    } else {
+      assert.match(migrated, /^EXTRA_ARGS=--local 0\.0\.0\.0:14105 --pool-mode --handshake-mode tls13$/m);
+    }
+
+    // Rollback must restore legacy sibling env if a third sibling fails
+    const f2 = await fixture(t, installer);
+    await prepareOldVersion(f2);
+    assert.equal(f2.apply("old").status, 0);
+    const etcDir2 = join(f2.oldBinary, "..", "..", "..", "etc");
+    await writeFile(join(etcDir2, `${OTHER}.env`), legacyOther);
+    for (const id of [OTHER, THIRD]) f2.start(id);
+    await f2.failOnNewBinary(THIRD);
+    const fail = f2.apply();
+    assert.notEqual(fail.status, 0);
+    assert.equal(await readFile(join(etcDir2, `${OTHER}.env`), "utf8"), legacyOther);
+  });
 }
 
 // "--version old" resolves to opt/old; give it the checksum a download leaves.
