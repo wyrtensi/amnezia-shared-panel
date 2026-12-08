@@ -202,6 +202,25 @@ describe("updateNodeRequestSchema bridge assignment", () => {
         expectedVpnEndpointRevision: 0,
       }).success,
     ).toBe(true);
+    expect(
+      updateNodeRequestSchema.safeParse({
+        vpnBridgeRouteId: routeId,
+        expectedVpnEndpointRevision: 3,
+        forceBridgeActivation: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      updateNodeRequestSchema.safeParse({
+        vpnBridgeRouteId: null,
+        expectedVpnEndpointRevision: 0,
+        forceBridgeActivation: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      updateNodeRequestSchema.safeParse({
+        forceBridgeActivation: true,
+      }).success,
+    ).toBe(false);
   });
 
   it("leaves ordinary patches untouched and omits the assignment", () => {

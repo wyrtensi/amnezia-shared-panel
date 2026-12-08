@@ -1980,6 +1980,7 @@ export class PostgresBridgeRepository {
     nodeId: string,
     routeId: string | null,
     expectedRevision: number,
+    options?: { force?: boolean },
   ): Promise<NodeEndpointAssignment> => {
     const [node] = await tx
       .select({ id: nodes.id, revision: nodes.vpnEndpointRevision })
@@ -2048,13 +2049,15 @@ export class PostgresBridgeRepository {
     if (candidate) {
       const bridge = lockedBridges.get(candidate.bridgeId);
       if (!bridge) throw bridgeNotFound();
-      const failure = checkActivationGuard(
-        candidate,
-        bridge,
-        now,
-        this.options.observationStaleMs,
-      );
-      if (failure) throw new ApiError(409, failure.message, failure.code);
+      if (!options?.force) {
+        const failure = checkActivationGuard(
+          candidate,
+          bridge,
+          now,
+          this.options.observationStaleMs,
+        );
+        if (failure) throw new ApiError(409, failure.message, failure.code);
+      }
       // Eligibility is checked on every activation, not only the first: new
       // keys can appear between activations, and an unsupported stored
       // artifact would fail at download time. It runs inside this
@@ -2114,6 +2117,9 @@ export class PostgresBridgeRepository {
         publicUdpPort: candidate?.publicUdpPort ?? null,
         previousRevision: node.revision,
         revision,
+        ...(options?.force
+          ? { forced: true, observedOnline: candidate?.observedOnline ?? null }
+          : {}),
       },
     });
 

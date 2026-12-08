@@ -2158,14 +2158,23 @@ export class PostgresControlRepository implements ControlRepository {
     nodeId: string,
     request: UpdateNodeRequest,
   ): Promise<unknown> => {
-    const { vpnBridgeRouteId, expectedVpnEndpointRevision, publicEndpoint, ...nodeFields } = request;
+    const {
+      vpnBridgeRouteId,
+      expectedVpnEndpointRevision,
+      forceBridgeActivation,
+      publicEndpoint,
+      ...nodeFields
+    } = request;
     // Route assignment fields alone (or only the revision, which the contract
     // lets through without a route id) are not a node-settings edit: no
     // `node.updated` row and no `updatedAt` bump for them. A PATCH with no
     // route fields takes exactly the path it always did.
     const editsNode =
       Object.keys(nodeFields).length > 0 ||
-      (vpnBridgeRouteId === undefined && expectedVpnEndpointRevision === undefined && publicEndpoint === undefined);
+      (vpnBridgeRouteId === undefined &&
+        expectedVpnEndpointRevision === undefined &&
+        forceBridgeActivation === undefined &&
+        publicEndpoint === undefined);
     // Set inside the transaction when the edit changes what the probe
     // measures on this node; the run is queued only once the edit commits.
     let remeasure = false;
@@ -2250,6 +2259,7 @@ export class PostgresControlRepository implements ControlRepository {
         nodeId,
         vpnBridgeRouteId,
         expectedVpnEndpointRevision ?? -1,
+        { force: forceBridgeActivation === true },
       );
       remeasure ||= checked && vpnEndpoint.changed;
       return {
@@ -2765,7 +2775,10 @@ export class PostgresControlRepository implements ControlRepository {
     tx: DbTransaction,
     actor: Actor,
     nodeId: string,
-    request: Omit<UpdateNodeRequest, "vpnBridgeRouteId" | "expectedVpnEndpointRevision">,
+    request: Omit<
+      UpdateNodeRequest,
+      "vpnBridgeRouteId" | "expectedVpnEndpointRevision" | "forceBridgeActivation"
+    >,
   ) => {
     let previousDefaultIpId: string | null = null;
     let routed = false;

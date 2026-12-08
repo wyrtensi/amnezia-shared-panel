@@ -2028,8 +2028,12 @@ const ru = {
     "Установка на хосте моста (один раз на мост, от root на хосте моста)",
   "bridge.draftRegistrationRequired":
     "Установите или запустите frpc на VPN-ноде. Дайте мосту время увидеть регистрацию и обновите статус. После свежей регистрации можно проверить и активировать маршрут.",
+  "bridge.draftRegistrationRequiredWytunnel":
+    "Туннель WyTunnel ещё не подключён к мосту. Нажмите «Применить сейчас», чтобы запустить транспорт, или активируйте маршрут без проверки ниже.",
   "bridge.retiringRegistrationRequired":
-    "Для повторной активации нужна свежая регистрация. После удаления frpc на VPN-ноде обновите статус перед освобождением маршрута.",
+    "Для обычной активации нужна свежая регистрация frpc. После удаления frpc на VPN-ноде обновите статус перед освобождением маршрута.",
+  "bridge.retiringRegistrationRequiredWytunnel":
+    "Туннель WyTunnel сейчас не подключён к мосту. Нажмите «Применить сейчас», чтобы запустить его, или активируйте маршрут без проверки ниже.",
   "bridge.refreshRegistration":
     "Обновить статус регистрации",
   "bridge.routeDetails":
@@ -2070,12 +2074,20 @@ const ru = {
     "Подтвердить и активировать",
   "bridge.activate":
     "Активировать",
+  "bridge.activateWithoutChecks":
+    "Активировать без проверки",
   "bridge.activated":
     "Маршрут активирован",
   "bridge.activatedUnverified":
     "Маршрут активирован (без проверки). Убедитесь, что трафик проходит через мост.",
+  "bridge.activatedOffline":
+    "Маршрут активирован без проверки — туннель на мосту сейчас не в сети. Трафик через мост пойдёт после восстановления соединения.",
   "bridge.activateUnverifiedWarning":
     "Маршрут онлайн, но не проверялся — активация сразу переключит на него новые и обновлённые ключи.",
+  "bridge.activateOfflineWarning":
+    "Туннель на мосту сейчас не в сети (или нет свежих данных). Вы можете активировать маршрут без проверки, но трафик через мост не пойдёт, пока туннель не подключится.",
+  "bridge.activeOfflineWarning":
+    "Туннель активного маршрута сейчас не в сети — подключения через этот мост не будут работать, пока туннель не подключится.",
   "bridge.switchedDirect":
     "Нода переведена на прямое подключение",
   "bridge.unchanged":
@@ -2190,7 +2202,7 @@ const ru = {
   "bridge.dropdownBridgeRetiring": "{name} · :{port} (выводится)",
   "bridge.dropdownBridgePrepare": "{name} · подготовить (свободно {free})",
   "bridge.needsVerifyHint":
-    "Маршрут не в сети на мосту — раскройте детали ниже, нажмите «Применить сейчас» или проверьте туннель, затем повторите переключение.",
+    "Маршрут не в сети на мосту — раскройте детали ниже: нажмите «Применить сейчас» или «Активировать без проверки», если хотите переключить принудительно.",
   "keyBridge.badgeDirectPinned": "Напрямую",
   "keyBridge.pendingSuffix": "ждёт конфига",
   "keyBridge.tipPendingDirect":
@@ -4561,8 +4573,12 @@ const en = {
     "Bridge host setup (once per bridge, as root on the bridge host)",
   "bridge.draftRegistrationRequired":
     "Install or start frpc on the VPN node. Give the bridge time to observe the registration, then refresh. Verify and activate the route once the registration is current.",
+  "bridge.draftRegistrationRequiredWytunnel":
+    "The WyTunnel link is not connected to the bridge yet. Click Apply now to start the transport, or activate the route without checks below.",
   "bridge.retiringRegistrationRequired":
-    "Reactivation requires a current registration. After removing frpc from the VPN node, refresh the status before releasing the route.",
+    "Standard reactivation requires a current frpc registration. After removing frpc from the VPN node, refresh the status before releasing the route.",
+  "bridge.retiringRegistrationRequiredWytunnel":
+    "The WyTunnel link is currently offline on the bridge. Click Apply now to start it, or activate the route without checks below.",
   "bridge.refreshRegistration":
     "Refresh registration status",
   "bridge.routeDetails":
@@ -4603,12 +4619,20 @@ const en = {
     "Confirm and activate",
   "bridge.activate":
     "Activate",
+  "bridge.activateWithoutChecks":
+    "Activate without checks",
   "bridge.activated":
     "Route activated",
   "bridge.activatedUnverified":
     "Route activated (unverified). Verify traffic flows through the bridge.",
+  "bridge.activatedOffline":
+    "Route activated without checks — the tunnel is currently offline on the bridge. Traffic will flow once the connection recovers.",
   "bridge.activateUnverifiedWarning":
     "Route is online but unverified — activating it routes new and refreshed keys through this bridge immediately.",
+  "bridge.activateOfflineWarning":
+    "The tunnel is currently offline on the bridge (or status is stale). You can activate the route without checks, but traffic will not flow until the tunnel connects.",
+  "bridge.activeOfflineWarning":
+    "The active route's tunnel is currently offline — connections through this bridge will not work until the tunnel connects.",
   "bridge.switchedDirect":
     "Node switched to Direct",
   "bridge.unchanged":
@@ -4723,7 +4747,7 @@ const en = {
   "bridge.dropdownBridgeRetiring": "{name} · :{port} (retiring)",
   "bridge.dropdownBridgePrepare": "{name} · prepare ({free} free)",
   "bridge.needsVerifyHint":
-    "This route is not online on the bridge yet — use the details below to click Apply now or check the tunnel, then switch again.",
+    "This route is not online on the bridge yet — use the details below to click Apply now or Activate without checks to switch anyway.",
   "keyBridge.badgeDirectPinned": "Direct",
   "keyBridge.pendingSuffix": "waiting for config",
   "keyBridge.tipPendingDirect":

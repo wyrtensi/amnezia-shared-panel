@@ -550,6 +550,8 @@ export const updateNodeRequestSchema = createNodeRequestSchema
     // revision the admin saw, so two admins cannot silently overwrite each other.
     vpnBridgeRouteId: z.uuid().nullable().optional(),
     expectedVpnEndpointRevision: z.int().min(0).optional(),
+    /** Skip the live bridge online-observation check when activating a route. */
+    forceBridgeActivation: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, "At least one field is required")
   .refine(
@@ -559,6 +561,15 @@ export const updateNodeRequestSchema = createNodeRequestSchema
     {
       path: ["expectedVpnEndpointRevision"],
       message: "expectedVpnEndpointRevision is required when vpnBridgeRouteId is set",
+    },
+  )
+  .refine(
+    (value) =>
+      value.forceBridgeActivation !== true ||
+      (value.vpnBridgeRouteId !== undefined && value.vpnBridgeRouteId !== null),
+    {
+      path: ["forceBridgeActivation"],
+      message: "forceBridgeActivation requires a non-null vpnBridgeRouteId",
     },
   );
 

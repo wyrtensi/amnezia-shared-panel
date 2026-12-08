@@ -162,10 +162,15 @@ export const setNodeEndpoint = (
   nodeId: string,
   routeId: string | null,
   expectedVpnEndpointRevision: number,
+  options?: { force?: boolean },
 ) =>
   request<{ id: string; vpnEndpoint: NodeEndpointAssignment }>(
     `/api/admin/nodes/${nodeId}`,
-    json("PATCH", { vpnBridgeRouteId: routeId, expectedVpnEndpointRevision }),
+    json("PATCH", {
+      vpnBridgeRouteId: routeId,
+      expectedVpnEndpointRevision,
+      ...(options?.force ? { forceBridgeActivation: true } : {}),
+    }),
   );
 
 export const setAddressBridgeMode = (

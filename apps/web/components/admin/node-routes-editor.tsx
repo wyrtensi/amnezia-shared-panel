@@ -126,11 +126,12 @@ export async function saveRouteAssignment(
   routeId: string | null,
   revision: number,
   registrationMarker?: string,
+  options?: { force?: boolean },
 ) {
   if (routeId !== null && registrationMarker !== undefined) {
     await verifyRouteByOperator(request, routeId, registrationMarker);
   }
-  return setNodeEndpoint(request, nodeId, routeId, revision);
+  return setNodeEndpoint(request, nodeId, routeId, revision, options);
 }
 
 /**
@@ -295,7 +296,7 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
     targetNodeId: string,
     routeId: string | null,
     targetRevision: number,
-    options?: { registrationMarker?: string; unverified?: boolean },
+    options?: { registrationMarker?: string; unverified?: boolean; force?: boolean },
   ) =>
     runForNode(
       targetNodeId,
@@ -307,6 +308,7 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
           routeId,
           targetRevision,
           options?.registrationMarker,
+          options?.force ? { force: true } : undefined,
         );
         await reloadAdmin();
         if (!result.vpnEndpoint.changed) {
@@ -314,6 +316,9 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
         }
         if (routeId === null) {
           return t("bridge.switchedDirect");
+        }
+        if (options?.force) {
+          return { tone: "warning", text: t("bridge.activatedOffline") };
         }
         if (options?.unverified) {
           return { tone: "warning", text: t("bridge.activatedUnverified") };
@@ -710,13 +715,14 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
                               onRun={(name, action, refetchOnError) =>
                                 runForNode(server.id, name, action, refetchOnError)
                               }
-                              onActivate={(marker) =>
+                              onActivate={(marker, options) =>
                                 void activate(
                                   server.id,
                                   route.id,
                                   detailRoutes.vpnEndpointRevision,
                                   {
                                     registrationMarker: marker,
+                                    force: options?.force,
                                     unverified: !(
                                       route.verification.kind === "candidate" &&
                                       route.verification.status === "valid"
@@ -778,13 +784,14 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
                               onRun={(name, action, refetchOnError) =>
                                 runForNode(server.id, name, action, refetchOnError)
                               }
-                              onActivate={(marker) =>
+                              onActivate={(marker, options) =>
                                 void activate(
                                   server.id,
                                   route.id,
                                   detailRoutes.vpnEndpointRevision,
                                   {
                                     registrationMarker: marker,
+                                    force: options?.force,
                                     unverified: !(
                                       route.verification.kind === "candidate" &&
                                       route.verification.status === "valid"
@@ -858,6 +865,11 @@ function CurrentAssignment({
       </div>
       {active ? (
         <>
+          {active.registration.status !== "online" ? (
+            <Callout tone="warning" icon={<TriangleAlert className="h-4 w-4" />}>
+              {t("bridge.activeOfflineWarning")}
+            </Callout>
+          ) : null}
           <BridgeRouteFacts route={active} t={t} lang={lang} />
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -1157,7 +1169,7 @@ export function CandidateRoute({
     action: () => Promise<string | void>,
     refetchOnError?: boolean,
   ) => Promise<void>;
-  onActivate: (registrationMarker?: string) => void;
+  onActivate: (registrationMarker?: string, options?: { force?: boolean }) => void;
   onRefresh: () => void;
   onEditTransport?: (target: EditableRouteTransportTarget) => void;
 }) {
@@ -1249,6 +1261,65 @@ export function CandidateRoute({
   ) : null;
   const bridgeSetup = bridge && bridgeNeedsHostSetup(bridge) ? bridge.setupCommands : null;
 
+  const verificationTools = (
+    <details className="rounded-md border px-2 py-1.5">
+      <summary className="cursor-pointer text-xs font-medium">{t("bridge.verificationTools")}</summary>
+      <div className="mt-2 space-y-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          onClick={() => void verifyWithProbe()}
+        >
+          {t("bridge.verifyProbe")}
+        </Button>
+        {probeUnavailable ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t(`bridge.err.${probeUnavailable}`)}
+          </p>
+        ) : null}
+        {testKeys.length === 0 ? (
+          <p className="text-xs text-muted-foreground">{t("bridge.testConfigNoKey")}</p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={keyId} onValueChange={setSelectedKeyId} disabled={disabled}>
+              <SelectTrigger aria-label={t("bridge.testKey")} className="min-w-0 sm:w-auto">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {testKeys.map((key) => (
+                  <SelectItem key={key.id} value={key.id}>
+                    {key.deviceLabel || key.deviceType} · {key.id.slice(0, 8)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled || !keyId}
+              onClick={() => void downloadTest()}
+            >
+              <Download className="h-4 w-4" /> {t("bridge.testDownload")}
+            </Button>
+            <p className="basis-full text-xs text-muted-foreground">{t("bridge.testKeyIsolationHint")}</p>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+
+  const registrationRequiredKey =
+    route.transport === "wytunnel"
+      ? retiring
+        ? "bridge.retiringRegistrationRequiredWytunnel"
+        : "bridge.draftRegistrationRequiredWytunnel"
+      : retiring
+        ? "bridge.retiringRegistrationRequired"
+        : "bridge.draftRegistrationRequired";
+
   return (
     <section className="space-y-3 rounded-lg border bg-card p-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1336,7 +1407,7 @@ export function CandidateRoute({
       {!registered ? (
         <div className="space-y-2">
           <p className="text-sm text-muted-foreground">
-            {t(retiring ? "bridge.retiringRegistrationRequired" : "bridge.draftRegistrationRequired")}
+            {t(registrationRequiredKey)}
           </p>
           {setupNeeded && bridgeSetup ? (
             <div className="space-y-2">
@@ -1346,9 +1417,24 @@ export function CandidateRoute({
             </div>
           ) : null}
           {setupNeeded ? nodeSetup : null}
-          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={onRefresh}>
-            <RefreshCw className="h-4 w-4" /> {t("bridge.refreshRegistration")}
-          </Button>
+          <Callout tone="warning" icon={<TriangleAlert className="h-4 w-4" />}>
+            {t("bridge.activateOfflineWarning")}
+          </Callout>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={disabled}
+              onClick={() => onActivate(undefined, { force: true })}
+            >
+              {t("bridge.activateWithoutChecks")}
+            </Button>
+            <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={onRefresh}>
+              <RefreshCw className="h-4 w-4" /> {t("bridge.refreshRegistration")}
+            </Button>
+          </div>
+          {verificationTools}
         </div>
       ) : (
         <form
@@ -1368,53 +1454,7 @@ export function CandidateRoute({
             {t("bridge.activate")}
           </Button>
 
-          <details className="rounded-md border px-2 py-1.5">
-            <summary className="cursor-pointer text-xs font-medium">{t("bridge.verificationTools")}</summary>
-            <div className="mt-2 space-y-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={disabled}
-                onClick={() => void verifyWithProbe()}
-              >
-                {t("bridge.verifyProbe")}
-              </Button>
-              {probeUnavailable ? (
-                <p role="status" className="text-xs text-muted-foreground">
-                  {t(`bridge.err.${probeUnavailable}`)}
-                </p>
-              ) : null}
-              {testKeys.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t("bridge.testConfigNoKey")}</p>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select value={keyId} onValueChange={setSelectedKeyId} disabled={disabled}>
-                    <SelectTrigger aria-label={t("bridge.testKey")} className="min-w-0 sm:w-auto">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {testKeys.map((key) => (
-                        <SelectItem key={key.id} value={key.id}>
-                          {key.deviceLabel || key.deviceType} · {key.id.slice(0, 8)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={disabled || !keyId}
-                    onClick={() => void downloadTest()}
-                  >
-                    <Download className="h-4 w-4" /> {t("bridge.testDownload")}
-                  </Button>
-                  <p className="basis-full text-xs text-muted-foreground">{t("bridge.testKeyIsolationHint")}</p>
-                </div>
-              )}
-            </div>
-          </details>
+          {verificationTools}
         </form>
       )}
 

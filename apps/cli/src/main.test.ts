@@ -2140,6 +2140,21 @@ describe("bridge commands", () => {
     expect(out).toContain("revision 8");
   });
 
+  it("bridge-route-activate --force sends forceBridgeActivation: true", async () => {
+    const calls = stubFetch([
+      { body: [bridge] },
+      { body: { nodeId: NODE, vpnEndpointRevision: 7, activeRoute: null, drafts: [], retiring: [] } },
+      { body: { id: NODE, vpnEndpoint: { changed: true, vpnEndpointRevision: 8, activeRoute: null } } },
+    ]);
+    const out = await run(["bridge-route-activate", ROUTE, "--force", "--confirm"]);
+    expect(sentBody(calls[2]!)).toEqual({
+      vpnBridgeRouteId: ROUTE,
+      expectedVpnEndpointRevision: 7,
+      forceBridgeActivation: true,
+    });
+    expect(out).toContain("revision 8");
+  });
+
   it("bridge-route-activate fails clearly for an unknown route and on a stale revision", async () => {
     stubFetch([{ body: [{ ...bridge, routes: [] }] }]);
     await expect(run(["bridge-route-activate", ROUTE, "--confirm"])).rejects.toThrow(/BRIDGE_ROUTE_NOT_FOUND/);

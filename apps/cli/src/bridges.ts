@@ -1567,6 +1567,7 @@ async function patchEndpoint(
   api: BridgeApi,
   nodeId: string,
   routeId: string | null,
+  options?: { force?: boolean },
 ): Promise<{ vpnEndpoint?: { changed: boolean; vpnEndpointRevision: number } }> {
   const current = await api<NodeRoutesView>(`/api/admin/nodes/${nodeId}/vpn-bridge-routes`);
   return api(`/api/admin/nodes/${nodeId}`, {
@@ -1574,6 +1575,7 @@ async function patchEndpoint(
     body: JSON.stringify({
       vpnBridgeRouteId: routeId,
       expectedVpnEndpointRevision: current.vpnEndpointRevision,
+      ...(options?.force ? { forceBridgeActivation: true } : {}),
     }),
   });
 }
@@ -1593,17 +1595,20 @@ function printEndpointResult(
 }
 
 export async function cmdBridgeRouteActivate(api: BridgeApi, args: string[]): Promise<void> {
-  const usage = "Usage: bridge-route-activate <route-id> --confirm";
-  assertStrictArgs(args, { positionals: 1, usage });
+  const usage = "Usage: bridge-route-activate <route-id> --confirm [--force]";
+  assertStrictArgs(args, { positionals: 1, boolFlags: ["force"], usage });
   const routeId = requireUuid(positionals(args)[0], "route-id", usage);
+  const force = args.includes("--force");
   const route = await findRouteNode(api, routeId);
   if (!confirmed(args)) {
     return preview([
       `Would switch node ${route.nodeId}${route.nodeName ? ` (${route.nodeName})` : ""} to route ${routeId} (public udp port ${route.publicUdpPort}).`,
-      "The API refuses it without a fresh observation and a recent verification of the route.",
+      force
+        ? "With --force, the API skips the live bridge online-observation check."
+        : "The API requires a fresh online observation of the route unless --force is passed.",
     ]);
   }
-  const result = await patchEndpoint(api, route.nodeId, routeId);
+  const result = await patchEndpoint(api, route.nodeId, routeId, { force });
   printEndpointResult(result, `route ${routeId}`);
 }
 
@@ -1844,9 +1849,9 @@ export const BRIDGE_USAGE_LINES = `  infrastructure [--json]                 Lis
                                           with automatic frpc rollback, or --stop both sides
   bridge-frps <bridge-id> --on|--off [--json]
                                           Enable or disable amnezia-frps.service on bridge host
-  bridge-route-activate <route-id> --confirm
-                                          Switch the route's node onto it (needs a fresh
-                                          observation and a verification < 30 min old)
+  bridge-route-activate <route-id> --confirm [--force]
+                                          Switch the route's node onto it (use --force to skip
+                                          the live bridge online check)
   bridge-route-direct <node-id> --confirm Switch a node back to Direct
   bridge-route-release <route-id> --confirm
                                           Free a non-active route's port

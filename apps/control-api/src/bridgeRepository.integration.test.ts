@@ -873,6 +873,22 @@ describe("bridge registry (real PostgreSQL)", () => {
       expect((await routeRow(route.id))?.state).toBe("active");
     });
 
+    runDatabaseTest("activates offline or unobserved route when forceBridgeActivation is true", async () => {
+      const bridge = await createBridge();
+      const nodeId = await seedNode("force-offline-ok");
+      const { route } = await repository.prepareBridgeRoute(admin, nodeId, { bridgeId: bridge.id });
+      await observe(bridge.id, route.id, { online: false, marker: null });
+      const res = (await repository.updateNode(admin, nodeId, {
+        vpnBridgeRouteId: route.id,
+        expectedVpnEndpointRevision: 0,
+        forceBridgeActivation: true,
+      })) as {
+        vpnEndpoint: { changed: boolean; vpnEndpointRevision: number; activeRoute: { id: string } | null };
+      };
+      expect(res.vpnEndpoint).toMatchObject({ changed: true, vpnEndpointRevision: 1 });
+      expect((await routeRow(route.id))?.state).toBe("active");
+    });
+
     runDatabaseTest("a route of another node is not found", async () => {
       const bridge = await createBridge();
       const owner = await seedNode("owner");

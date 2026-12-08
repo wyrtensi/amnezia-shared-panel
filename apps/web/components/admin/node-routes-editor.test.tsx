@@ -60,7 +60,7 @@ describe("CandidateRoute", () => {
     { status: "offline", marker: null, observedAt },
     { status: "unknown", marker: null, observedAt },
     { status: "online", marker: null, observedAt },
-  ] as const)("leads with setup when $status has no current registration marker", (registration) => {
+  ] as const)("offers force activation and verification tools alongside setup when $status has no registration marker", (registration) => {
     const html = render({ registration });
     expect(html).toContain(route.setupCommands?.dryRun);
     expect(html).toContain(route.setupCommands?.checkTls);
@@ -69,11 +69,24 @@ describe("CandidateRoute", () => {
     expect(html.indexOf(copy["bridge.nodeSetup"])).toBeLessThan(html.indexOf("<details"));
     expect(html).toContain(copy["bridge.transport.applyNow"]);
     expect(html).toContain(copy["bridge.transport.stopNow"]);
-    expect(html).not.toContain(copy["bridge.verifyProbe"]);
+    expect(html).toContain(copy["bridge.activateOfflineWarning"]);
+    const forceBtn = html.match(new RegExp("<button[^>]*>" + copy["bridge.activateWithoutChecks"] + "</button>"));
+    expect(forceBtn?.[0]).toBeDefined();
+    expect(forceBtn?.[0]).not.toContain(' disabled=""');
+    expect(html).toContain(copy["bridge.verifyProbe"]);
     expect(html).not.toContain(confirmLabel);
     expect(html).not.toContain(activateLabel);
-    expect(html).not.toContain(copy["bridge.activate"]);
     expect(html).toContain(copy["bridge.cancelDraft"]);
+  });
+
+  it("uses WyTunnel wording instead of frpc when an offline WyTunnel candidate is shown", () => {
+    const html = render({
+      transport: "wytunnel",
+      state: "retiring",
+      registration: { status: "offline", marker: null, observedAt },
+    });
+    expect(html).toContain(copy["bridge.retiringRegistrationRequiredWytunnel"]);
+    expect(html).not.toContain(copy["bridge.retiringRegistrationRequired"]);
   });
 
   it("allows activating an online candidate route directly with a non-blocking unverified warning", () => {
@@ -169,6 +182,19 @@ describe("saveRouteAssignment", () => {
     expect(request).toHaveBeenCalledExactlyOnceWith(nodePath, {
       method: "PATCH",
       body: JSON.stringify({ vpnBridgeRouteId: route.id, expectedVpnEndpointRevision: 17 }),
+    });
+  });
+
+  it("sends forceBridgeActivation when activating without online registration checks", async () => {
+    const request = vi.fn().mockResolvedValueOnce({ vpnEndpoint: { changed: true } });
+    await saveRouteAssignment(request, route.nodeId, route.id, 17, undefined, { force: true });
+    expect(request).toHaveBeenCalledExactlyOnceWith(nodePath, {
+      method: "PATCH",
+      body: JSON.stringify({
+        vpnBridgeRouteId: route.id,
+        expectedVpnEndpointRevision: 17,
+        forceBridgeActivation: true,
+      }),
     });
   });
 });
