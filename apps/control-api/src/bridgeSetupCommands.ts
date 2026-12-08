@@ -2,7 +2,10 @@ import {
   BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT,
   WYTUNNEL_DEFAULT_REPO,
   deriveWytunnelTransportPort,
+  isSymmetricFaketcpConfig,
   normalizeWytunnelTransportConfig,
+  wytunnelConfigNeedsReversePort,
+  wytunnelConfigRequiresRawTransports,
   type BridgePanelDoorMode,
   type BridgePanelDoorSetup,
   type BridgeRouteTransport,
@@ -122,7 +125,10 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--keepalive", cfg.keepaliveSec],
       ["--handshake-mode", cfg.handshakeMode],
     ];
-    const isBidirectional = cfg.connectMode !== "forward";
+    const isSymmetricFaketcp = isSymmetricFaketcpConfig(cfg);
+    const isBidirectional = isSymmetricFaketcp && cfg.connectMode !== "forward";
+    const requiresRaw = wytunnelConfigRequiresRawTransports(cfg);
+    const needsReversePort = wytunnelConfigNeedsReversePort(cfg);
     const effectiveReversePort = cfg.reverseTransportPort ?? transportPort;
     if (isBidirectional) {
       nodeArgs.push(
@@ -137,6 +143,28 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
           ["--auto-preferred", cfg.autoPreferredDirection],
           ["--auto-failover-delay", cfg.autoFailoverDelaySec],
           ["--auto-failback-probe", cfg.autoFailbackProbeSec],
+        );
+      }
+    } else if (needsReversePort) {
+      nodeArgs.push(["--reverse-port", effectiveReversePort]);
+    }
+    if (requiresRaw) {
+      nodeArgs.push(
+        ["--tx-transport", cfg.rxTransport],
+        ["--rx-transport", cfg.txTransport],
+        ["--cipher", cfg.cipher],
+        ["--psk-file", `/etc/amnezia-node/wytunnel/${route.id}.psk`],
+      );
+      if (cfg.fallbackRxTransports.length > 0) {
+        nodeArgs.push(["--fallback-tx", cfg.fallbackRxTransports.join(",")]);
+      }
+      if (cfg.fallbackTxTransports.length > 0) {
+        nodeArgs.push(["--fallback-rx", cfg.fallbackTxTransports.join(",")]);
+      }
+      if (cfg.fallbackTxTransports.length > 0 || cfg.fallbackRxTransports.length > 0) {
+        nodeArgs.push(
+          ["--fallback-delay", cfg.fallbackDelaySec],
+          ["--fallback-probe-interval", cfg.fallbackProbeSec],
         );
       }
     }
@@ -165,6 +193,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     const nodeFlags: string[] = [
       cfg.poolSize > 0 ? "--pool-mode" : "--direct-mode",
       ...(cfg.connectMode === "auto" && !cfg.autoFailback ? ["--no-auto-failback"] : []),
+      ...(requiresRaw && !cfg.fallbackFailback ? ["--no-fallback-failback"] : []),
       ...(!cfg.ebpfEnabled ? ["--no-ebpf"] : []),
     ];
 
@@ -192,6 +221,28 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
           ["--auto-failback-probe", cfg.autoFailbackProbeSec],
         );
       }
+    } else if (needsReversePort) {
+      bridgeArgs.push(["--reverse-port", effectiveReversePort]);
+    }
+    if (requiresRaw) {
+      bridgeArgs.push(
+        ["--tx-transport", cfg.txTransport],
+        ["--rx-transport", cfg.rxTransport],
+        ["--cipher", cfg.cipher],
+        ["--psk-file", `/etc/amnezia-bridge/wytunnel/${route.id}.psk`],
+      );
+      if (cfg.fallbackTxTransports.length > 0) {
+        bridgeArgs.push(["--fallback-tx", cfg.fallbackTxTransports.join(",")]);
+      }
+      if (cfg.fallbackRxTransports.length > 0) {
+        bridgeArgs.push(["--fallback-rx", cfg.fallbackRxTransports.join(",")]);
+      }
+      if (cfg.fallbackTxTransports.length > 0 || cfg.fallbackRxTransports.length > 0) {
+        bridgeArgs.push(
+          ["--fallback-delay", cfg.fallbackDelaySec],
+          ["--fallback-probe-interval", cfg.fallbackProbeSec],
+        );
+      }
     }
     if (wytunnelRepo && wytunnelRepo !== WYTUNNEL_DEFAULT_REPO) {
       bridgeArgs.push(["--repo", wytunnelRepo]);
@@ -214,6 +265,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     if (fecValue) bridgeArgs.push(["--fec", fecValue]);
     const bridgeFlags: string[] = [
       ...(cfg.connectMode === "auto" && !cfg.autoFailback ? ["--no-auto-failback"] : []),
+      ...(requiresRaw && !cfg.fallbackFailback ? ["--no-fallback-failback"] : []),
       ...(!cfg.ebpfEnabled ? ["--no-ebpf"] : []),
       ...(route.bridgeFrpsEnabled === false ? ["--disable-frps"] : []),
     ];

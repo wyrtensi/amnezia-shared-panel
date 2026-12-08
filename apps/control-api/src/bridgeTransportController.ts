@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import {
   BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
@@ -7,13 +7,20 @@ import {
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_MIN_VERSION,
   WYTUNNEL_FALLBACK_TAG,
+  WYTUNNEL_RAW_TRANSPORTS_CAPABILITY,
+  WYTUNNEL_RAW_TRANSPORTS_MIN_VERSION,
   bridgeAgentTransportStatusSchema,
   bridgeRouteTelemetrySchema,
   deriveWytunnelTransportPort,
   isAllowedBridgeManagementUrl,
+  isPureRawWytunnelConfig,
+  isSymmetricFaketcpConfig,
   isWytunnelFecSupported,
   isWytunnelVersionOutdated,
   normalizeWytunnelTransportConfig,
+  wytunnelConfigNeedsReversePort,
+  wytunnelConfigRequiresPsk,
+  wytunnelConfigRequiresRawTransports,
   WYTUNNEL_FEC_MAX_K,
   WYTUNNEL_FEC_MAX_M,
   readBridgeAgentIdentity,
@@ -29,6 +36,7 @@ import {
   applyBridgePollResult,
   auditEvents,
   decryptSecret,
+  encryptSecret,
   nodes,
   vpnBridgeRoutes,
   vpnBridges,
@@ -72,6 +80,10 @@ type LoadedRouteContext = {
     transportPort: number | null;
     reverseTransportPort: number | null;
     transportConfigJson: unknown;
+    transportPskCiphertext: string | null;
+    transportPskNonce: string | null;
+    transportPskAuthTag: string | null;
+    transportPskKeyVersion: number | null;
     observedTelemetry: unknown;
   };
   bridge: {
@@ -528,6 +540,10 @@ export class BridgeTransportController {
         transportPort: vpnBridgeRoutes.transportPort,
         reverseTransportPort: vpnBridgeRoutes.reverseTransportPort,
         transportConfigJson: vpnBridgeRoutes.transportConfigJson,
+        transportPskCiphertext: vpnBridgeRoutes.transportPskCiphertext,
+        transportPskNonce: vpnBridgeRoutes.transportPskNonce,
+        transportPskAuthTag: vpnBridgeRoutes.transportPskAuthTag,
+        transportPskKeyVersion: vpnBridgeRoutes.transportPskKeyVersion,
         observedTelemetry: vpnBridgeRoutes.observedTelemetry,
         bridgeName: vpnBridges.name,
         bridgePublicIpv4: vpnBridges.publicIpv4,
@@ -567,6 +583,10 @@ export class BridgeTransportController {
         transportPort: row.transportPort,
         reverseTransportPort: row.reverseTransportPort ?? null,
         transportConfigJson: row.transportConfigJson,
+        transportPskCiphertext: row.transportPskCiphertext ?? null,
+        transportPskNonce: row.transportPskNonce ?? null,
+        transportPskAuthTag: row.transportPskAuthTag ?? null,
+        transportPskKeyVersion: row.transportPskKeyVersion ?? null,
         observedTelemetry: row.observedTelemetry ?? null,
       },
       bridge: {
@@ -626,6 +646,8 @@ export class BridgeTransportController {
     ]);
     const nodeBidirectional = nodeCap.capabilities.includes(WYTUNNEL_BIDIRECTIONAL_CAPABILITY);
     const bridgeBidirectional = bridgeCap.capabilities.includes(WYTUNNEL_BIDIRECTIONAL_CAPABILITY);
+    const nodeRawTransports = nodeCap.capabilities.includes(WYTUNNEL_RAW_TRANSPORTS_CAPABILITY);
+    const bridgeRawTransports = bridgeCap.capabilities.includes(WYTUNNEL_RAW_TRANSPORTS_CAPABILITY);
 
     const cfg = normalizeWytunnelTransportConfig(ctx.route.transportConfigJson);
     const mode = request.mode ?? "apply";
@@ -681,7 +703,36 @@ export class BridgeTransportController {
       const transportPort =
         ctx.route.transportPort ??
         deriveWytunnelTransportPort(ctx.route.publicUdpPort, udpPoolStart);
-      const isBidirectional = cfg.connectMode !== "forward";
+      const isSymmetricFaketcp = isSymmetricFaketcpConfig(cfg);
+      const isBidirectional = isSymmetricFaketcp && cfg.connectMode !== "forward";
+      const requiresRaw = wytunnelConfigRequiresRawTransports(cfg);
+      const requiresPsk = wytunnelConfigRequiresPsk(cfg);
+      const needsReversePort = wytunnelConfigNeedsReversePort(cfg);
+
+      if (requiresRaw) {
+        if (!bridgeRawTransports) {
+          throw new ApiError(
+            409,
+            "Bridge agent does not support raw/asymmetric WyTunnel transports (wytunnel.raw_transports.v1); update bridge-agent first",
+            "BRIDGE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (!nodeRawTransports) {
+          throw new ApiError(
+            409,
+            "Node agent does not support raw/asymmetric WyTunnel transports (wytunnel.raw_transports.v1); update node-agent first",
+            "NODE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (isWytunnelVersionOutdated(version, WYTUNNEL_RAW_TRANSPORTS_MIN_VERSION)) {
+          throw new ApiError(
+            409,
+            `WyTunnel ${version} does not support ESP/L2TPv3 or asymmetric wire transports; requires >= v${WYTUNNEL_RAW_TRANSPORTS_MIN_VERSION}`,
+            "WYTUNNEL_VERSION_UNSUPPORTED",
+          );
+        }
+      }
+
       if (isBidirectional) {
         if (!bridgeBidirectional) {
           throw new ApiError(
@@ -706,6 +757,41 @@ export class BridgeTransportController {
         }
       }
 
+      let routePsk: string | undefined;
+      if (requiresPsk) {
+        if (
+          ctx.route.transportPskCiphertext &&
+          ctx.route.transportPskNonce &&
+          ctx.route.transportPskAuthTag &&
+          ctx.route.transportPskKeyVersion !== null
+        ) {
+          routePsk = decryptSecret(
+            {
+              ciphertext: ctx.route.transportPskCiphertext,
+              nonce: ctx.route.transportPskNonce,
+              authTag: ctx.route.transportPskAuthTag,
+              keyVersion: ctx.route.transportPskKeyVersion,
+            },
+            this.options.keyring,
+          );
+        } else {
+          routePsk = randomBytes(32).toString("hex");
+          const keyVersions = Object.keys(this.options.keyring).map(Number).filter(Number.isFinite);
+          const keyVersion = keyVersions.length > 0 ? Math.max(...keyVersions) : 1;
+          const encrypted = encryptSecret(routePsk, this.options.keyring, keyVersion);
+          await this.options.db
+            .update(vpnBridgeRoutes)
+            .set({
+              transportPskCiphertext: encrypted.ciphertext,
+              transportPskNonce: encrypted.nonce,
+              transportPskAuthTag: encrypted.authTag,
+              transportPskKeyVersion: encrypted.keyVersion,
+              updatedAt: new Date(),
+            })
+            .where(eq(vpnBridgeRoutes.id, ctx.route.id));
+        }
+      }
+
       const effectiveReversePort =
         cfg.reverseTransportPort ?? ctx.route.reverseTransportPort ?? transportPort;
       const bidirectionalNodeFields: Record<string, unknown> = isBidirectional
@@ -724,7 +810,9 @@ export class BridgeTransportController {
                 }
               : {}),
           }
-        : {};
+        : needsReversePort
+          ? { reverseTransportPort: effectiveReversePort }
+          : {};
       const bidirectionalBridgeFields: Record<string, unknown> = isBidirectional
         ? {
             connectMode: cfg.connectMode,
@@ -737,6 +825,36 @@ export class BridgeTransportController {
                   autoFailbackProbeSec: cfg.autoFailbackProbeSec,
                 }
               : {}),
+          }
+        : needsReversePort
+          ? { reverseTransportPort: effectiveReversePort }
+          : {};
+
+      // Mirror TX/RX directions for the node (server): bridge TX == node RX, bridge RX == node TX.
+      const rawNodeFields: Record<string, unknown> = requiresRaw
+        ? {
+            txTransport: cfg.rxTransport,
+            rxTransport: cfg.txTransport,
+            fallbackTxTransports: cfg.fallbackRxTransports,
+            fallbackRxTransports: cfg.fallbackTxTransports,
+            fallbackDelaySec: cfg.fallbackDelaySec,
+            fallbackFailback: cfg.fallbackFailback,
+            fallbackProbeSec: cfg.fallbackProbeSec,
+            cipher: cfg.cipher,
+            ...(routePsk ? { psk: routePsk } : {}),
+          }
+        : {};
+      const rawBridgeFields: Record<string, unknown> = requiresRaw
+        ? {
+            txTransport: cfg.txTransport,
+            rxTransport: cfg.rxTransport,
+            fallbackTxTransports: cfg.fallbackTxTransports,
+            fallbackRxTransports: cfg.fallbackRxTransports,
+            fallbackDelaySec: cfg.fallbackDelaySec,
+            fallbackFailback: cfg.fallbackFailback,
+            fallbackProbeSec: cfg.fallbackProbeSec,
+            cipher: cfg.cipher,
+            ...(routePsk ? { psk: routePsk } : {}),
           }
         : {};
 
@@ -762,6 +880,7 @@ export class BridgeTransportController {
       const nodeStagePayload: Record<string, unknown> = {
         ...nodeStageBasePayload,
         ...bidirectionalNodeFields,
+        ...rawNodeFields,
       };
       const bridgeApplyPayload: Record<string, unknown> = {
         action: "apply_wytunnel",
@@ -783,6 +902,7 @@ export class BridgeTransportController {
         version,
         ...(repo ? { repo } : {}),
         ...bidirectionalBridgeFields,
+        ...rawBridgeFields,
       };
 
       const rollbackAfterBridgeApplyFailure = async (): Promise<void> => {
@@ -1010,7 +1130,12 @@ export class BridgeTransportController {
       nodeTargetIp,
       ...(rolledBack ? { rolledBack } : {}),
       ...(appliedWytunnel
-        ? { connected: cfg.poolSize > 0 ? wytunnelConnected(status, ctx.route.id) : null }
+        ? {
+            connected:
+              cfg.poolSize > 0 || isPureRawWytunnelConfig(cfg)
+                ? wytunnelConnected(status, ctx.route.id)
+                : null,
+          }
         : {}),
       steps,
     };

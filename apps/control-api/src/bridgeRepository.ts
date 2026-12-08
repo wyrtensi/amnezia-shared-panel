@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import {
   BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT,
@@ -13,6 +13,8 @@ import {
   probeCapabilityInputOf,
   probeLevelsSchema,
   probeSupportsBridgeMeasurement,
+  wytunnelConfigNeedsReversePort,
+  wytunnelConfigRequiresPsk,
   wytunnelTransportConfigSchema,
   type BridgeRouteCandidateCheckPayload,
   type ProbeCapabilityInput,
@@ -52,6 +54,7 @@ import {
   CLEARED_BRIDGE_ROUTE_ALERT,
   auditEvents,
   decryptSecret,
+  encryptSecret,
   jobOutbox,
   nodes,
   nodeReachabilityResults,
@@ -1532,7 +1535,7 @@ export class PostgresBridgeRepository {
             : null;
         const transportConfigJson = validatedConfig ?? {};
         const reverseTransportPort =
-          validatedConfig && validatedConfig.connectMode !== "forward"
+          validatedConfig && wytunnelConfigNeedsReversePort(validatedConfig)
             ? (validatedConfig.reverseTransportPort ?? transportPort)
             : null;
         if (reverseTransportPort !== null) {
@@ -1566,6 +1569,14 @@ export class PostgresBridgeRepository {
             );
           }
         }
+        const encryptedPsk =
+          validatedConfig && wytunnelConfigRequiresPsk(validatedConfig)
+            ? encryptSecret(
+                randomBytes(32).toString("hex"),
+                this.options.keyring,
+                this.options.activeKeyVersion,
+              )
+            : null;
         await tx.insert(vpnBridgeRoutes).values({
           id: routeId,
           nodeId,
@@ -1576,6 +1587,14 @@ export class PostgresBridgeRepository {
           transportPort,
           reverseTransportPort,
           transportConfigJson,
+          ...(encryptedPsk
+            ? {
+                transportPskCiphertext: encryptedPsk.ciphertext,
+                transportPskNonce: encryptedPsk.nonce,
+                transportPskAuthTag: encryptedPsk.authTag,
+                transportPskKeyVersion: encryptedPsk.keyVersion,
+              }
+            : {}),
           frpProxyName: bridgeFrpProxyName(routeId),
         });
         await tx.insert(auditEvents).values({
@@ -1681,7 +1700,7 @@ export class PostgresBridgeRepository {
             : null;
         const nextTransportConfig = validatedNextConfig ?? {};
         const nextReverseTransportPort =
-          validatedNextConfig && validatedNextConfig.connectMode !== "forward"
+          validatedNextConfig && wytunnelConfigNeedsReversePort(validatedNextConfig)
             ? (validatedNextConfig.reverseTransportPort ?? nextTransportPort)
             : null;
         if (nextReverseTransportPort !== null) {
@@ -1719,6 +1738,17 @@ export class PostgresBridgeRepository {
         const transportTypeChanged = nextTransport !== route.transport;
         const transportChanged =
           transportTypeChanged || nextTransportPort !== route.transportPort;
+        const needsNewPsk =
+          validatedNextConfig !== null &&
+          wytunnelConfigRequiresPsk(validatedNextConfig) &&
+          !route.transportPskCiphertext;
+        const encryptedPsk = needsNewPsk
+          ? encryptSecret(
+              randomBytes(32).toString("hex"),
+              this.options.keyring,
+              this.options.activeKeyVersion,
+            )
+          : null;
         const now = new Date();
         await tx
           .update(vpnBridgeRoutes)
@@ -1727,6 +1757,15 @@ export class PostgresBridgeRepository {
             transportPort: nextTransportPort,
             reverseTransportPort: nextReverseTransportPort,
             transportConfigJson: nextTransportConfig,
+            // Preserve any existing route PSK across switches back to faketcp/frp_tcp until route release.
+            ...(encryptedPsk
+              ? {
+                  transportPskCiphertext: encryptedPsk.ciphertext,
+                  transportPskNonce: encryptedPsk.nonce,
+                  transportPskAuthTag: encryptedPsk.authTag,
+                  transportPskKeyVersion: encryptedPsk.keyVersion,
+                }
+              : {}),
             ...(transportChanged
               ? {
                   observedOnline: null,

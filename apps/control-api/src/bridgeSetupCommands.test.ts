@@ -344,4 +344,43 @@ describe("bridge setup commands", () => {
     expect(door.haproxyBackendSnippet).toContain("server panel_tunnel 127.0.0.1:14443");
     expect(door.haproxyBackendSnippet).toContain("server panel_direct 203.0.113.20:443 check inter 30s backup");
   });
+
+  it("emits mirrored ESP/L2TPv3 wire transport flags and psk-file paths", () => {
+    const cmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41004,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      nodePublicIp: "203.0.113.12",
+      transport: "wytunnel",
+      transportPort: 14104,
+      transportConfig: {
+        poolSize: 0,
+        txTransport: "esp",
+        rxTransport: "l2tpv3",
+        fallbackTxTransports: ["l2tpv3"],
+        fallbackRxTransports: ["esp"],
+        fallbackDelaySec: 12,
+        fallbackFailback: false,
+        fallbackProbeSec: 90,
+        cipher: "none",
+      },
+    });
+    expect(cmd.bridgeInstall).toContain("--tx-transport esp");
+    expect(cmd.bridgeInstall).toContain("--rx-transport l2tpv3");
+    expect(cmd.bridgeInstall).toContain("--fallback-tx l2tpv3");
+    expect(cmd.bridgeInstall).toContain("--fallback-rx esp");
+    expect(cmd.bridgeInstall).toContain("--cipher none");
+    expect(cmd.bridgeInstall).toContain(`--psk-file /etc/amnezia-bridge/wytunnel/${ROUTE_ID}.psk`);
+    expect(cmd.bridgeInstall).toContain("--no-fallback-failback");
+
+    expect(cmd.install).toContain("--tx-transport l2tpv3");
+    expect(cmd.install).toContain("--rx-transport esp");
+    expect(cmd.install).toContain("--fallback-tx esp");
+    expect(cmd.install).toContain("--fallback-rx l2tpv3");
+    expect(cmd.install).toContain("--cipher none");
+    expect(cmd.install).toContain(`--psk-file /etc/amnezia-node/wytunnel/${ROUTE_ID}.psk`);
+    expect(cmd.install).toContain("--no-fallback-failback");
+  });
 });
