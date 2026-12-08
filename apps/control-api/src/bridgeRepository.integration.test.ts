@@ -863,29 +863,15 @@ describe("bridge registry (real PostgreSQL)", () => {
         await verify(routeId, { marker: "m-1" });
       }, "BRIDGE_OBSERVATION_STALE"),
     );
-    runDatabaseTest("unverified", () =>
-      expectRefused(async (bridgeId, routeId) => {
-        await observe(bridgeId, routeId, { online: true, marker: "m-1" });
-      }, "BRIDGE_ROUTE_UNVERIFIED"),
-    );
-    runDatabaseTest("failed verification", () =>
-      expectRefused(async (bridgeId, routeId) => {
-        await observe(bridgeId, routeId, { online: true, marker: "m-1" });
-        await verify(routeId, { marker: "m-1", result: "failure" });
-      }, "BRIDGE_ROUTE_UNVERIFIED"),
-    );
-    runDatabaseTest("verification bound to a different marker", () =>
-      expectRefused(async (bridgeId, routeId) => {
-        await observe(bridgeId, routeId, { online: true, marker: "m-2" });
-        await verify(routeId, { marker: "m-1" });
-      }, "BRIDGE_ROUTE_UNVERIFIED"),
-    );
-    runDatabaseTest("verification older than 30 minutes", () =>
-      expectRefused(async (bridgeId, routeId) => {
-        await observe(bridgeId, routeId, { online: true, marker: "m-1" });
-        await verify(routeId, { marker: "m-1", at: new Date(Date.now() - 31 * MINUTE) });
-      }, "BRIDGE_ROUTE_UNVERIFIED"),
-    );
+    runDatabaseTest("activates online unverified route directly without prior verification", async () => {
+      const bridge = await createBridge();
+      const nodeId = await seedNode("unverified-ok");
+      const { route } = await repository.prepareBridgeRoute(admin, nodeId, { bridgeId: bridge.id });
+      await observe(bridge.id, route.id, { online: true, marker: "m-1" });
+      const res = await activate(nodeId, route.id, 0);
+      expect(res.vpnEndpoint).toMatchObject({ changed: true, vpnEndpointRevision: 1 });
+      expect((await routeRow(route.id))?.state).toBe("active");
+    });
 
     runDatabaseTest("a route of another node is not found", async () => {
       const bridge = await createBridge();
@@ -1078,14 +1064,8 @@ describe("bridge registry (real PostgreSQL)", () => {
       verificationResult: null,
       verificationError: null,
     });
-    // Same registration still online and fresh: only the verification is missing.
+    // Same registration still online and fresh: can be reactivated directly.
     await observe(bridge.id, route.id, { online: true, marker: "m-1" });
-    expect(await failureOf(activate(nodeId, route.id, 2))).toMatchObject({
-      statusCode: 409,
-      code: "BRIDGE_ROUTE_UNVERIFIED",
-    });
-    expect(await revisionOf(nodeId)).toBe(2);
-    await verify(route.id, { marker: "m-1" });
     const result = await activate(nodeId, route.id, 2);
     expect(result.vpnEndpoint).toMatchObject({ changed: true, vpnEndpointRevision: 3 });
   });
@@ -1109,7 +1089,7 @@ describe("bridge registry (real PostgreSQL)", () => {
     expect((await routeRow(b.id))?.verificationResult).toBe("success");
   });
 
-  runDatabaseTest("a retiring route is reactivated only after re-verification", async () => {
+  runDatabaseTest("a retiring route can be reactivated once observed online", async () => {
     const bridge = await createBridge();
     const nodeId = await seedNode("reactivate");
     const { route } = await repository.prepareBridgeRoute(admin, nodeId, { bridgeId: bridge.id });
@@ -1130,10 +1110,6 @@ describe("bridge registry (real PostgreSQL)", () => {
       },
     });
     await observe(bridge.id, route.id, { online: true, marker: "m-2" });
-    expect(await failureOf(activate(nodeId, route.id, 2))).toMatchObject({
-      code: "BRIDGE_ROUTE_UNVERIFIED",
-    });
-    await verify(route.id, { marker: "m-2" });
     const result = await activate(nodeId, route.id, 2);
     expect(result.vpnEndpoint).toMatchObject({ changed: true, vpnEndpointRevision: 3 });
     const row = await routeRow(route.id);

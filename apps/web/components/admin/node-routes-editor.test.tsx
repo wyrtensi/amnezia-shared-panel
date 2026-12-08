@@ -76,17 +76,19 @@ describe("CandidateRoute", () => {
     expect(html).toContain(copy["bridge.cancelDraft"]);
   });
 
-  it("offers explicit confirmation before activation and keeps test tools collapsed", () => {
+  it("allows activating an online candidate route directly with a non-blocking unverified warning", () => {
     const html = render();
     const details = html.match(/<details[^>]*>[\s\S]*?<\/details>/)?.[0];
-    expect(html).toContain(confirmLabel);
-    expect(html).toMatch(new RegExp('<button[^>]*disabled=""[^>]*>' + activateLabel + "</button>"));
-    expect(html.indexOf(confirmLabel)).toBeLessThan(html.indexOf("<details"));
+    const activation = html.match(new RegExp("<button[^>]*>" + copy["bridge.activate"] + "</button>"));
+    expect(html).not.toContain(confirmLabel);
+    expect(html).not.toContain(activateLabel);
+    expect(html).toContain(copy["bridge.activateUnverifiedWarning"]);
+    expect(activation?.[0]).toBeDefined();
+    expect(activation?.[0]).not.toContain(' disabled=""');
     expect(details).toBeDefined();
     expect(details?.split(">")[0]).not.toContain(" open");
     expect(details).toContain(copy["bridge.verifyProbe"]);
     expect(details).toContain(copy["bridge.testConfigNoKey"]);
-    expect(details).toContain(copy["bridge.marker"]);
   });
 
   it("activates already verified routes without a second confirmation", () => {

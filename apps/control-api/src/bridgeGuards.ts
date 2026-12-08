@@ -1,5 +1,4 @@
 import {
-  BRIDGE_VERIFICATION_VALIDITY_MS,
   bridgeFrpProxyName,
   type BridgeErrorCode,
   type BridgeManagementStatus,
@@ -78,15 +77,15 @@ export const isRouteCoveredByLatestPoll = (route: GuardRoute, bridge: GuardBridg
   route.observedAt.getTime() >= bridge.lastObservedAt.getTime();
 
 /**
- * Activation guard, parts (b) and (c) of the constraint; (a) route ownership
- * and state and (d) the endpoint revision are checked by the caller first.
+ * Activation guard, part (b) of the constraint; (a) route ownership and state
+ * and (d) the endpoint revision are checked by the caller first.
  *
  * (b) The latest observation is fresh and reports this route online under
  *     its own proxy name (derived from the route id) with a registration
  *     marker. Otherwise BRIDGE_OBSERVATION_STALE.
- * (c) A successful verification of this route, bound to the marker the latest
- *     observation reports, no older than 30 minutes. Otherwise
- *     BRIDGE_ROUTE_UNVERIFIED.
+ *
+ * Candidate route verification (probe or operator attestation) is optional and
+ * does not block activation.
  */
 export const checkActivationGuard = (
   route: GuardRoute,
@@ -111,20 +110,6 @@ export const checkActivationGuard = (
     return {
       code: "BRIDGE_OBSERVATION_STALE",
       message: "The latest bridge observation does not report this route online",
-    };
-  }
-  const verifiedAt = route.verifiedAt?.getTime();
-  if (
-    route.verificationResult !== "success" ||
-    route.verificationMethod === null ||
-    verifiedAt === undefined ||
-    now.getTime() - verifiedAt > BRIDGE_VERIFICATION_VALIDITY_MS ||
-    route.verifiedRegistrationMarker !== route.observedRegistrationMarker
-  ) {
-    return {
-      code: "BRIDGE_ROUTE_UNVERIFIED",
-      message:
-        "The route needs a successful verification of its current registration within the last 30 minutes",
     };
   }
   return null;

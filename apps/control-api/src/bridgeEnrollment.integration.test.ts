@@ -519,20 +519,14 @@ describe("bridge enrollment and bridge-agent observations (real PostgreSQL, fake
       await poll(bridge.id);
       await operatorVerify(route.id, M1);
 
-      // frpc reconnects: same name and port, a new registration.
+      // frpc reconnects: same name and port, a new registration. Activation
+      // no longer requires re-verification as long as the route is online.
       reportOnline(route.id, route.publicUdpPort, M2);
       await poll(bridge.id);
 
-      expect(await failureOf(activate(nodeId, route.id))).toMatchObject({
-        statusCode: 409,
-        code: "BRIDGE_ROUTE_UNVERIFIED",
-      });
-      expect((await routeRow(route.id)).state).toBe("draft");
-      expect(await revisionOf(nodeId)).toBe(0);
-
-      await operatorVerify(route.id, M2);
       await activate(nodeId, route.id);
       expect((await routeRow(route.id)).state).toBe("active");
+      expect(await revisionOf(nodeId)).toBe(1);
     });
 
     runDatabaseTest("the route reported on another port is not online, so activation is refused", async () => {

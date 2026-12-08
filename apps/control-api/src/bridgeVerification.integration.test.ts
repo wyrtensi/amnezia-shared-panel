@@ -351,17 +351,17 @@ describe("bridge candidate validation (real PostgreSQL)", () => {
       expect((await routeRow(route.id))?.state).toBe("active");
     });
 
-    runDatabaseTest("a changed registration after verification blocks activation", async () => {
+    runDatabaseTest("a changed registration after verification still allows activation when online", async () => {
       const nodeId = await seedNode("reconnect");
       const { bridge, route } = await draftRoute(nodeId);
       await observe(bridge.id, route.id, "m-1");
       await operatorVerify(route.id, "m-1");
       // frpc reconnected: a new registration marker.
       await observe(bridge.id, route.id, "m-2");
-      expect(await failureOf(activate(nodeId, route.id, 0))).toMatchObject({
-        code: "BRIDGE_ROUTE_UNVERIFIED",
+      expect((await activate(nodeId, route.id, 0)).vpnEndpoint).toMatchObject({
+        changed: true,
+        vpnEndpointRevision: 1,
       });
-      expect(await revisionOf(nodeId)).toBe(0);
     });
 
     runDatabaseTest("without an observation the marker is stored and compared at activation", async () => {
@@ -378,7 +378,7 @@ describe("bridge candidate validation (real PostgreSQL)", () => {
       expect((await activate(nodeId, route.id, 0)).vpnEndpoint.changed).toBe(true);
     });
 
-    runDatabaseTest("a verification older than 30 minutes is refused at activation", async () => {
+    runDatabaseTest("a verification older than 30 minutes does not block activation when online", async () => {
       const nodeId = await seedNode("old");
       const { bridge, route } = await draftRoute(nodeId);
       await observe(bridge.id, route.id, "m-1");
@@ -387,11 +387,6 @@ describe("bridge candidate validation (real PostgreSQL)", () => {
         .update(vpnBridgeRoutes)
         .set({ verifiedAt: new Date(Date.now() - 31 * MINUTE) })
         .where(eq(vpnBridgeRoutes.id, route.id));
-      expect(await failureOf(activate(nodeId, route.id, 0))).toMatchObject({
-        code: "BRIDGE_ROUTE_UNVERIFIED",
-      });
-      // A fresh verification of the same registration activates.
-      await operatorVerify(route.id, "m-1");
       expect((await activate(nodeId, route.id, 0)).vpnEndpoint.changed).toBe(true);
     });
 
@@ -411,7 +406,7 @@ describe("bridge candidate validation (real PostgreSQL)", () => {
       });
     });
 
-    runDatabaseTest("reactivating a retiring route needs a fresh verification", async () => {
+    runDatabaseTest("reactivating a retiring route works without re-verification when online", async () => {
       const nodeId = await seedNode("retiring");
       const { bridge, route } = await draftRoute(nodeId);
       await observe(bridge.id, route.id, "m-1");
@@ -419,10 +414,6 @@ describe("bridge candidate validation (real PostgreSQL)", () => {
       await activate(nodeId, route.id, 0);
       await activate(nodeId, null, 1);
       expect((await routeRow(route.id))?.state).toBe("retiring");
-      expect(await failureOf(activate(nodeId, route.id, 2))).toMatchObject({
-        code: "BRIDGE_ROUTE_UNVERIFIED",
-      });
-      await operatorVerify(route.id, "m-1");
       expect((await activate(nodeId, route.id, 2)).vpnEndpoint).toMatchObject({
         changed: true,
         vpnEndpointRevision: 3,

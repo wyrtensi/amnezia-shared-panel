@@ -30,7 +30,6 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -259,24 +258,33 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
   const runForNode = async (
     targetNodeId: string,
     name: string,
-    action: () => Promise<string | void>,
+    action: () => Promise<string | Notice | void>,
     refetchOnError = false,
+    expandOnError = false,
   ) => {
     setBusy(name);
     setNotice(null);
     try {
       const done = await action();
       if (done) {
-        setNotice({ tone: "success", text: done });
-        toast.success(done);
+        const nextNotice: Notice =
+          typeof done === "string" ? { tone: "success", text: done } : done;
+        setNotice(nextNotice);
+        if (nextNotice.tone === "warning") toast.warning(nextNotice.text);
+        else if (nextNotice.tone === "info") toast.info(nextNotice.text);
+        else if (nextNotice.tone === "danger") toast.error(nextNotice.text);
+        else toast.success(nextNotice.text);
       }
       await refreshAll(expandedNodeIdRef.current ?? targetNodeId);
     } catch (cause) {
       const described = describeBridgeError(cause, t);
       setNotice({ tone: "danger", text: described.message });
       toast.error(described.message);
+      if (expandOnError) {
+        selectExpandedNode(targetNodeId);
+      }
       if (described.refetch || refetchOnError) {
-        await refreshAll(expandedNodeIdRef.current);
+        await refreshAll(expandOnError ? targetNodeId : expandedNodeIdRef.current);
       }
     } finally {
       setBusy(null);
@@ -287,7 +295,7 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
     targetNodeId: string,
     routeId: string | null,
     targetRevision: number,
-    registrationMarker?: string,
+    options?: { registrationMarker?: string; unverified?: boolean },
   ) =>
     runForNode(
       targetNodeId,
@@ -298,14 +306,24 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
           targetNodeId,
           routeId,
           targetRevision,
-          registrationMarker,
+          options?.registrationMarker,
         );
         await reloadAdmin();
-        if (!result.vpnEndpoint.changed) return t("bridge.unchanged");
-        return t(routeId ? "bridge.activated" : "bridge.switchedDirect");
+        if (!result.vpnEndpoint.changed) {
+          return { tone: "info", text: t("bridge.unchanged") };
+        }
+        if (routeId === null) {
+          return t("bridge.switchedDirect");
+        }
+        if (options?.unverified) {
+          return { tone: "warning", text: t("bridge.activatedUnverified") };
+        }
+        return t("bridge.activated");
       },
-      // Verification may already be recorded when activation fails.
-      registrationMarker !== undefined,
+      // Always refetch & expand on failed switch so the selector snaps back
+      // to real server state and shows why activation/switch failed.
+      true,
+      true,
     );
 
   const runApplyTransport = (targetNodeId: string, routeId: string, mode: "apply" | "stop") =>
@@ -371,17 +389,23 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
     const existing = routeByNodeAndBridge.get(`${server.id}:${bridgeId}`);
     if (existing) {
       if (existing.route.state === "active") return;
-      const isVerified =
-        existing.route.verification.kind === "candidate" &&
-        existing.route.verification.status === "valid";
-      if (isVerified) {
-        void activate(server.id, existing.route.id, server.vpnEndpointRevision);
+      const isOnline =
+        existing.route.registration.status === "online" &&
+        Boolean(existing.route.registration.marker);
+      if (isOnline) {
+        const unverified = !(
+          existing.route.verification.kind === "candidate" &&
+          existing.route.verification.status === "valid"
+        );
+        void activate(server.id, existing.route.id, server.vpnEndpointRevision, { unverified });
         return;
       }
-      // Route exists (draft or retiring) but needs setup or verification:
-      // expand the server's inline panel right beneath it.
+      // Route exists (draft or retiring) but is not online on the bridge yet:
+      // expand the server's inline panel right beneath it and notify clearly.
       selectExpandedNode(server.id);
-      setNotice({ tone: "info", text: t("bridge.needsVerifyHint") });
+      const hint = t("bridge.needsVerifyHint");
+      setNotice({ tone: "warning", text: hint });
+      toast.warning(hint);
       return;
     }
     // No route exists yet for (server, bridge): prepare it automatically and
@@ -433,7 +457,11 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
         {notice ? (
           <Callout
             tone={notice.tone}
-            icon={notice.tone === "danger" ? <TriangleAlert className="h-4 w-4" /> : undefined}
+            icon={
+              notice.tone === "danger" || notice.tone === "warning" ? (
+                <TriangleAlert className="h-4 w-4" />
+              ) : undefined
+            }
           >
             {notice.text}
           </Callout>
@@ -537,8 +565,8 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
                                     name: bridge.name,
                                     port: existing.publicUdpPort,
                                   })
-                                : existing.verification.kind === "candidate" &&
-                                    existing.verification.status === "valid"
+                                : existing.registration.status === "online" &&
+                                    Boolean(existing.registration.marker)
                                   ? t("bridge.dropdownBridgeReady", {
                                       name: bridge.name,
                                       port: existing.publicUdpPort,
@@ -687,7 +715,13 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
                                   server.id,
                                   route.id,
                                   detailRoutes.vpnEndpointRevision,
-                                  marker,
+                                  {
+                                    registrationMarker: marker,
+                                    unverified: !(
+                                      route.verification.kind === "candidate" &&
+                                      route.verification.status === "valid"
+                                    ),
+                                  },
                                 )
                               }
                             />
@@ -749,7 +783,13 @@ export function NodeRoutesEditor({ initialNodeId }: { initialNodeId: string | nu
                                   server.id,
                                   route.id,
                                   detailRoutes.vpnEndpointRevision,
-                                  marker,
+                                  {
+                                    registrationMarker: marker,
+                                    unverified: !(
+                                      route.verification.kind === "candidate" &&
+                                      route.verification.status === "valid"
+                                    ),
+                                  },
                                 )
                               }
                             />
@@ -1122,22 +1162,13 @@ export function CandidateRoute({
   onEditTransport?: (target: EditableRouteTransportTarget) => void;
 }) {
   const { t, lang } = useT();
-  const [downloadedMarker, setDownloadedMarker] = React.useState<string | null>();
-  const [markerInput, setMarkerInput] = React.useState<string | null>(null);
-  const [confirmedMarker, setConfirmedMarker] = React.useState<string | null>(null);
   const [selectedKeyId, setSelectedKeyId] = React.useState("");
   const [releasing, setReleasing] = React.useState(false);
   const [probeUnavailable, setProbeUnavailable] = React.useState<ProbeUnavailableCode | null>(null);
   const disabled = busy !== null || loading;
   const retiring = route.state === "retiring";
   const { registration, verification } = route;
-  const { registered, marker, markerMatches, testNeedsRefresh } = operatorRegistration(
-    registration,
-    downloadedMarker,
-    markerInput,
-  );
-  const verified = verification.kind === "candidate" && verification.status === "valid";
-  const confirmed = markerMatches && confirmedMarker === registration.marker;
+  const registered = registration.status === "online" && Boolean(registration.marker);
   const keyId = testKeys.find((key) => key.id === selectedKeyId)?.id ?? testKeys[0]?.id ?? "";
 
   const downloadTest = () =>
@@ -1149,9 +1180,6 @@ export function CandidateRoute({
       link.download = config.filename;
       link.click();
       URL.revokeObjectURL(url);
-      setDownloadedMarker(config.marker);
-      setMarkerInput(null);
-      setConfirmedMarker(null);
       return config.marker ? t("bridge.testDownloaded") : t("bridge.testDownloadedNoMarker");
     });
 
@@ -1327,37 +1355,17 @@ export function CandidateRoute({
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (disabled || (!verified && !confirmed)) return;
-            setConfirmedMarker(null);
-            onActivate(verified ? undefined : marker.trim());
+            if (disabled) return;
+            onActivate();
           }}
         >
-          {!verified ? (
-            <div className="space-y-1">
-              <label className="flex items-start gap-2 text-sm">
-                <Checkbox
-                  checked={confirmed}
-                  disabled={disabled || !markerMatches}
-                  aria-describedby={`verify-hint-${route.id}`}
-                  onChange={(event) => setConfirmedMarker(event.target.checked ? registration.marker : null)}
-                />
-                <span>{t("bridge.operatorConfirm")}</span>
-              </label>
-              <p
-                id={`verify-hint-${route.id}`}
-                className="text-xs text-muted-foreground"
-                role={!markerMatches ? "status" : undefined}
-              >
-                {t(markerMatches
-                  ? "bridge.operatorConfirmHint"
-                  : testNeedsRefresh
-                    ? "bridge.testRegistrationChanged"
-                    : "bridge.operatorMarkerMismatch")}
-              </p>
-            </div>
+          {verification.kind === "candidate" && verification.status !== "valid" ? (
+            <Callout tone="warning" icon={<TriangleAlert className="h-4 w-4" />}>
+              {t("bridge.activateUnverifiedWarning")}
+            </Callout>
           ) : null}
-          <Button type="submit" disabled={disabled || (!verified && !confirmed)}>
-            {t(verified ? "bridge.activate" : "bridge.confirmAndActivate")}
+          <Button type="submit" disabled={disabled}>
+            {t("bridge.activate")}
           </Button>
 
           <details className="rounded-md border px-2 py-1.5">
@@ -1405,23 +1413,6 @@ export function CandidateRoute({
                   <p className="basis-full text-xs text-muted-foreground">{t("bridge.testKeyIsolationHint")}</p>
                 </div>
               )}
-              {!verified ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor={`marker-${route.id}`}>{t("bridge.marker")}</Label>
-                  <Input
-                    id={`marker-${route.id}`}
-                    className="font-mono"
-                    autoComplete="off"
-                    disabled={disabled}
-                    value={marker}
-                    onChange={(event) => {
-                      setMarkerInput(event.target.value);
-                      setConfirmedMarker(null);
-                    }}
-                  />
-                  <p className="text-xs text-muted-foreground">{t("bridge.operatorMarkerHint")}</p>
-                </div>
-              ) : null}
             </div>
           </details>
         </form>

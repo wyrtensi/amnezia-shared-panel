@@ -81,16 +81,12 @@ describe("checkActivationGuard", () => {
     expect(codeOf(route({ observedRegistrationMarker: null }))).toBe("BRIDGE_OBSERVATION_STALE");
   });
 
-  it("requires a successful verification of the observed marker within 30 minutes", () => {
-    expect(codeOf(route({ verifiedAt: null }))).toBe("BRIDGE_ROUTE_UNVERIFIED");
-    expect(codeOf(route({ verificationMethod: null }))).toBe("BRIDGE_ROUTE_UNVERIFIED");
-    expect(codeOf(route({ verificationResult: "failure" }))).toBe("BRIDGE_ROUTE_UNVERIFIED");
-    expect(codeOf(route({ verifiedRegistrationMarker: "marker-0" }))).toBe(
-      "BRIDGE_ROUTE_UNVERIFIED",
-    );
-    expect(codeOf(route({ verifiedAt: ago(BRIDGE_VERIFICATION_VALIDITY_MS + 1) }))).toBe(
-      "BRIDGE_ROUTE_UNVERIFIED",
-    );
+  it("allows activating any fresh online route without prior verification", () => {
+    expect(codeOf(route({ verifiedAt: null }))).toBeNull();
+    expect(codeOf(route({ verificationMethod: null }))).toBeNull();
+    expect(codeOf(route({ verificationResult: "failure" }))).toBeNull();
+    expect(codeOf(route({ verifiedRegistrationMarker: "marker-0" }))).toBeNull();
+    expect(codeOf(route({ verifiedAt: ago(BRIDGE_VERIFICATION_VALIDITY_MS + 1) }))).toBeNull();
   });
 });
 

@@ -2072,6 +2072,10 @@ const ru = {
     "Активировать",
   "bridge.activated":
     "Маршрут активирован",
+  "bridge.activatedUnverified":
+    "Маршрут активирован (без проверки). Убедитесь, что трафик проходит через мост.",
+  "bridge.activateUnverifiedWarning":
+    "Маршрут онлайн, но не проверялся — активация сразу переключит на него новые и обновлённые ключи.",
   "bridge.switchedDirect":
     "Нода переведена на прямое подключение",
   "bridge.unchanged":
@@ -2186,7 +2190,7 @@ const ru = {
   "bridge.dropdownBridgeRetiring": "{name} · :{port} (выводится)",
   "bridge.dropdownBridgePrepare": "{name} · подготовить (свободно {free})",
   "bridge.needsVerifyHint":
-    "Маршрут ещё не проверен — раскройте детали ниже, чтобы выполнить установку или подтвердить соединение.",
+    "Маршрут не в сети на мосту — раскройте детали ниже, нажмите «Применить сейчас» или проверьте туннель, затем повторите переключение.",
   "keyBridge.badgeDirectPinned": "Напрямую",
   "keyBridge.pendingSuffix": "ждёт конфига",
   "keyBridge.tipPendingDirect":
@@ -4601,6 +4605,10 @@ const en = {
     "Activate",
   "bridge.activated":
     "Route activated",
+  "bridge.activatedUnverified":
+    "Route activated (unverified). Verify traffic flows through the bridge.",
+  "bridge.activateUnverifiedWarning":
+    "Route is online but unverified — activating it routes new and refreshed keys through this bridge immediately.",
   "bridge.switchedDirect":
     "Node switched to Direct",
   "bridge.unchanged":
@@ -4715,7 +4723,7 @@ const en = {
   "bridge.dropdownBridgeRetiring": "{name} · :{port} (retiring)",
   "bridge.dropdownBridgePrepare": "{name} · prepare ({free} free)",
   "bridge.needsVerifyHint":
-    "This route is not verified yet — use the details below to complete setup or confirm connectivity.",
+    "This route is not online on the bridge yet — use the details below to click Apply now or check the tunnel, then switch again.",
   "keyBridge.badgeDirectPinned": "Direct",
   "keyBridge.pendingSuffix": "waiting for config",
   "keyBridge.tipPendingDirect":
