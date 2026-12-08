@@ -6,19 +6,27 @@ import { toast } from "sonner";
 import {
   BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
+  BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_DELAY_SEC,
+  BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_PROBE_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
   BRIDGE_WYTUNNEL_DEFAULT_ROTATE_DRAIN_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_ROTATE_INTERVAL_SEC,
+  WYTUNNEL_WIRE_TRANSPORTS,
+  isSymmetricFaketcpConfig,
   isWytunnelVersionOutdated,
   normalizeWytunnelTransportConfig,
+  wytunnelConfigNeedsReversePort,
+  wytunnelConfigRequiresRawTransports,
   type ApplyBridgeRouteTransportResult,
   type BridgeRouteTelemetry,
   type BridgeRouteTransport,
   type WytunnelAutoDirection,
+  type WytunnelCipher,
   type WytunnelConnectMode,
   type WytunnelHandshakeMode,
   type WytunnelTransportConfig,
+  type WytunnelWireTransport,
 } from "@amnezia/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -76,6 +84,12 @@ export type EditableRouteTransportTarget = {
   label?: string;
 };
 
+const WIRE_LABELS: Record<WytunnelWireTransport, string> = {
+  faketcp: "FakeTCP",
+  esp: "ESP",
+  l2tpv3: "L2TPv3",
+};
+
 /**
  * Compact transport badge & live WyTunnel telemetry readout for bridge cards
  * and node route rows.
@@ -90,7 +104,7 @@ export function BridgeRouteTransportStrip({
 }: {
   transport?: BridgeRouteTransport;
   transportPort?: number | null;
-  transportConfig?: WytunnelTransportConfig;
+  transportConfig?: Partial<WytunnelTransportConfig>;
   telemetry?: BridgeRouteTelemetry | null;
   latestWytunnelVersion?: string | null;
   t: Translate;
@@ -103,13 +117,40 @@ export function BridgeRouteTransportStrip({
     );
   }
   const cfg = normalizeWytunnelTransportConfig(transportConfig);
+  const txPrimary = telemetry?.txTransport ?? cfg.txTransport;
+  const rxPrimary = telemetry?.rxTransport ?? cfg.rxTransport;
+  const activeTx = telemetry?.activeTxTransport ?? txPrimary;
+  const activeRx = telemetry?.activeRxTransport ?? rxPrimary;
+  const requiresRaw =
+    wytunnelConfigRequiresRawTransports(cfg) ||
+    txPrimary !== "faketcp" ||
+    rxPrimary !== "faketcp";
+  const symmetricFaketcp = isSymmetricFaketcpConfig(cfg);
+  const wireTag = requiresRaw
+    ? activeTx === activeRx
+      ? WIRE_LABELS[activeTx]
+      : `${WIRE_LABELS[activeTx]}→/${WIRE_LABELS[activeRx]}←`
+    : null;
+  const onWireFallback =
+    requiresRaw &&
+    ((telemetry?.activeTxTransport != null && telemetry.activeTxTransport !== txPrimary) ||
+      (telemetry?.activeRxTransport != null && telemetry.activeRxTransport !== rxPrimary));
+  const wireConfigSummary =
+    onWireFallback && (txPrimary !== activeTx || rxPrimary !== activeRx)
+      ? `${WIRE_LABELS[txPrimary]}→/${WIRE_LABELS[rxPrimary]}←`
+      : null;
+
   const connectMode = telemetry?.connectMode ?? cfg.connectMode;
   const modeShort =
-    connectMode === "reverse" ? "rev" : connectMode === "auto" ? "auto" : null;
+    symmetricFaketcp && connectMode === "reverse"
+      ? "rev"
+      : symmetricFaketcp && connectMode === "auto"
+        ? "auto"
+        : null;
   const fwdHealthy = telemetry?.forwardHealthyStreams;
   const revHealthy = telemetry?.reverseHealthyStreams;
   const dirCounts =
-    fwdHealthy !== undefined || revHealthy !== undefined
+    symmetricFaketcp && (fwdHealthy !== undefined || revHealthy !== undefined)
       ? (() => {
           const f = fwdHealthy ?? 0;
           const r = revHealthy ?? 0;
@@ -120,6 +161,7 @@ export function BridgeRouteTransportStrip({
         })()
       : null;
   const onReserveDirection =
+    symmetricFaketcp &&
     connectMode === "auto" &&
     telemetry?.activeDirection != null &&
     telemetry.activeDirection !== "none" &&
@@ -128,9 +170,11 @@ export function BridgeRouteTransportStrip({
   const poolHealth =
     telemetry?.mode === "pool" && telemetry.targetStreams !== undefined
       ? `${telemetry.healthyStreams ?? 0}/${telemetry.targetStreams}`
-      : cfg.poolSize > 0
-        ? `×${cfg.poolSize}`
-        : "direct";
+      : !symmetricFaketcp
+        ? "raw"
+        : cfg.poolSize > 0
+          ? `×${cfg.poolSize}`
+          : "direct";
   const rtt =
     telemetry?.poolRttMs != null ? `${Math.round(telemetry.poolRttMs)} ms` : null;
   const outdated = isWytunnelVersionOutdated(telemetry?.version, latestWytunnelVersion);
@@ -139,13 +183,28 @@ export function BridgeRouteTransportStrip({
       <Badge variant="secondary" className="gap-1 font-mono text-[11px]">
         <Zap className="size-3 text-primary" />
         WyTunnel
-        {transportPort ? ` :${transportPort}` : ""}
+        {wireTag ? ` ${wireTag}` : ""}
+        {transportPort && symmetricFaketcp ? ` :${transportPort}` : ""}
         {modeShort ? ` · ${modeShort}` : ""}
         {" · "}
         {poolHealth}
         {dirCounts ? ` ${dirCounts}` : ""}
         {rtt ? ` · ${rtt}` : ""}
       </Badge>
+      {onWireFallback ? (
+        <Badge
+          variant="warning"
+          className="font-mono text-[10px]"
+          title={
+            wireConfigSummary
+              ? `${t("bridge.wytunnel.fallbackActiveHint")} (${wireConfigSummary})`
+              : t("bridge.wytunnel.fallbackActiveHint")
+          }
+        >
+          {t("bridge.wytunnel.fallbackActiveBadge")}
+          {wireConfigSummary ? ` (${wireConfigSummary})` : ""}
+        </Badge>
+      ) : null}
       {onReserveDirection ? (
         <Badge
           variant="warning"
@@ -186,6 +245,22 @@ export function BridgeRouteTransportStrip({
           title={t("bridge.wytunnel.failbacks")}
         >
           fb {telemetry.failbacksTotal}
+        </span>
+      ) : null}
+      {telemetry?.transportFailoversTotal ? (
+        <span
+          className="text-[11px] text-warning tabular"
+          title={t("bridge.wytunnel.transportFailovers")}
+        >
+          tfo {telemetry.transportFailoversTotal}
+        </span>
+      ) : null}
+      {telemetry?.transportFailbacksTotal ? (
+        <span
+          className="text-[11px] text-muted-foreground tabular"
+          title={t("bridge.wytunnel.transportFailbacks")}
+        >
+          tfb {telemetry.transportFailbacksTotal}
         </span>
       ) : null}
     </span>
@@ -241,6 +316,22 @@ export function BridgeTransportDialog({
   const [handshakePacketData, setHandshakePacketData] = React.useState("");
   const [ebpfEnabled, setEbpfEnabled] = React.useState(true);
   const [nodeTargetIp, setNodeTargetIp] = React.useState("");
+  const [txTransport, setTxTransport] = React.useState<WytunnelWireTransport>("faketcp");
+  const [rxTransport, setRxTransport] = React.useState<WytunnelWireTransport>("faketcp");
+  const [fallbackTxTransports, setFallbackTxTransports] = React.useState<WytunnelWireTransport[]>(
+    [],
+  );
+  const [fallbackRxTransports, setFallbackRxTransports] = React.useState<WytunnelWireTransport[]>(
+    [],
+  );
+  const [fallbackDelaySec, setFallbackDelaySec] = React.useState(
+    BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_DELAY_SEC,
+  );
+  const [fallbackFailback, setFallbackFailback] = React.useState(true);
+  const [fallbackProbeSec, setFallbackProbeSec] = React.useState(
+    BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_PROBE_SEC,
+  );
+  const [cipher, setCipher] = React.useState<WytunnelCipher>("chacha20poly1305");
   const [busyMode, setBusyMode] = React.useState<"save" | "apply" | null>(null);
   const [applyResult, setApplyResult] = React.useState<ApplyBridgeRouteTransportResult | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -267,11 +358,38 @@ export function BridgeTransportDialog({
     setHandshakePacketData(cfg.handshakePacketData ?? "");
     setEbpfEnabled(cfg.ebpfEnabled);
     setNodeTargetIp(cfg.nodeTargetIp ?? "");
+    setTxTransport(cfg.txTransport);
+    setRxTransport(cfg.rxTransport);
+    setFallbackTxTransports(cfg.fallbackTxTransports);
+    setFallbackRxTransports(cfg.fallbackRxTransports);
+    setFallbackDelaySec(cfg.fallbackDelaySec);
+    setFallbackFailback(cfg.fallbackFailback);
+    setFallbackProbeSec(cfg.fallbackProbeSec);
+    setCipher(cfg.cipher);
     setApplyResult(null);
     setError(null);
   }, [route]);
 
   const busy = busyMode !== null;
+  const wireCfgView = {
+    txTransport,
+    rxTransport,
+    fallbackTxTransports,
+    fallbackRxTransports,
+    connectMode,
+  };
+  const symmetricFaketcp = isSymmetricFaketcpConfig(wireCfgView);
+  const requiresRaw = wytunnelConfigRequiresRawTransports(wireCfgView);
+  const hasFallbacks = fallbackTxTransports.length > 0 || fallbackRxTransports.length > 0;
+  const needsReversePort = wytunnelConfigNeedsReversePort(wireCfgView);
+
+  const toggleFallback = (
+    kind: WytunnelWireTransport,
+    current: WytunnelWireTransport[],
+    setter: React.Dispatch<React.SetStateAction<WytunnelWireTransport[]>>,
+  ) => {
+    setter(current.includes(kind) ? current.filter((item) => item !== kind) : [...current, kind]);
+  };
 
   const save = async (andApply: boolean) => {
     if (!route) return;
@@ -298,7 +416,11 @@ export function BridgeTransportDialog({
       const parsedPort = transportPort.trim() === "" ? null : Number(transportPort);
       const parsedReversePort =
         reverseTransportPort.trim() === "" ? null : Number(reverseTransportPort);
-      const effectivePoolSize = normalizePoolSizeForConnectMode(connectMode, poolSize);
+      const effectivePoolSize = symmetricFaketcp
+        ? hasFallbacks && poolSize === 0
+          ? BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE
+          : normalizePoolSizeForConnectMode(connectMode, poolSize)
+        : poolSize;
       const trimmedTargetIp = nodeTargetIp.trim();
       await updateRouteTransport(request, route.id, {
         transport,
@@ -311,7 +433,7 @@ export function BridgeTransportDialog({
                 autoFailoverDelaySec,
                 autoFailback,
                 autoFailbackProbeSec,
-                reverseTransportPort: connectMode === "forward" ? null : parsedReversePort,
+                reverseTransportPort: needsReversePort ? parsedReversePort : null,
                 poolSize: effectivePoolSize,
                 poolRotateIntervalSec: rotateIntervalSec,
                 poolRotateDrainSec: rotateDrainSec,
@@ -328,6 +450,14 @@ export function BridgeTransportDialog({
                   handshakeMode === "custom" ? handshakePacketData.trim() || null : null,
                 ebpfEnabled,
                 nodeTargetIp: trimmedTargetIp || null,
+                txTransport,
+                rxTransport,
+                fallbackTxTransports,
+                fallbackRxTransports,
+                fallbackDelaySec,
+                fallbackFailback,
+                fallbackProbeSec,
+                cipher,
               },
             }
           : { transportPort: null }),
@@ -441,6 +571,210 @@ export function BridgeTransportDialog({
 
           {transport === "wytunnel" ? (
             <div className="space-y-4 rounded-lg border bg-well p-3">
+              <div className="space-y-3 rounded-md border bg-card p-2.5">
+                <div className="space-y-0.5">
+                  <Label className="text-xs font-medium">
+                    {t("bridge.wytunnel.wireTransportSection")}
+                  </Label>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("bridge.wytunnel.wireTransportHint")}
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">{t("bridge.wytunnel.txTransport")}</Label>
+                    <div className="grid grid-cols-3 gap-1">
+                      {WYTUNNEL_WIRE_TRANSPORTS.map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setTxTransport(mode);
+                            setFallbackTxTransports((prev) => prev.filter((item) => item !== mode));
+                          }}
+                          className={cn(
+                            "rounded border px-2 py-1 text-[11px] font-medium transition-colors",
+                            txTransport === mode
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-card text-muted-foreground hover:bg-accent",
+                          )}
+                        >
+                          {t(`bridge.wytunnel.wire.${mode}`)}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[11px] text-muted-foreground">
+                        {t("bridge.wytunnel.fallbackTx")}
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {WYTUNNEL_WIRE_TRANSPORTS.filter((m) => m !== txTransport).map((fb) => {
+                          const active = fallbackTxTransports.includes(fb);
+                          return (
+                            <button
+                              key={fb}
+                              type="button"
+                              onClick={() =>
+                                toggleFallback(fb, fallbackTxTransports, setFallbackTxTransports)
+                              }
+                              className={cn(
+                                "rounded border px-2 py-0.5 font-mono text-[11px] transition-colors",
+                                active
+                                  ? "border-primary bg-primary/10 text-primary"
+                                  : "border-border bg-card text-muted-foreground hover:bg-accent",
+                              )}
+                            >
+                              {active ? "✓ " : "+ "}
+                              {t(`bridge.wytunnel.wire.${fb}`)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">{t("bridge.wytunnel.rxTransport")}</Label>
+                    <div className="grid grid-cols-3 gap-1">
+                      {WYTUNNEL_WIRE_TRANSPORTS.map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            setRxTransport(mode);
+                            setFallbackRxTransports((prev) => prev.filter((item) => item !== mode));
+                          }}
+                          className={cn(
+                            "rounded border px-2 py-1 text-[11px] font-medium transition-colors",
+                            rxTransport === mode
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-card text-muted-foreground hover:bg-accent",
+                          )}
+                        >
+                          {t(`bridge.wytunnel.wire.${mode}`)}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[11px] text-muted-foreground">
+                        {t("bridge.wytunnel.fallbackRx")}
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {WYTUNNEL_WIRE_TRANSPORTS.filter((m) => m !== rxTransport).map((fb) => {
+                          const active = fallbackRxTransports.includes(fb);
+                          return (
+                            <button
+                              key={fb}
+                              type="button"
+                              onClick={() =>
+                                toggleFallback(fb, fallbackRxTransports, setFallbackRxTransports)
+                              }
+                              className={cn(
+                                "rounded border px-2 py-0.5 font-mono text-[11px] transition-colors",
+                                active
+                                  ? "border-primary bg-primary/10 text-primary"
+                                  : "border-border bg-card text-muted-foreground hover:bg-accent",
+                              )}
+                            >
+                              {active ? "✓ " : "+ "}
+                              {t(`bridge.wytunnel.wire.${fb}`)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {requiresRaw ? (
+                  <div className="space-y-2 border-t pt-2.5">
+                    <div className="space-y-1">
+                      <Label htmlFor="wt-cipher" className="text-xs">
+                        {t("bridge.wytunnel.cipher")}
+                      </Label>
+                      <Select
+                        value={cipher}
+                        onValueChange={(v) => setCipher(v as WytunnelCipher)}
+                      >
+                        <SelectTrigger id="wt-cipher" className="h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="chacha20poly1305">
+                            {t("bridge.wytunnel.cipherAead")}
+                          </SelectItem>
+                          <SelectItem value="none">
+                            {t("bridge.wytunnel.cipherNone")}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t("bridge.wytunnel.cipherHint")}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
+                {hasFallbacks ? (
+                  <div className="space-y-2.5 border-t pt-2.5">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="wt-fb-delay" className="text-xs">
+                          {t("bridge.wytunnel.fallbackDelay")}
+                        </Label>
+                        <Input
+                          id="wt-fb-delay"
+                          type="number"
+                          min={3}
+                          max={120}
+                          className="h-8 text-xs"
+                          value={fallbackDelaySec}
+                          onChange={(e) =>
+                            setFallbackDelaySec(
+                              Math.max(3, Math.min(120, Number(e.target.value) || 10)),
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wt-fb-probe" className="text-xs">
+                          {t("bridge.wytunnel.fallbackProbe")}
+                        </Label>
+                        <Input
+                          id="wt-fb-probe"
+                          type="number"
+                          min={5}
+                          max={3600}
+                          className="h-8 text-xs"
+                          value={fallbackProbeSec}
+                          onChange={(e) =>
+                            setFallbackProbeSec(
+                              Math.max(5, Math.min(3600, Number(e.target.value) || 60)),
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+                    <label className="flex items-start justify-between gap-2 text-xs">
+                      <span className="space-y-0.5">
+                        <span className="block font-medium">
+                          {t("bridge.wytunnel.fallbackFailback")}
+                        </span>
+                        <span className="block text-[11px] text-muted-foreground">
+                          {t("bridge.wytunnel.fallbackFailbackHint")}
+                        </span>
+                      </span>
+                      <Switch
+                        checked={fallbackFailback}
+                        onCheckedChange={setFallbackFailback}
+                      />
+                    </label>
+                  </div>
+                ) : null}
+              </div>
+
+              {symmetricFaketcp ? (
+                <>
               <div className="space-y-2">
                 <Label>{t("bridge.wytunnel.connectMode")}</Label>
                 <div className="grid gap-2 sm:grid-cols-3">
@@ -616,6 +950,8 @@ export function BridgeTransportDialog({
                   </p>
                 </div>
               ) : null}
+                </>
+              ) : null}
 
               <details className="rounded-md border bg-card px-2.5 py-2">
                 <summary className="cursor-pointer text-xs font-medium">
@@ -665,7 +1001,7 @@ export function BridgeTransportDialog({
                     </div>
                   </div>
 
-                  {connectMode !== "forward" ? (
+                  {needsReversePort ? (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="space-y-1">
                         <Label htmlFor="wt-reverse-port" className="text-xs">

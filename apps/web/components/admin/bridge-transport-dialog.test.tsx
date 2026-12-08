@@ -90,4 +90,53 @@ describe("BridgeRouteTransportStrip & bidirectional helpers", () => {
     expect(normalizePoolSizeForConnectMode("auto", 6)).toBe(6);
     expect(normalizePoolSizeForConnectMode("forward", 0)).toBe(0);
   });
+
+  it("renders asymmetric ESP/L2TPv3 wire transports and failover counters on the transport strip", () => {
+    const html = renderToStaticMarkup(
+      <BridgeRouteTransportStrip
+        transport="wytunnel"
+        transportPort={14107}
+        transportConfig={{
+          connectMode: "forward",
+          autoPreferredDirection: "forward",
+          autoFailoverDelaySec: 15,
+          autoFailback: true,
+          autoFailbackProbeSec: 120,
+          poolSize: 0,
+          poolRotateIntervalSec: 2700,
+          poolRotateDrainSec: 5,
+          keepaliveSec: 25,
+          fec: null,
+          handshakeMode: "none",
+          ebpfEnabled: false,
+          txTransport: "esp",
+          rxTransport: "l2tpv3",
+          fallbackTxTransports: ["l2tpv3"],
+          fallbackRxTransports: ["esp"],
+          fallbackDelaySec: 10,
+          fallbackFailback: true,
+          fallbackProbeSec: 60,
+          cipher: "chacha20poly1305",
+        }}
+        telemetry={{
+          version: "0.4.0",
+          mode: "pool",
+          txTransport: "esp",
+          rxTransport: "l2tpv3",
+          activeTxTransport: "l2tpv3",
+          activeRxTransport: "l2tpv3",
+          targetStreams: 1,
+          healthyStreams: 1,
+          poolRttMs: 32,
+          transportFailoversTotal: 2,
+          transportFailbacksTotal: 1,
+        }}
+        t={tFor("en")}
+      />,
+    );
+    expect(html).toContain("L2TPv3");
+    expect(html).toContain("ESP");
+    expect(html).toContain("fallback");
+    expect(html).toContain("32 ms");
+  });
 });

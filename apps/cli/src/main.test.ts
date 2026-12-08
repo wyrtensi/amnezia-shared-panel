@@ -3986,4 +3986,65 @@ describe("host-IP discovery and attach CLI (node-host-ips, node-ip-attach)", () 
     expect(routesOut).toContain("(7f/3r)");
     expect(routesOut).toContain("fb=2");
   });
+
+  it("bridge-route-transport parses ESP/L2TPv3 wire transport, asymmetric fallbacks, and cipher flags", async () => {
+    const ROUTE = "11111111-1111-4111-8111-111111111111";
+    const calls = stubFetch([
+      {
+        body: {
+          id: ROUTE,
+          bridgeId: "22222222-2222-4222-8222-222222222222",
+          bridgeName: "ru-bridge",
+          bridgePublicIpv4: "198.51.100.7",
+          publicUdpPort: 41004,
+          state: "active",
+          transport: "wytunnel",
+          transportPort: 14104,
+          transportConfig: {
+            txTransport: "esp",
+            rxTransport: "l2tpv3",
+            fallbackTxTransports: ["l2tpv3"],
+            fallbackRxTransports: ["esp"],
+            fallbackDelaySec: 8,
+            fallbackFailback: false,
+            fallbackProbeSec: 45,
+            cipher: "none",
+          },
+          frpProxyName: `awg-route-${ROUTE}`,
+          observedOnline: true,
+          registration: { status: "online" },
+          verification: { kind: "awg_path", status: "ok", checkedAt: null },
+        },
+      },
+    ]);
+
+    const out = await run([
+      "bridge-route-transport",
+      ROUTE,
+      "--transport=wytunnel",
+      "--tx-transport=esp",
+      "--rx-transport=l2tpv3",
+      "--fallback-tx=l2tpv3",
+      "--fallback-rx=esp",
+      "--fallback-delay=8",
+      "--fallback-failback=off",
+      "--fallback-probe=45",
+      "--cipher=none",
+      "--confirm",
+    ]);
+    expect(sentBody(calls[0]!)).toEqual({
+      transport: "wytunnel",
+      transportConfig: {
+        txTransport: "esp",
+        rxTransport: "l2tpv3",
+        fallbackTxTransports: ["l2tpv3"],
+        fallbackRxTransports: ["esp"],
+        fallbackDelaySec: 8,
+        fallbackFailback: false,
+        fallbackProbeSec: 45,
+        cipher: "none",
+      },
+    });
+    expect(out).toContain("esp->/l2tpv3<-");
+  });
 });

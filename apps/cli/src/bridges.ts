@@ -40,6 +40,9 @@ export const REGISTRATION_MARKER_HEADER = "x-bridge-registration-marker";
 type RouteState = "draft" | "active" | "retiring";
 type RouteTransport = "frp_tcp" | "wytunnel";
 
+type WireTransport = "faketcp" | "esp" | "l2tpv3";
+type WireCipher = "chacha20poly1305" | "none";
+
 type WytunnelConfigView = {
   connectMode?: WytunnelConnectMode;
   autoPreferredDirection?: WytunnelAutoDirection;
@@ -58,6 +61,14 @@ type WytunnelConfigView = {
   handshakePacketData?: string | null;
   ebpfEnabled?: boolean;
   nodeTargetIp?: string | null;
+  txTransport?: WireTransport;
+  rxTransport?: WireTransport;
+  fallbackTxTransports?: WireTransport[];
+  fallbackRxTransports?: WireTransport[];
+  fallbackDelaySec?: number;
+  fallbackFailback?: boolean;
+  fallbackProbeSec?: number;
+  cipher?: WireCipher;
 };
 
 type RouteTelemetryView = {
@@ -82,6 +93,15 @@ type RouteTelemetryView = {
   failoversTotal?: number;
   failbacksTotal?: number;
   rotationsTotal?: number;
+  txTransport?: WireTransport;
+  rxTransport?: WireTransport;
+  activeTxTransport?: WireTransport | null;
+  activeRxTransport?: WireTransport | null;
+  fallbackTxTransports?: WireTransport[];
+  fallbackRxTransports?: WireTransport[];
+  cipher?: WireCipher;
+  transportFailoversTotal?: number;
+  transportFailbacksTotal?: number;
 };
 
 type BridgeRouteSummary = {
@@ -616,6 +636,14 @@ function describeRoute(route: NodeRouteView): string {
           const tel = route.telemetry;
           const cfg = route.transportConfig;
           const portPart = route.transportPort ? `:${route.transportPort}` : "";
+          const txWire = tel?.activeTxTransport ?? tel?.txTransport ?? cfg?.txTransport ?? "faketcp";
+          const rxWire = tel?.activeRxTransport ?? tel?.rxTransport ?? cfg?.rxTransport ?? "faketcp";
+          const wirePart =
+            txWire !== "faketcp" || rxWire !== "faketcp"
+              ? txWire === rxWire
+                ? ` ${txWire}`
+                : ` ${txWire}->/${rxWire}<-`
+              : "";
           const connectMode = tel?.connectMode ?? cfg?.connectMode ?? "forward";
           const modePart =
             connectMode === "reverse" ? " rev" : connectMode === "auto" ? " auto" : "";
@@ -631,11 +659,13 @@ function describeRoute(route: NodeRouteView): string {
                 (tel.poolRttMs != null ? ` ${Math.round(tel.poolRttMs)}ms` : "") +
                 (tel.rotationsTotal ? ` rot=${tel.rotationsTotal}` : "") +
                 (tel.failoversTotal ? ` fo=${tel.failoversTotal}` : "") +
-                (tel.failbacksTotal ? ` fb=${tel.failbacksTotal}` : "")
+                (tel.failbacksTotal ? ` fb=${tel.failbacksTotal}` : "") +
+                (tel.transportFailoversTotal ? ` tfo=${tel.transportFailoversTotal}` : "") +
+                (tel.transportFailbacksTotal ? ` tfb=${tel.transportFailbacksTotal}` : "")
               : cfg?.poolSize
                 ? ` pool=${cfg.poolSize}`
                 : " direct";
-          return `wytunnel${portPart}${modePart}${poolPart}`;
+          return `wytunnel${portPart}${wirePart}${modePart}${poolPart}`;
         })()
       : `proxy=${show(route.frpProxyName)}`;
   return `${route.id}  ${route.state}  ${show(route.bridgeName)} ${target}  ${transportTag}  ${observed}  ${verified}`;
@@ -758,6 +788,16 @@ const WYTUNNEL_VALUE_FLAGS = [
   "handshake-data",
   "ebpf",
   "node-target-ip",
+  "wire-transport",
+  "tx-transport",
+  "rx-transport",
+  "fallback-transport",
+  "fallback-tx",
+  "fallback-rx",
+  "fallback-delay",
+  "fallback-failback",
+  "fallback-probe",
+  "cipher",
 ];
 
 function parseWytunnelOptions(args: string[], usage: string): {
@@ -878,6 +918,56 @@ function parseWytunnelOptions(args: string[], usage: string): {
     const trimmed = rawNodeTargetIp.trim();
     const norm = trimmed.toLowerCase();
     cfg.nodeTargetIp = norm === "" || norm === "clear" || norm === "none" ? null : trimmed;
+  }
+  const parseWire = (raw: string, flag: string): WireTransport => {
+    const norm = raw.trim().toLowerCase();
+    if (norm === "faketcp" || norm === "esp" || norm === "l2tpv3") return norm;
+    throw new Error(`--${flag} expects faketcp, esp, or l2tpv3, got "${raw}"\n${usage}`);
+  };
+  const parseWireList = (raw: string, flag: string): WireTransport[] => {
+    const norm = raw.trim().toLowerCase();
+    if (norm === "" || norm === "off" || norm === "none" || norm === "clear") return [];
+    return norm
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((item) => parseWire(item, flag));
+  };
+  const rawWire = flagOf(args, "wire-transport");
+  if (rawWire !== undefined) {
+    const mode = parseWire(rawWire, "wire-transport");
+    cfg.txTransport = mode;
+    cfg.rxTransport = mode;
+  }
+  const rawTx = flagOf(args, "tx-transport");
+  if (rawTx !== undefined) cfg.txTransport = parseWire(rawTx, "tx-transport");
+  const rawRx = flagOf(args, "rx-transport");
+  if (rawRx !== undefined) cfg.rxTransport = parseWire(rawRx, "rx-transport");
+  const rawFbBoth = flagOf(args, "fallback-transport");
+  if (rawFbBoth !== undefined) {
+    const list = parseWireList(rawFbBoth, "fallback-transport");
+    cfg.fallbackTxTransports = list;
+    cfg.fallbackRxTransports = list;
+  }
+  const rawFbTx = flagOf(args, "fallback-tx");
+  if (rawFbTx !== undefined) cfg.fallbackTxTransports = parseWireList(rawFbTx, "fallback-tx");
+  const rawFbRx = flagOf(args, "fallback-rx");
+  if (rawFbRx !== undefined) cfg.fallbackRxTransports = parseWireList(rawFbRx, "fallback-rx");
+  const fbDelay = intFlag(args, "fallback-delay");
+  if (fbDelay !== undefined) cfg.fallbackDelaySec = fbDelay;
+  const rawFbFailback = flagOf(args, "fallback-failback");
+  if (rawFbFailback !== undefined) {
+    cfg.fallbackFailback = parseOnOffFlag(rawFbFailback, "fallback-failback", usage);
+  }
+  const fbProbe = intFlag(args, "fallback-probe");
+  if (fbProbe !== undefined) cfg.fallbackProbeSec = fbProbe;
+  const rawCipher = flagOf(args, "cipher");
+  if (rawCipher !== undefined) {
+    const norm = rawCipher.trim().toLowerCase();
+    if (norm !== "chacha20poly1305" && norm !== "none") {
+      throw new Error(`--cipher expects chacha20poly1305 or none, got "${rawCipher}"\n${usage}`);
+    }
+    cfg.cipher = norm;
   }
   if (Object.keys(cfg).length > 0) out.transportConfig = cfg;
   return out;

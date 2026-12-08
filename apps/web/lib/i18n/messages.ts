@@ -2511,6 +2511,30 @@ const ru = {
   "bridge.wytunnel.reserveDirectionHint":
     "Авто-режим сейчас работает через резервное направление.",
   "bridge.wytunnel.failbacks": "Возвратов",
+  "bridge.wytunnel.wireTransportSection": "Протоколы транспорта (TX / RX)",
+  "bridge.wytunnel.wireTransportHint":
+    "Выберите протокол отдельно на отправку (мост -> нода) и на приём (нода -> мост). ESP (proto 50) и L2TPv3 (proto 115) работают поверх IPv4 без TCP/UDP.",
+  "bridge.wytunnel.txTransport": "Отправка (мост -> нода)",
+  "bridge.wytunnel.rxTransport": "Приём (нода -> мост)",
+  "bridge.wytunnel.wire.faketcp": "FakeTCP",
+  "bridge.wytunnel.wire.esp": "ESP (IP 50)",
+  "bridge.wytunnel.wire.l2tpv3": "L2TPv3 (IP 115)",
+  "bridge.wytunnel.fallbackTx": "Резерв отправки (опционально)",
+  "bridge.wytunnel.fallbackRx": "Резерв приёма (опционально)",
+  "bridge.wytunnel.fallbackDelay": "Задержка фолбека (сек)",
+  "bridge.wytunnel.fallbackFailback": "Автовозврат на основной протокол",
+  "bridge.wytunnel.fallbackFailbackHint":
+    "Периодически проверяет основной протокол и возвращает трафик при восстановлении.",
+  "bridge.wytunnel.fallbackProbe": "Интервал пробы возврата (сек)",
+  "bridge.wytunnel.cipher": "Защита пакетов (PSK)",
+  "bridge.wytunnel.cipherAead": "ChaCha20-Poly1305 (AEAD + anti-replay)",
+  "bridge.wytunnel.cipherNone": "Без шифрования (BLAKE2s MAC + anti-replay)",
+  "bridge.wytunnel.cipherHint":
+    "32-байтный PSK генерируется автоматически и хранится зашифрованным. Режим без шифрования снижает CPU, когда внутри уже идёт WireGuard/AWG.",
+  "bridge.wytunnel.fallbackActiveBadge": "фолбек",
+  "bridge.wytunnel.fallbackActiveHint": "Маршрут сейчас работает через резервный транспортный протокол.",
+  "bridge.wytunnel.transportFailovers": "Переключений протокола",
+  "bridge.wytunnel.transportFailbacks": "Возвратов протокола",
   "bridge.wytunnel.poolSizeHint":
     "Рекомендуется 10 туннелей на ноду. 0 — прямой режим (один поток по требованию).",
   "bridge.wytunnel.directMode": "Прямой (0)",
@@ -5056,6 +5080,30 @@ const en = {
   "bridge.wytunnel.reserveDirectionHint":
     "Auto mode is currently serving via the reserve direction.",
   "bridge.wytunnel.failbacks": "Failbacks",
+  "bridge.wytunnel.wireTransportSection": "Wire transports (TX / RX)",
+  "bridge.wytunnel.wireTransportHint":
+    "Pick outbound (bridge -> node) and inbound (node -> bridge) protocols independently. ESP (proto 50) and L2TPv3 (proto 115) run directly over IPv4 without TCP/UDP.",
+  "bridge.wytunnel.txTransport": "Outbound TX (bridge -> node)",
+  "bridge.wytunnel.rxTransport": "Inbound RX (node -> bridge)",
+  "bridge.wytunnel.wire.faketcp": "FakeTCP",
+  "bridge.wytunnel.wire.esp": "ESP (IP 50)",
+  "bridge.wytunnel.wire.l2tpv3": "L2TPv3 (IP 115)",
+  "bridge.wytunnel.fallbackTx": "TX fallback (optional)",
+  "bridge.wytunnel.fallbackRx": "RX fallback (optional)",
+  "bridge.wytunnel.fallbackDelay": "Fallback delay (sec)",
+  "bridge.wytunnel.fallbackFailback": "Automatic failback to primary protocol",
+  "bridge.wytunnel.fallbackFailbackHint":
+    "Periodically probes the primary wire transport and migrates back once healthy.",
+  "bridge.wytunnel.fallbackProbe": "Failback probe interval (sec)",
+  "bridge.wytunnel.cipher": "Wire protection (PSK)",
+  "bridge.wytunnel.cipherAead": "ChaCha20-Poly1305 (AEAD + anti-replay)",
+  "bridge.wytunnel.cipherNone": "None (BLAKE2s MAC + anti-replay)",
+  "bridge.wytunnel.cipherHint":
+    "A 32-byte PSK is generated automatically and stored encrypted. Choose None to save CPU when inner traffic is already WireGuard/AWG.",
+  "bridge.wytunnel.fallbackActiveBadge": "fallback",
+  "bridge.wytunnel.fallbackActiveHint": "Route is currently running on a fallback wire transport.",
+  "bridge.wytunnel.transportFailovers": "Wire transport failovers",
+  "bridge.wytunnel.transportFailbacks": "Wire transport failbacks",
   "bridge.wytunnel.poolSizeHint":
     "Recommended: 10 tunnels per node. Set 0 for on-demand direct mode.",
   "bridge.wytunnel.directMode": "Direct (0)",
