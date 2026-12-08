@@ -60,6 +60,7 @@ CIPHER="chacha20poly1305"
 PSK_FILE=""
 RAW_FWMARK=""
 WAN_IF=""
+WAN_IF_EXPLICIT=0
 BINARY_DIR=""
 VERSION_EXPLICIT=0
 DISABLE_FRPC=1
@@ -123,7 +124,7 @@ Options:
   --wan-if <iface>            Override detected WAN interface
   --keep-frpc                 Do not stop/disable amnezia-frpc@<route-id>.service
   --repo <owner/repo>         GitHub repository for releases (default: wyrtensi/wytunnel)
-  --version <tag>             WyTunnel release tag (default: v0.3.0)
+  --version <tag>             WyTunnel release tag (default: v0.4.0)
   --sha256 <hex>              Expected SHA-256 of release tarball (else fetched from SHA256SUMS)
   --binary-dir <dir>          Install wytunnel_server from local directory
   --download-only             Stage & verify wytunnel_server binary without touching units
@@ -179,7 +180,7 @@ while [ "$#" -gt 0 ]; do
     --cipher) need_val "$@"; CIPHER="$2"; shift 2 ;;
     --psk-file) need_val "$@"; PSK_FILE="$2"; shift 2 ;;
     --raw-fwmark) need_val "$@"; RAW_FWMARK="$2"; shift 2 ;;
-    --wan-if) need_val "$@"; WAN_IF="$2"; shift 2 ;;
+    --wan-if) need_val "$@"; WAN_IF="$2"; WAN_IF_EXPLICIT=1; shift 2 ;;
     --keep-frpc) DISABLE_FRPC=0; shift ;;
     --repo) need_val "$@"; WYTUNNEL_REPO="$2"; shift 2 ;;
     --version) need_val "$@"; WYTUNNEL_VERSION="$2"; VERSION_EXPLICIT=1; shift 2 ;;
@@ -331,6 +332,9 @@ if [ -n "$RAW_FWMARK" ] && [[ ! "$RAW_FWMARK" =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ ]]; t
   echo "Error: --raw-fwmark must be a decimal or 0x-hex integer" >&2
   exit 2
 fi
+if [ -n "$RAW_FWMARK" ]; then
+  RAW_FWMARK="$(( RAW_FWMARK ))"
+fi
 
 TX_ALL=",${TX_TRANSPORT},${FALLBACK_TX},"
 RX_ALL=",${RX_TRANSPORT},${FALLBACK_RX},"
@@ -450,15 +454,52 @@ if command -v ip >/dev/null 2>&1; then
     ROUTE_TABLE="$detected_table"
   fi
   # On amnezia-egressd routed multi-IP nodes, policy rules match fwmark (0xae00 | (table - 200))
-  # rather than `from <ip>`, so scan tables 200..219 when NODE_PRIMARY_IP has no OS `from` rule.
+  # rather than `from <ip>`, and route tables hold `default via <gw> dev <iface> proto 99 onlink`
+  # without `src <ip>`. Discover via nftables mangle_prerouting first, then fallback to dev/src scan.
   if [ "$REQUIRES_RAW" -eq 1 ] && [ -z "$RAW_FWMARK" ] && [ -n "$NODE_PRIMARY_IP" ] && [ -z "$ROUTE_TABLE" ]; then
-    for tbl in $(seq 200 219); do
-      if ip -4 route show table "$tbl" 2>/dev/null | grep -Fq "src ${NODE_PRIMARY_IP}"; then
-        ROUTE_TABLE="$tbl"
-        RAW_FWMARK="$(( 0xae00 | (tbl - 200) ))"
-        break
+    if command -v nft >/dev/null 2>&1; then
+      nft_mark="$(nft list chain ip amnezia_egress mangle_prerouting 2>/dev/null | awk -v ip="$NODE_PRIMARY_IP" '
+        {
+          for (i = 1; i <= NF; i++) {
+            if ($i == "daddr" && $(i+1) == ip) {
+              for (j = i + 2; j <= NF; j++) {
+                if ($j == "set" && $(j-1) == "mark" && $(j+1) ~ /^0x[0-9a-fA-F]+$/) {
+                  print $(j+1); exit
+                }
+              }
+            }
+          }
+        }' || true)"
+      if [ -n "$nft_mark" ]; then
+        RAW_FWMARK="$(( nft_mark ))"
+        ROUTE_TABLE="$(( 200 + (RAW_FWMARK & 255) ))"
       fi
-    done
+    fi
+    if [ -z "$RAW_FWMARK" ]; then
+      node_ip_dev="$(ip -4 -o addr show 2>/dev/null | awk -v ip="$NODE_PRIMARY_IP" '{split($4,a,"/"); if (a[1]==ip) {print $2; exit}}' || true)"
+      for tbl in $(seq 200 219); do
+        tbl_routes="$(ip -4 route show table "$tbl" 2>/dev/null || true)"
+        [ -n "$tbl_routes" ] || continue
+        if printf '%s\n' "$tbl_routes" | awk -v ip="$NODE_PRIMARY_IP" -v dev="$node_ip_dev" '
+          {
+            for (i = 1; i <= NF; i++) {
+              if ($i == "src" && $(i+1) == ip) { found = 1; exit }
+              if (dev != "" && $i == "dev" && $(i+1) == dev) { found = 1; exit }
+            }
+          }
+          END { exit(found ? 0 : 1) }'; then
+          ROUTE_TABLE="$tbl"
+          RAW_FWMARK="$(( 0xae00 | (tbl - 200) ))"
+          break
+        fi
+      done
+    fi
+  fi
+  if [ -n "$ROUTE_TABLE" ] && [ "$WAN_IF_EXPLICIT" -eq 0 ]; then
+    table_dev="$(ip -4 route show table "$ROUTE_TABLE" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' || true)"
+    if [ -n "$table_dev" ]; then
+      WAN_IF="$table_dev"
+    fi
   fi
 fi
 if [ -z "$WAN_IF" ]; then
@@ -875,6 +916,11 @@ route_rules() {
   case ",${wire_mask}," in
     *",l2tpv3,"*)
       echo "filter INPUT -i ${wan_if} -s ${peer_ip}/32 -p 115 -j ACCEPT -m comment --comment ${COMMENT}"
+      ;;
+  esac
+  case ",${wire_mask}," in
+    *",esp,"*|*",l2tpv3,"*)
+      echo "filter OUTPUT -o ${wan_if} -d ${peer_ip}/32 -p icmp --icmp-type protocol-unreachable -j DROP -m comment --comment ${COMMENT}"
       ;;
   esac
   case ",${wire_mask}," in

@@ -590,7 +590,7 @@ const BRIDGE_ERROR_HINTS: Record<string, string> = {
     "The node-agent does not have the host transport applier installed. Sync infra/node and run install-transport-applier.sh on the node host.",
   NODE_TRANSPORT_FAILED: "The remote node transport operation failed on the VPN node host.",
   WYTUNNEL_VERSION_UNSUPPORTED:
-    "The resolved WyTunnel release is older than v0.3.0 and does not support reverse or auto mode.",
+    "The resolved WyTunnel release does not meet the required minimum version (v0.3.0+ for reverse/auto, v0.4.0+ for ESP/L2TPv3/asymmetric transports).",
   BRIDGE_REVERSE_PORT_CONFLICT:
     "That reverse WyTunnel TCP port is reserved or already used by another route on this bridge.",
   BRIDGE_PANEL_DOOR_PORT_CONFLICT:

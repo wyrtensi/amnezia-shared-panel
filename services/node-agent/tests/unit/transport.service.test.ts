@@ -156,6 +156,10 @@ describe("TransportService", () => {
       version: "v0.4.0",
     });
     expect(staged.action).toBe("stage_wytunnel");
+    const pendingContent = await fs.readFile(path.join(spoolDir, "pending.json"), "utf8");
+    const requestContent = await fs.readFile(path.join(spoolDir, "request.json"), "utf8");
+    expect(pendingContent).not.toContain(psk);
+    expect(requestContent).toContain(psk);
     await fs.unlink(path.join(spoolDir, "request.json"));
     await fs.writeFile(
       path.join(spoolDir, "result.json"),
@@ -173,6 +177,24 @@ describe("TransportService", () => {
         txTransport: "esp",
         rxTransport: "esp",
         psk: "short-invalid",
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wytunnel",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        remotePort: 41000,
+        transportPort: 14100,
+        udpPoolStart: 41000,
+        poolMode: false,
+        poolSize: 0,
+        txTransport: "faketcp",
+        rxTransport: "faketcp",
+        fallbackTxTransports: ["esp"],
+        fallbackRxTransports: ["esp"],
+        psk,
       }),
     ).rejects.toBeInstanceOf(APIError);
   });

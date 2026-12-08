@@ -256,15 +256,22 @@ for req in "${REQUESTS_DIR}"/*.json; do
         [ "$FALLBACK_FAILBACK" = "false" ] && cmd+=(--no-fallback-failback)
         [ -n "$FALLBACK_PROBE" ] && cmd+=(--fallback-probe-interval "$FALLBACK_PROBE")
         [ -n "$CIPHER" ] && cmd+=(--cipher "$CIPHER")
+        PSK_STAGE_OK=1
         if [ -n "$PSK" ]; then
-          mkdir -p "$WYTUNNEL_ETC_DIR"
           PSK_PATH="${WYTUNNEL_ETC_DIR}/${ROUTE_ID}.psk"
-          printf '%s\n' "$PSK" | atomic_write "$PSK_PATH" 0600
-          cmd+=(--psk-file "$PSK_PATH")
+          if ! mkdir -p "$WYTUNNEL_ETC_DIR" || ! printf '%s\n' "$PSK" | atomic_write "$PSK_PATH" 0600; then
+            OUT_MSG="failed to stage psk file ${PSK_PATH}"
+            RC=1
+            PSK_STAGE_OK=0
+          else
+            cmd+=(--psk-file "$PSK_PATH")
+          fi
         fi
-        [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
-        [ -n "$REPO" ] && cmd+=(--repo "$REPO")
-        OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?
+        if [ "$PSK_STAGE_OK" -eq 1 ]; then
+          [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
+          [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+          OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?
+        fi
       fi
       ;;
 

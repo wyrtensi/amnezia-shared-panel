@@ -911,6 +911,45 @@ export class BridgeTransportController {
           const priorConnectMode = priorTelemetry.success
             ? priorTelemetry.data.connectMode
             : undefined;
+          const priorTx = priorTelemetry.success ? priorTelemetry.data.txTransport : undefined;
+          const priorRx = priorTelemetry.success ? priorTelemetry.data.rxTransport : undefined;
+          const priorFbTx = priorTelemetry.success
+            ? (priorTelemetry.data.fallbackTxTransports ?? [])
+            : [];
+          const priorFbRx = priorTelemetry.success
+            ? (priorTelemetry.data.fallbackRxTransports ?? [])
+            : [];
+          const priorRequiresRaw =
+            (priorTx !== undefined && priorTx !== "faketcp") ||
+            (priorRx !== undefined && priorRx !== "faketcp") ||
+            priorFbTx.length > 0 ||
+            priorFbRx.length > 0;
+          const priorTxAll = [priorTx ?? "faketcp", ...priorFbTx];
+          const priorRxAll = [priorRx ?? "faketcp", ...priorFbRx];
+          const priorSymmetricFaketcp =
+            priorTxAll.includes("faketcp") && priorRxAll.includes("faketcp");
+          const priorNeedsReversePort =
+            (priorSymmetricFaketcp && priorConnectMode !== undefined && priorConnectMode !== "forward") ||
+            (!priorSymmetricFaketcp && priorRxAll.includes("faketcp"));
+          let priorPsk = routePsk;
+          if (
+            priorRequiresRaw &&
+            !priorPsk &&
+            ctx.route.transportPskCiphertext &&
+            ctx.route.transportPskNonce &&
+            ctx.route.transportPskAuthTag &&
+            ctx.route.transportPskKeyVersion !== null
+          ) {
+            priorPsk = decryptSecret(
+              {
+                ciphertext: ctx.route.transportPskCiphertext,
+                nonce: ctx.route.transportPskNonce,
+                authTag: ctx.route.transportPskAuthTag,
+                keyVersion: ctx.route.transportPskKeyVersion,
+              },
+              this.options.keyring,
+            );
+          }
           const rollbackPoolSize =
             priorTelemetry.success &&
             typeof priorTelemetry.data.targetStreams === "number" &&
@@ -919,10 +958,28 @@ export class BridgeTransportController {
               : cfg.poolSize >= 1
                 ? cfg.poolSize
                 : BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE;
-          const rollbackPayload: Record<string, unknown> =
-            priorConnectMode && priorConnectMode !== "forward"
+          const priorRawFields: Record<string, unknown> = priorRequiresRaw
+            ? {
+                // Mirror prior bridge telemetry to node (bridge TX == node RX, bridge RX == node TX).
+                txTransport: priorRx ?? "faketcp",
+                rxTransport: priorTx ?? "faketcp",
+                fallbackTxTransports: priorFbRx,
+                fallbackRxTransports: priorFbTx,
+                fallbackDelaySec: cfg.fallbackDelaySec,
+                fallbackFailback: cfg.fallbackFailback,
+                fallbackProbeSec: cfg.fallbackProbeSec,
+                cipher:
+                  priorTelemetry.success && priorTelemetry.data.cipher
+                    ? priorTelemetry.data.cipher
+                    : cfg.cipher,
+                ...(priorPsk ? { psk: priorPsk } : {}),
+                ...(priorSymmetricFaketcp ? { poolMode: true, poolSize: rollbackPoolSize } : {}),
+              }
+            : {};
+          const rollbackPayload: Record<string, unknown> = {
+            ...nodeStageBasePayload,
+            ...(priorSymmetricFaketcp && priorConnectMode && priorConnectMode !== "forward"
               ? {
-                  ...nodeStageBasePayload,
                   poolMode: true,
                   connectMode: priorConnectMode,
                   reverseTransportPort: effectiveReversePort,
@@ -938,7 +995,11 @@ export class BridgeTransportController {
                       }
                     : {}),
                 }
-              : nodeStageBasePayload;
+              : priorNeedsReversePort
+                ? { reverseTransportPort: effectiveReversePort }
+                : {}),
+            ...priorRawFields,
+          };
           const restoreWytunnel = await this.dispatchNodeTransport(
             nodeEndpoint,
             rollbackPayload,

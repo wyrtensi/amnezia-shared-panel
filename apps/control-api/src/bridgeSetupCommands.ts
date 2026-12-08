@@ -192,7 +192,9 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     if (fecValue) nodeArgs.push(["--fec", fecValue]);
     const nodeFlags: string[] = [
       cfg.poolSize > 0 ? "--pool-mode" : "--direct-mode",
-      ...(cfg.connectMode === "auto" && !cfg.autoFailback ? ["--no-auto-failback"] : []),
+      ...(isBidirectional && cfg.connectMode === "auto" && !cfg.autoFailback
+        ? ["--no-auto-failback"]
+        : []),
       ...(requiresRaw && !cfg.fallbackFailback ? ["--no-fallback-failback"] : []),
       ...(!cfg.ebpfEnabled ? ["--no-ebpf"] : []),
     ];
@@ -264,7 +266,9 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     }
     if (fecValue) bridgeArgs.push(["--fec", fecValue]);
     const bridgeFlags: string[] = [
-      ...(cfg.connectMode === "auto" && !cfg.autoFailback ? ["--no-auto-failback"] : []),
+      ...(isBidirectional && cfg.connectMode === "auto" && !cfg.autoFailback
+        ? ["--no-auto-failback"]
+        : []),
       ...(requiresRaw && !cfg.fallbackFailback ? ["--no-fallback-failback"] : []),
       ...(!cfg.ebpfEnabled ? ["--no-ebpf"] : []),
       ...(route.bridgeFrpsEnabled === false ? ["--disable-frps"] : []),

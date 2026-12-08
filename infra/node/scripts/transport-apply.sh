@@ -269,12 +269,13 @@ case "$ACTION" in
     [ -n "$FALLBACK_PROBE" ] && cmd+=(--fallback-probe-interval "$FALLBACK_PROBE")
     [ -n "$CIPHER" ] && cmd+=(--cipher "$CIPHER")
     if [ -n "$PSK" ]; then
-      mkdir -p "$WYTUNNEL_ETC_DIR"
+      mkdir -p "$WYTUNNEL_ETC_DIR" || fail_out "failed to create ${WYTUNNEL_ETC_DIR}"
       PSK_PATH="${WYTUNNEL_ETC_DIR}/${ROUTE_ID}.psk"
-      psk_tmp="$(mktemp "${WYTUNNEL_ETC_DIR}/.${ROUTE_ID}.psk.XXXXXX")"
-      printf '%s\n' "$PSK" >"$psk_tmp"
-      chmod 0600 "$psk_tmp"
-      mv -f "$psk_tmp" "$PSK_PATH"
+      psk_tmp="$(mktemp "${WYTUNNEL_ETC_DIR}/.${ROUTE_ID}.psk.XXXXXX")" || fail_out "failed to stage psk file"
+      if ! printf '%s\n' "$PSK" >"$psk_tmp" || ! chmod 0600 "$psk_tmp" || ! mv -f "$psk_tmp" "$PSK_PATH"; then
+        rm -f -- "$psk_tmp"
+        fail_out "failed to write psk file ${PSK_PATH}"
+      fi
       cmd+=(--psk-file "$PSK_PATH")
     fi
     [ -n "$VERSION" ] && cmd+=(--version "$VERSION")

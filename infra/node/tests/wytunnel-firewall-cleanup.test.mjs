@@ -112,20 +112,26 @@ exit $?
   const lines = async (name) =>
     (await readFile(join(dir("stub"), name), "utf8").catch(() => "")).split("\n").filter(Boolean);
   return {
+    root,
+    dir,
+    env,
     link,
     rules: async () => (await lines("rules")).sort(),
     log: () => lines("iptables"),
     clearLog: () => rm(join(dir("stub"), "iptables"), { force: true }),
     failNextRestart: () => writeFile(join(dir("stub"), "fail-once"), ""),
-    apply: ({ peer = "203.0.113.50", port = "14104", extra = [] } = {}) =>
+    apply: ({ peer = "203.0.113.50", port = "14104", extra = [], omitWanIf = false } = {}) =>
       spawnSync(
         "bash",
         [
           installer.script, "--route-id", ROUTE, ...installer.args(peer), "--transport-port", port,
-          "--wan-if", "eth0", "--binary-dir", dir("new"), ...extra,
+          ...(omitWanIf ? [] : ["--wan-if", "eth0"]),
+          "--binary-dir", dir("new"), ...extra,
         ],
         { env, encoding: "utf8" },
       ),
+    remove: () =>
+      spawnSync("bash", [installer.script, "--route-id", ROUTE, "--remove"], { env, encoding: "utf8" }),
   };
 };
 
@@ -187,21 +193,106 @@ for (const installer of installers) {
     assert.equal(await readFile(f.link, "utf8"), "manually installed");
   });
 
-  test(`${side}: switching from faketcp to esp installs proto 50 INPUT rule and prunes old FakeTCP rules`, executing, async (t) => {
+  test(`${side}: switching from faketcp to esp installs proto 50 INPUT + ICMP protocol-unreachable DROP and prunes old FakeTCP rules`, executing, async (t) => {
     const f = await fixture(t, installer);
     assert.equal(f.apply().status, 0);
     assert.equal((await f.rules()).length, 3);
 
-    const pskPath = join(tmpdir(), `wt-test-${side}-${Date.now()}.psk`);
+    const pskPath = join(f.dir("etc"), `${ROUTE}.psk`);
     await writeFile(pskPath, `${"a".repeat(64)}\n`, { mode: 0o600 });
-    t.after(() => rm(pskPath, { force: true }));
 
     const switched = f.apply({
       extra: ["--tx-transport", "esp", "--rx-transport", "esp", "--psk-file", pskPath],
     });
     assert.equal(switched.status, 0, switched.stderr);
     const after = await f.rules();
-    assert.equal(after.length, 1);
-    assert.match(after[0], /filter INPUT .* -p 50 -j ACCEPT/);
+    assert.equal(after.length, 2);
+    assert.ok(after.some((r) => /filter INPUT .* -p 50 -j ACCEPT/.test(r)), after.join("\n"));
+    assert.ok(
+      after.some((r) => /filter OUTPUT .* -p icmp --icmp-type protocol-unreachable -j DROP/.test(r)),
+      after.join("\n"),
+    );
+
+    const removed = f.remove();
+    assert.equal(removed.status, 0, removed.stderr);
+    await assert.rejects(() => readFile(pskPath), /ENOENT/);
+  });
+
+  test(`${side}: l2tpv3 installs proto 115 INPUT + ICMP protocol-unreachable DROP`, executing, async (t) => {
+    const f = await fixture(t, installer);
+    const pskPath = join(f.dir("etc"), `${ROUTE}.psk`);
+    await writeFile(pskPath, `${"b".repeat(64)}\n`, { mode: 0o600 });
+
+    const res = f.apply({
+      extra: ["--tx-transport", "l2tpv3", "--rx-transport", "l2tpv3", "--psk-file", pskPath],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const after = await f.rules();
+    assert.equal(after.length, 2);
+    assert.ok(after.some((r) => /filter INPUT .* -p 115 -j ACCEPT/.test(r)), after.join("\n"));
+    assert.ok(
+      after.some((r) => /filter OUTPUT .* -p icmp --icmp-type protocol-unreachable -j DROP/.test(r)),
+      after.join("\n"),
+    );
+  });
+
+  test(`${side}: asymmetric uni_rx_tcp installs INPUT TCP + OUTPUT RST DROP without DNAT`, executing, async (t) => {
+    const f = await fixture(t, installer);
+    const pskPath = join(f.dir("etc"), `${ROUTE}.psk`);
+    await writeFile(pskPath, `${"c".repeat(64)}\n`, { mode: 0o600 });
+
+    const res = f.apply({
+      extra: ["--tx-transport", "esp", "--rx-transport", "faketcp", "--psk-file", pskPath],
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const after = await f.rules();
+    assert.equal(after.length, 2);
+    assert.ok(after.some((r) => /filter INPUT .* -p tcp --dport 14104 -j ACCEPT/.test(r)), after.join("\n"));
+    assert.ok(
+      after.some((r) => /filter OUTPUT .* -p tcp --sport 14104 --tcp-flags RST RST -j DROP/.test(r)),
+      after.join("\n"),
+    );
+    assert.equal(after.some((r) => /DNAT/.test(r)), false);
   });
 }
+
+test("node: routed multi-IP auto-discovers --raw-fwmark and WAN_IF via nftables", executing, async (t) => {
+  const nodeInstaller = installers.find((i) => i.side === "node");
+  const f = await fixture(t, nodeInstaller);
+  await writeFile(
+    join(f.dir("bin"), "nft"),
+    `#!/bin/sh
+cat <<'EOF'
+table ip amnezia_egress {
+  chain mangle_prerouting {
+    ip daddr 198.51.100.20 ct mark set 0xae01
+  }
+}
+EOF
+`,
+    { mode: 0o755 },
+  );
+  await writeFile(
+    join(f.dir("bin"), "ip"),
+    `#!/bin/sh
+case "$*" in
+  *"route get"*) echo "203.0.113.50 via 198.51.100.1 dev eth0 src 198.51.100.20" ;;
+  *"route show table 201"*) echo "default via 198.51.100.1 dev eth1 proto 99 onlink" ;;
+  *) exit 0 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const pskPath = join(f.dir("etc"), `${ROUTE}.psk`);
+  await writeFile(pskPath, `${"d".repeat(64)}\n`, { mode: 0o600 });
+
+  const res = f.apply({
+    omitWanIf: true,
+    extra: ["--tx-transport", "esp", "--rx-transport", "esp", "--psk-file", pskPath],
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const envFile = await readFile(join(f.dir("etc"), `${ROUTE}.env`), "utf8");
+  assert.match(envFile, /^WAN_IF=eth1$/m);
+  assert.match(envFile, /^ROUTE_TABLE=201$/m);
+  assert.match(envFile, /--raw-fwmark 44545\b/);
+});

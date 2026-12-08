@@ -887,7 +887,8 @@ export function BridgeTransportDialog({
                   <Label htmlFor="wt-pool-size">{t("bridge.wytunnel.poolSize")}</Label>
                   <div className="flex flex-wrap gap-1">
                     {POOL_PRESETS.map((preset) => {
-                      const disabled = preset === 0 && connectMode !== "forward";
+                      const disabled =
+                        preset === 0 && (connectMode !== "forward" || hasFallbacks);
                       return (
                         <button
                           key={preset}
@@ -910,11 +911,11 @@ export function BridgeTransportDialog({
                 <Input
                   id="wt-pool-size"
                   type="number"
-                  min={connectMode === "forward" ? 0 : 1}
+                  min={connectMode === "forward" && !hasFallbacks ? 0 : 1}
                   max={64}
                   value={poolSize}
                   onChange={(e) => {
-                    const minPool = connectMode === "forward" ? 0 : 1;
+                    const minPool = connectMode === "forward" && !hasFallbacks ? 0 : 1;
                     setPoolSize(Math.max(minPool, Math.min(64, Number(e.target.value) || minPool)));
                   }}
                 />
@@ -1017,7 +1018,7 @@ export function BridgeTransportDialog({
                           onChange={(e) => setReverseTransportPort(e.target.value)}
                         />
                       </div>
-                      {connectMode === "auto" ? (
+                      {symmetricFaketcp && connectMode === "auto" ? (
                         <div className="space-y-1">
                           <Label htmlFor="wt-failback-probe" className="text-xs">
                             {t("bridge.wytunnel.autoFailbackProbe")}

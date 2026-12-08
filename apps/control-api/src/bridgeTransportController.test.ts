@@ -1410,4 +1410,130 @@ describe("BridgeTransportController", () => {
       ctrlOldVersion.applyRouteTransport(admin, routeId, { mode: "apply" }),
     ).rejects.toMatchObject({ statusCode: 409, code: "WYTUNNEL_VERSION_UNSUPPORTED" });
   });
+
+  it("preserves prior raw/asymmetric wire config and PSK when rolling back node after bridge apply failure", async () => {
+    const pskHex = "c".repeat(64);
+    const encPsk = makeEncrypted(pskHex);
+    const { db, baseRow } = makeFakeDb({});
+    Object.assign(baseRow, {
+      frpsEnabled: false,
+      transportPskCiphertext: encPsk.ciphertext,
+      transportPskNonce: encPsk.nonce,
+      transportPskAuthTag: encPsk.authTag,
+      transportPskKeyVersion: encPsk.keyVersion,
+      observedTelemetry: {
+        mode: "pool",
+        healthyStreams: 1,
+        targetStreams: 1,
+        txTransport: "esp",
+        rxTransport: "l2tpv3",
+        fallbackTxTransports: ["l2tpv3"],
+        fallbackRxTransports: ["esp"],
+        activeTxTransport: "esp",
+        activeRxTransport: "l2tpv3",
+        cipher: "none",
+      },
+      // Operator tries switching from ESP/L2TPv3 back to pure FakeTCP, but bridge apply fails.
+      transportConfigJson: {
+        txTransport: "faketcp",
+        rxTransport: "faketcp",
+        poolSize: 10,
+        nodeTargetIp: "45.10.20.40",
+      },
+    });
+
+    const nodePayloads: Array<Record<string, unknown>> = [];
+    let currentBridgeOpId = "";
+    let lastBridgeAction = "";
+    const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/server/transport") && method === "GET") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              available: true,
+              capabilities: ["wytunnel.bidirectional.v1", "wytunnel.raw_transports.v1"],
+              id: "op-node-rb",
+              state: "succeeded",
+              message: "ok",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/server/transport") && method === "POST") {
+        nodePayloads.push(parseJsonBody(init));
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: "op-node-rb", accepted: true }), { status: 202 }),
+        );
+      }
+      if (url.endsWith("/v1/identity")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              bridgeId,
+              agentVersion: "0.4.0",
+              apiVersion: 1,
+              capabilities: [
+                "status.v1",
+                "transport.v1",
+                "wytunnel.bidirectional.v1",
+                "wytunnel.raw_transports.v1",
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/v1/transport") && method === "POST") {
+        const body = parseJsonBody(init);
+        currentBridgeOpId = String(body.operationId);
+        lastBridgeAction = typeof body.action === "string" ? body.action : "";
+        return Promise.resolve(
+          new Response(JSON.stringify({ accepted: true, operationId: currentBridgeOpId }), {
+            status: 202,
+          }),
+        );
+      }
+      if (url.includes("/v1/transport?operationId=")) {
+        const failed = lastBridgeAction === "apply_wytunnel";
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              state: failed ? "failed" : "succeeded",
+              operationId: currentBridgeOpId,
+              action: lastBridgeAction,
+              message: failed ? "bridge apply error" : "ok",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 503 }));
+    }) as unknown as typeof fetch;
+
+    const ctrl = new BridgeTransportController({
+      db,
+      keyring,
+      managementHosts: ["host.docker.internal"],
+      fetchImpl,
+      pollIntervalMs: 0,
+      postApplyPollDelayMs: 0,
+    });
+    const res = await ctrl.applyRouteTransport(admin, routeId, { mode: "apply" });
+    expect(res.ok).toBe(false);
+    expect(res.rolledBack).toBe(true);
+    const rollbackCall = nodePayloads.at(-1);
+    expect(rollbackCall).toMatchObject({
+      action: "stage_wytunnel",
+      routeId,
+      txTransport: "l2tpv3",
+      rxTransport: "esp",
+      fallbackTxTransports: ["esp"],
+      fallbackRxTransports: ["l2tpv3"],
+      cipher: "none",
+      psk: pskHex,
+    });
+  });
 });

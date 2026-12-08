@@ -114,10 +114,14 @@ export class TransportService {
       id: randomUUID(),
       requestedAt: new Date().toISOString(),
     };
-    const body = `${JSON.stringify(request)}\n`;
+    const pendingMeta: PendingRequest = {
+      id: request.id,
+      action: request.action,
+      requestedAt: request.requestedAt,
+    };
 
-    await this.writeAtomic(PENDING_FILE, body);
-    await this.writeAtomic(REQUEST_FILE, body);
+    await this.writeAtomic(PENDING_FILE, `${JSON.stringify(pendingMeta)}\n`);
+    await this.writeAtomic(REQUEST_FILE, `${JSON.stringify(request)}\n`);
 
     appLogger.info(
       `Запрошена транспортная операция ${request.action} для маршрута ${request.routeId}`,
@@ -288,11 +292,21 @@ export class TransportService {
       const txAll = [txPrimary, ...(payload.fallbackTxTransports ?? [])];
       const rxAll = [rxPrimary, ...(payload.fallbackRxTransports ?? [])];
       const symmetricFaketcp = txAll.includes("faketcp") && rxAll.includes("faketcp");
+      const hasFallbacks =
+        (payload.fallbackTxTransports?.length ?? 0) > 0 ||
+        (payload.fallbackRxTransports?.length ?? 0) > 0;
       if (
         symmetricFaketcp &&
         payload.connectMode &&
         payload.connectMode !== "forward" &&
         (payload.poolSize === undefined || payload.poolSize < 1 || payload.poolMode === false)
+      ) {
+        throw invalid();
+      }
+      if (
+        symmetricFaketcp &&
+        hasFallbacks &&
+        (payload.poolMode === false || payload.poolSize === 0)
       ) {
         throw invalid();
       }

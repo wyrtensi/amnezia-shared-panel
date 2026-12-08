@@ -114,7 +114,7 @@ Options:
   --psk-file <path>               Path to 0600 pre-shared key file for raw/asymmetric transports
   --wan-if <iface>                Override detected outbound WAN interface
   --repo <owner/repo>             GitHub repository for releases (default: wyrtensi/wytunnel)
-  --version <tag>                 WyTunnel release tag (default: v0.3.0)
+  --version <tag>                 WyTunnel release tag (default: v0.4.0)
   --sha256 <hex>                  Expected SHA-256 of release tarball (else fetched from SHA256SUMS)
   --binary-dir <dir>              Install wytunnel_client from local directory
   --download-only                 Stage & verify wytunnel_client binary without touching units
@@ -838,6 +838,11 @@ route_rules() {
       ;;
   esac
   case ",${wire_mask}," in
+    *",esp,"*|*",l2tpv3,"*)
+      echo "filter OUTPUT -o ${wan_if} -d ${peer_ip}/32 -p icmp --icmp-type protocol-unreachable -j DROP -m comment --comment ${COMMENT}"
+      ;;
+  esac
+  case ",${wire_mask}," in
     *",uni_rx_tcp,"*)
       echo "filter INPUT -i ${wan_if} -s ${peer_ip}/32 -p tcp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
       echo "filter OUTPUT -o ${wan_if} -d ${peer_ip}/32 -p tcp --sport ${reverse_port} --tcp-flags RST RST -j DROP -m comment --comment ${COMMENT}"
@@ -993,7 +998,7 @@ rollback_bridge_route() {
 
 if [ "$CONFIG_CHANGED" -eq 1 ] || [ "$BINARY_CHANGED" -eq 1 ] || ! systemctl is-active --quiet "$SERVICE_NAME" || ! runs_target_binary "$SERVICE_NAME"; then
   # Verify inbound TCP REVERSE_PORT is not owned by another host service (e.g. sshd, haproxy, frps)
-  if { [ "$CONNECT_MODE" = "reverse" ] || [ "$CONNECT_MODE" = "auto" ]; } && command -v ss >/dev/null 2>&1; then
+  if { [ "$CONNECT_MODE" = "reverse" ] || [ "$CONNECT_MODE" = "auto" ] || { [ "$SYMMETRIC_FAKETCP" -eq 0 ] && [ "$HAS_RX_FAKETCP" -eq 1 ]; }; } && command -v ss >/dev/null 2>&1; then
     tcp_holders="$(ss -Htlpn "sport = :${REVERSE_PORT}" 2>/dev/null || true)"
     if [ -n "$tcp_holders" ] && ! printf '%s' "$tcp_holders" | grep -Fq 'wytunnel_client'; then
       echo "Error: reverse FakeTCP port ${REVERSE_PORT}/tcp is already in use on bridge host: ${tcp_holders}" >&2
