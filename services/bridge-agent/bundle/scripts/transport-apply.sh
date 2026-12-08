@@ -12,6 +12,8 @@ RESULTS_DIR="${SPOOL_DIR}/results"
 
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+PSK_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
+WYTUNNEL_ETC_DIR="${WYTUNNEL_ETC_DIR:-/etc/amnezia-bridge/wytunnel}"
 
 log() { printf 'bridge-transport-apply: %s\n' "$*"; }
 
@@ -106,6 +108,9 @@ for req in "${REQUESTS_DIR}"/*.json; do
   json_bool() {
     printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n1
   }
+  json_str_array() {
+    printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p" | head -n1 | tr -d '"[:space:]'
+  }
 
   OP_ID="$(json_str operationId)"
   ACTION="$(json_str action)"
@@ -155,6 +160,15 @@ for req in "${REQUESTS_DIR}"/*.json; do
       AUTO_FAILOVER_DELAY="$(json_num autoFailoverDelaySec)"
       AUTO_FAILBACK="$(json_bool autoFailback)"
       AUTO_FAILBACK_PROBE="$(json_num autoFailbackProbeSec)"
+      TX_TRANSPORT="$(json_str txTransport)"
+      RX_TRANSPORT="$(json_str rxTransport)"
+      FALLBACK_TX="$(json_str_array fallbackTxTransports)"
+      FALLBACK_RX="$(json_str_array fallbackRxTransports)"
+      FALLBACK_DELAY="$(json_num fallbackDelaySec)"
+      FALLBACK_FAILBACK="$(json_bool fallbackFailback)"
+      FALLBACK_PROBE="$(json_num fallbackProbeSec)"
+      CIPHER="$(json_str cipher)"
+      PSK="$(json_str psk)"
       VERSION="$(json_str version)"
       REPO="$(json_str repo)"
       FEC_SPEC="$(printf '%s' "$BODY" | sed -n 's/.*"fec"[[:space:]]*:[[:space:]]*{[^}]*"k"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\)[^}]*"m"[[:space:]]*:[[:space:]]*\([0-9]\{1,\}\).*/\1:\2/p' | head -n1)"
@@ -192,6 +206,18 @@ for req in "${REQUESTS_DIR}"/*.json; do
       elif [ -n "$AUTO_PREFERRED" ] && [ "$AUTO_PREFERRED" != "forward" ] && [ "$AUTO_PREFERRED" != "reverse" ]; then
         OUT_MSG="invalid autoPreferredDirection"
         RC=2
+      elif [ -n "$TX_TRANSPORT" ] && [ "$TX_TRANSPORT" != "faketcp" ] && [ "$TX_TRANSPORT" != "esp" ] && [ "$TX_TRANSPORT" != "l2tpv3" ]; then
+        OUT_MSG="invalid txTransport"
+        RC=2
+      elif [ -n "$RX_TRANSPORT" ] && [ "$RX_TRANSPORT" != "faketcp" ] && [ "$RX_TRANSPORT" != "esp" ] && [ "$RX_TRANSPORT" != "l2tpv3" ]; then
+        OUT_MSG="invalid rxTransport"
+        RC=2
+      elif [ -n "$CIPHER" ] && [ "$CIPHER" != "chacha20poly1305" ] && [ "$CIPHER" != "none" ]; then
+        OUT_MSG="invalid cipher"
+        RC=2
+      elif [ -n "$PSK" ] && [[ ! "$PSK" =~ $PSK_RE ]]; then
+        OUT_MSG="invalid psk"
+        RC=2
       else
         cmd=(
           bash "${BRIDGE_DIR}/scripts/install-wytunnel-bridge.sh"
@@ -219,6 +245,22 @@ for req in "${REQUESTS_DIR}"/*.json; do
           [ -n "$AUTO_FAILOVER_DELAY" ] && cmd+=(--auto-failover-delay "$AUTO_FAILOVER_DELAY")
           [ "$AUTO_FAILBACK" = "false" ] && cmd+=(--no-auto-failback)
           [ -n "$AUTO_FAILBACK_PROBE" ] && cmd+=(--auto-failback-probe "$AUTO_FAILBACK_PROBE")
+        elif [ -n "$REVERSE_PORT" ]; then
+          cmd+=(--reverse-port "$REVERSE_PORT")
+        fi
+        [ -n "$TX_TRANSPORT" ] && cmd+=(--tx-transport "$TX_TRANSPORT")
+        [ -n "$RX_TRANSPORT" ] && cmd+=(--rx-transport "$RX_TRANSPORT")
+        [ -n "$FALLBACK_TX" ] && cmd+=(--fallback-tx "$FALLBACK_TX")
+        [ -n "$FALLBACK_RX" ] && cmd+=(--fallback-rx "$FALLBACK_RX")
+        [ -n "$FALLBACK_DELAY" ] && cmd+=(--fallback-delay "$FALLBACK_DELAY")
+        [ "$FALLBACK_FAILBACK" = "false" ] && cmd+=(--no-fallback-failback)
+        [ -n "$FALLBACK_PROBE" ] && cmd+=(--fallback-probe-interval "$FALLBACK_PROBE")
+        [ -n "$CIPHER" ] && cmd+=(--cipher "$CIPHER")
+        if [ -n "$PSK" ]; then
+          mkdir -p "$WYTUNNEL_ETC_DIR"
+          PSK_PATH="${WYTUNNEL_ETC_DIR}/${ROUTE_ID}.psk"
+          printf '%s\n' "$PSK" | atomic_write "$PSK_PATH" 0600
+          cmd+=(--psk-file "$PSK_PATH")
         fi
         [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
         [ -n "$REPO" ] && cmd+=(--repo "$REPO")

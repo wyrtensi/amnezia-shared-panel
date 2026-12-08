@@ -13,7 +13,7 @@
 set -euo pipefail
 
 WYTUNNEL_REPO="${WYTUNNEL_REPO:-wyrtensi/wytunnel}"
-WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.3.0}"
+WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.4.0}"
 WYTUNNEL_SHA256="${WYTUNNEL_SHA256:-}"
 WYTUNNEL_BIN="${WYTUNNEL_BIN:-/usr/local/bin/wytunnel_client}"
 WYTUNNEL_OPT_DIR="${WYTUNNEL_OPT_DIR:-/opt/amnezia-wytunnel}"
@@ -47,6 +47,15 @@ AUTO_PREFERRED="forward"
 AUTO_FAILOVER_DELAY=15
 AUTO_FAILBACK="true"
 AUTO_FAILBACK_PROBE=120
+TX_TRANSPORT="faketcp"
+RX_TRANSPORT="faketcp"
+FALLBACK_TX=""
+FALLBACK_RX=""
+FALLBACK_DELAY=10
+FALLBACK_FAILBACK="true"
+FALLBACK_PROBE_INTERVAL=60
+CIPHER="chacha20poly1305"
+PSK_FILE=""
 WAN_IF=""
 BINARY_DIR=""
 VERSION_EXPLICIT=0
@@ -93,6 +102,16 @@ Options:
   --auto-failback                 Enable canary failback in auto mode (default)
   --no-auto-failback              Disable canary failback in auto mode
   --auto-failback-probe <sec>     Base probe interval for canary failback (30..3600; default: 120)
+  --tx-transport <mode>           Primary outbound wire transport: faketcp | esp | l2tpv3 (default: faketcp)
+  --rx-transport <mode>           Primary inbound wire transport: faketcp | esp | l2tpv3 (default: faketcp)
+  --fallback-tx <list>            Comma-separated fallback outbound wire transports
+  --fallback-rx <list>            Comma-separated fallback inbound wire transports
+  --fallback-delay <sec>          Seconds before fallback probing (3..120; default: 10)
+  --fallback-failback             Enable automatic failback (default)
+  --no-fallback-failback          Disable automatic failback
+  --fallback-probe-interval <sec> Failback probe interval in seconds (5..3600; default: 60)
+  --cipher <mode>                 Wire cipher: chacha20poly1305 | none (default: chacha20poly1305)
+  --psk-file <path>               Path to 0600 pre-shared key file for raw/asymmetric transports
   --wan-if <iface>                Override detected outbound WAN interface
   --repo <owner/repo>             GitHub repository for releases (default: wyrtensi/wytunnel)
   --version <tag>                 WyTunnel release tag (default: v0.3.0)
@@ -137,6 +156,16 @@ while [ "$#" -gt 0 ]; do
     --auto-failback) AUTO_FAILBACK="true"; shift ;;
     --no-auto-failback) AUTO_FAILBACK="false"; shift ;;
     --auto-failback-probe) need_val "$@"; AUTO_FAILBACK_PROBE="$2"; shift 2 ;;
+    --tx-transport) need_val "$@"; TX_TRANSPORT="$2"; shift 2 ;;
+    --rx-transport) need_val "$@"; RX_TRANSPORT="$2"; shift 2 ;;
+    --fallback-tx) need_val "$@"; FALLBACK_TX="$2"; shift 2 ;;
+    --fallback-rx) need_val "$@"; FALLBACK_RX="$2"; shift 2 ;;
+    --fallback-delay) need_val "$@"; FALLBACK_DELAY="$2"; shift 2 ;;
+    --fallback-failback) FALLBACK_FAILBACK="true"; shift ;;
+    --no-fallback-failback) FALLBACK_FAILBACK="false"; shift ;;
+    --fallback-probe-interval) need_val "$@"; FALLBACK_PROBE_INTERVAL="$2"; shift 2 ;;
+    --cipher) need_val "$@"; CIPHER="$2"; shift 2 ;;
+    --psk-file) need_val "$@"; PSK_FILE="$2"; shift 2 ;;
     --wan-if) need_val "$@"; WAN_IF="$2"; shift 2 ;;
     --repo) need_val "$@"; WYTUNNEL_REPO="$2"; shift 2 ;;
     --version) need_val "$@"; WYTUNNEL_VERSION="$2"; VERSION_EXPLICIT=1; shift 2 ;;
@@ -188,11 +217,11 @@ else
 if [ "$REMOVE" -eq 1 ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] systemctl disable --now amnezia-wytunnel-client@${ROUTE_ID}.service"
-    echo "[dry-run] rm -f ${ETC_DIR}/${ROUTE_ID}.env ${RUN_DIR}/client-${ROUTE_ID}.sock ${RUN_DIR}/client-${ROUTE_ID}.meta.json"
+    echo "[dry-run] rm -f ${ETC_DIR}/${ROUTE_ID}.env ${ETC_DIR}/${ROUTE_ID}.psk ${RUN_DIR}/client-${ROUTE_ID}.sock ${RUN_DIR}/client-${ROUTE_ID}.meta.json"
     exit 0
   fi
   systemctl disable --now "amnezia-wytunnel-client@${ROUTE_ID}.service" 2>/dev/null || true
-  rm -f "${ETC_DIR}/${ROUTE_ID}.env" "${RUN_DIR}/client-${ROUTE_ID}.sock" "${RUN_DIR}/client-${ROUTE_ID}.meta.json"
+  rm -f "${ETC_DIR}/${ROUTE_ID}.env" "${ETC_DIR}/${ROUTE_ID}.psk" "${RUN_DIR}/client-${ROUTE_ID}.sock" "${RUN_DIR}/client-${ROUTE_ID}.meta.json"
   echo "Removed WyTunnel bridge route ${ROUTE_ID}."
   exit 0
 fi
@@ -256,13 +285,74 @@ if [ "$HANDSHAKE_MODE" = "custom" ] && [ -z "$HANDSHAKE_PACKET_DATA" ]; then
   echo "Error: --handshake-mode custom requires --handshake-packet-data" >&2
   exit 2
 fi
+is_wire_transport() {
+  [ "$1" = "faketcp" ] || [ "$1" = "esp" ] || [ "$1" = "l2tpv3" ]
+}
+validate_fallback_list() {
+  local primary="$1" raw="$2" label="$3" item
+  local seen=",${primary},"
+  [ -n "$raw" ] || return 0
+  IFS=',' read -ra items <<<"$raw"
+  for item in "${items[@]}"; do
+    is_wire_transport "$item" || { echo "Error: invalid transport '${item}' in ${label}" >&2; exit 2; }
+    case "$seen" in
+      *",${item},"*) echo "Error: duplicate or self-referencing '${item}' in ${label}" >&2; exit 2 ;;
+    esac
+    seen="${seen}${item},"
+  done
+}
+is_wire_transport "$TX_TRANSPORT" || { echo "Error: --tx-transport must be faketcp|esp|l2tpv3" >&2; exit 2; }
+is_wire_transport "$RX_TRANSPORT" || { echo "Error: --rx-transport must be faketcp|esp|l2tpv3" >&2; exit 2; }
+validate_fallback_list "$TX_TRANSPORT" "$FALLBACK_TX" "--fallback-tx"
+validate_fallback_list "$RX_TRANSPORT" "$FALLBACK_RX" "--fallback-rx"
+if ! [[ "$FALLBACK_DELAY" =~ ^[0-9]+$ ]] || [ "$FALLBACK_DELAY" -lt 3 ] || [ "$FALLBACK_DELAY" -gt 120 ]; then
+  echo "Error: --fallback-delay must be 3..120" >&2
+  exit 2
+fi
+if ! [[ "$FALLBACK_PROBE_INTERVAL" =~ ^[0-9]+$ ]] || [ "$FALLBACK_PROBE_INTERVAL" -lt 5 ] || [ "$FALLBACK_PROBE_INTERVAL" -gt 3600 ]; then
+  echo "Error: --fallback-probe-interval must be 5..3600" >&2
+  exit 2
+fi
+if [ "$CIPHER" != "chacha20poly1305" ] && [ "$CIPHER" != "none" ]; then
+  echo "Error: --cipher must be chacha20poly1305|none" >&2
+  exit 2
+fi
+
+TX_ALL=",${TX_TRANSPORT},${FALLBACK_TX},"
+RX_ALL=",${RX_TRANSPORT},${FALLBACK_RX},"
+HAS_TX_FAKETCP=0; case "$TX_ALL" in *",faketcp,"*) HAS_TX_FAKETCP=1 ;; esac
+HAS_RX_FAKETCP=0; case "$RX_ALL" in *",faketcp,"*) HAS_RX_FAKETCP=1 ;; esac
+HAS_RX_ESP=0; case "$RX_ALL" in *",esp,"*) HAS_RX_ESP=1 ;; esac
+HAS_RX_L2TPV3=0; case "$RX_ALL" in *",l2tpv3,"*) HAS_RX_L2TPV3=1 ;; esac
+SYMMETRIC_FAKETCP=0
+if [ "$HAS_TX_FAKETCP" -eq 1 ] && [ "$HAS_RX_FAKETCP" -eq 1 ]; then
+  SYMMETRIC_FAKETCP=1
+fi
+REQUIRES_RAW=0
+if [ "$TX_TRANSPORT" != "faketcp" ] || [ "$RX_TRANSPORT" != "faketcp" ] || [ -n "$FALLBACK_TX" ] || [ -n "$FALLBACK_RX" ]; then
+  REQUIRES_RAW=1
+fi
+
 if [ "$CONNECT_MODE" != "forward" ] && [ "$CONNECT_MODE" != "reverse" ] && [ "$CONNECT_MODE" != "auto" ]; then
   echo "Error: --connect-mode must be 'forward', 'reverse', or 'auto'" >&2
   exit 2
 fi
-if [ "$CONNECT_MODE" != "forward" ] && [ "$POOL_SIZE" -eq 0 ]; then
+if [ "$SYMMETRIC_FAKETCP" -eq 1 ] && [ "$CONNECT_MODE" != "forward" ] && [ "$POOL_SIZE" -eq 0 ]; then
   echo "Error: --connect-mode ${CONNECT_MODE} requires --pool-size >= 1" >&2
   exit 2
+fi
+if [ "$SYMMETRIC_FAKETCP" -eq 1 ] && [ "$REQUIRES_RAW" -eq 1 ] && [ "$POOL_SIZE" -eq 0 ]; then
+  echo "Error: symmetric FakeTCP with fallbacks requires --pool-size >= 1" >&2
+  exit 2
+fi
+if [ "$REQUIRES_RAW" -eq 1 ]; then
+  if [ -z "$PSK_FILE" ]; then
+    PSK_FILE="${ETC_DIR}/${ROUTE_ID}.psk"
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && [ ! -r "$PSK_FILE" ]; then
+    echo "Error: raw/asymmetric transport requires readable --psk-file (${PSK_FILE})" >&2
+    exit 2
+  fi
 fi
 if [ -n "$BRIDGE_IP" ] && ! is_ipv4 "$BRIDGE_IP"; then
   echo "Error: --bridge-ip must be a valid IPv4 address" >&2
@@ -341,20 +431,60 @@ if [[ ! "$WAN_IF" =~ ^[A-Za-z0-9._:-]{1,32}$ ]]; then
   exit 2
 fi
 
-EXTRA_ARGS=""
-if [ "$CONNECT_MODE" = "forward" ] || [ "$CONNECT_MODE" = "auto" ]; then
-  EXTRA_ARGS="--remote ${NODE_IP}:${TRANSPORT_PORT}"
+WIRE_MASK=""
+if [ "$SYMMETRIC_FAKETCP" -eq 1 ]; then
+  WIRE_MASK="faketcp"
 fi
-if [ "$CONNECT_MODE" = "reverse" ]; then
-  EXTRA_ARGS="${EXTRA_ARGS} --connect-mode reverse --listen-port ${REVERSE_PORT} --allow-peer ${NODE_IP}"
-elif [ "$CONNECT_MODE" = "auto" ]; then
-  EXTRA_ARGS="${EXTRA_ARGS} --connect-mode auto --listen-port ${REVERSE_PORT} --allow-peer ${NODE_IP} --auto-preferred ${AUTO_PREFERRED} --auto-failover-delay ${AUTO_FAILOVER_DELAY} --auto-failback-probe ${AUTO_FAILBACK_PROBE}"
-  if [ "$AUTO_FAILBACK" = "false" ]; then
-    EXTRA_ARGS="${EXTRA_ARGS} --no-auto-failback"
+if [ "$HAS_RX_ESP" -eq 1 ]; then
+  WIRE_MASK="${WIRE_MASK:+${WIRE_MASK},}esp"
+fi
+if [ "$HAS_RX_L2TPV3" -eq 1 ]; then
+  WIRE_MASK="${WIRE_MASK:+${WIRE_MASK},}l2tpv3"
+fi
+if [ "$SYMMETRIC_FAKETCP" -eq 0 ] && [ "$HAS_RX_FAKETCP" -eq 1 ]; then
+  WIRE_MASK="${WIRE_MASK:+${WIRE_MASK},}uni_rx_tcp"
+fi
+[ -n "$WIRE_MASK" ] || WIRE_MASK="none"
+
+EXTRA_ARGS=""
+if [ "$SYMMETRIC_FAKETCP" -eq 1 ]; then
+  if [ "$CONNECT_MODE" = "forward" ] || [ "$CONNECT_MODE" = "auto" ]; then
+    EXTRA_ARGS="--remote ${NODE_IP}:${TRANSPORT_PORT}"
+  fi
+  if [ "$CONNECT_MODE" = "reverse" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --connect-mode reverse --listen-port ${REVERSE_PORT} --allow-peer ${NODE_IP}"
+  elif [ "$CONNECT_MODE" = "auto" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --connect-mode auto --listen-port ${REVERSE_PORT} --allow-peer ${NODE_IP} --auto-preferred ${AUTO_PREFERRED} --auto-failover-delay ${AUTO_FAILOVER_DELAY} --auto-failback-probe ${AUTO_FAILBACK_PROBE}"
+    if [ "$AUTO_FAILBACK" = "false" ]; then
+      EXTRA_ARGS="${EXTRA_ARGS} --no-auto-failback"
+    fi
+  fi
+  if [ "$POOL_SIZE" -gt 0 ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --pool-size ${POOL_SIZE} --pool-rotate-interval ${POOL_ROTATE_INTERVAL} --pool-rotate-drain ${POOL_ROTATE_DRAIN}"
   fi
 fi
-if [ "$POOL_SIZE" -gt 0 ]; then
-  EXTRA_ARGS="${EXTRA_ARGS} --pool-size ${POOL_SIZE} --pool-rotate-interval ${POOL_ROTATE_INTERVAL} --pool-rotate-drain ${POOL_ROTATE_DRAIN}"
+if [ "$REQUIRES_RAW" -eq 1 ]; then
+  EXTRA_ARGS="${EXTRA_ARGS} --tx-transport ${TX_TRANSPORT} --rx-transport ${RX_TRANSPORT} --cipher ${CIPHER} --psk-file ${PSK_FILE} --peer-ip ${NODE_IP}"
+  if [ -n "$BRIDGE_LOCAL_IP" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --bind-ip ${BRIDGE_LOCAL_IP}"
+  fi
+  if [ -n "$FALLBACK_TX" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --fallback-tx ${FALLBACK_TX}"
+  fi
+  if [ -n "$FALLBACK_RX" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --fallback-rx ${FALLBACK_RX}"
+  fi
+  if [ -n "$FALLBACK_TX" ] || [ -n "$FALLBACK_RX" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --fallback-delay ${FALLBACK_DELAY} --fallback-probe-interval ${FALLBACK_PROBE_INTERVAL}"
+    if [ "$FALLBACK_FAILBACK" = "false" ]; then
+      EXTRA_ARGS="${EXTRA_ARGS} --no-fallback-failback"
+    fi
+  fi
+  if [ "$SYMMETRIC_FAKETCP" -eq 0 ] && [ "$HAS_TX_FAKETCP" -eq 1 ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --uni-tcp-port ${TRANSPORT_PORT}"
+  elif [ "$SYMMETRIC_FAKETCP" -eq 0 ] && [ "$HAS_RX_FAKETCP" -eq 1 ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --uni-tcp-port ${REVERSE_PORT}"
+  fi
 fi
 if [ "$KEEPALIVE_SEC" -gt 0 ]; then
   EXTRA_ARGS="${EXTRA_ARGS} --keepalive-time ${KEEPALIVE_SEC} --keepalive-interval 5 --keepalive-retries 3"
@@ -394,6 +524,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 [dry-run] WyTunnel bridge install plan
   route_id        = ${ROUTE_ID}
   connect_mode    = ${CONNECT_MODE}
+  wire_transports = tx=${TX_TRANSPORT}${FALLBACK_TX:+ (fb=${FALLBACK_TX})}, rx=${RX_TRANSPORT}${FALLBACK_RX:+ (fb=${FALLBACK_RX})}, cipher=${CIPHER}, mask=${WIRE_MASK}
   listen_udp      = 0.0.0.0:${REMOTE_PORT}
   target_faketcp  = ${NODE_IP}:${TRANSPORT_PORT}
   reverse_port    = ${REVERSE_PORT}
@@ -666,37 +797,61 @@ del_rule() {
   done
 }
 
-# One rule per line, for the 5..8 settings of a route. No field contains spaces.
+# One rule per line, for the 5..9 settings of a route. No field contains spaces.
 route_rules() {
   local tun_if="$1" tun_peer="$2" peer_ip="$3" port="$4" wan_if="$5"
-  local connect_mode="${6:-forward}" reverse_port="${7:-$port}" bridge_local_ip="${8:-}"
+  local connect_mode="${6:-forward}" reverse_port="${7:-$port}" bridge_local_ip="${8:-}" wire_mask="${9:-faketcp}"
   [ "$connect_mode" != "-" ] || connect_mode="forward"
   [ "$reverse_port" != "-" ] || reverse_port="$port"
   [ "$bridge_local_ip" != "-" ] || bridge_local_ip=""
-  if [ "$connect_mode" = "forward" ] || [ "$connect_mode" = "auto" ]; then
-    if [ -n "$bridge_local_ip" ]; then
-      echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j SNAT --to-source ${bridge_local_ip} -m comment --comment ${COMMENT}"
-    else
-      echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j MASQUERADE -m comment --comment ${COMMENT}"
-    fi
-    echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --dport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
-    echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --sport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
-  fi
-  if [ "$connect_mode" = "reverse" ] || [ "$connect_mode" = "auto" ]; then
-    if [ -n "$bridge_local_ip" ]; then
-      echo "nat PREROUTING -i ${wan_if} -s ${peer_ip}/32 -d ${bridge_local_ip}/32 -p tcp --dport ${reverse_port} -j DNAT --to-destination ${tun_peer}:${reverse_port} -m comment --comment ${COMMENT}"
-    else
-      echo "nat PREROUTING -i ${wan_if} -s ${peer_ip}/32 -p tcp --dport ${reverse_port} -j DNAT --to-destination ${tun_peer}:${reverse_port} -m comment --comment ${COMMENT}"
-    fi
-    echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
-    echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --sport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
-  fi
+  [ "$wire_mask" != "-" ] || wire_mask="faketcp"
+  case ",${wire_mask}," in
+    *",faketcp,"*)
+      if [ "$connect_mode" = "forward" ] || [ "$connect_mode" = "auto" ]; then
+        if [ -n "$bridge_local_ip" ]; then
+          echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j SNAT --to-source ${bridge_local_ip} -m comment --comment ${COMMENT}"
+        else
+          echo "nat POSTROUTING -s ${tun_peer}/32 -d ${peer_ip}/32 -o ${wan_if} -j MASQUERADE -m comment --comment ${COMMENT}"
+        fi
+        echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --dport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --sport ${port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+      if [ "$connect_mode" = "reverse" ] || [ "$connect_mode" = "auto" ]; then
+        if [ -n "$bridge_local_ip" ]; then
+          echo "nat PREROUTING -i ${wan_if} -s ${peer_ip}/32 -d ${bridge_local_ip}/32 -p tcp --dport ${reverse_port} -j DNAT --to-destination ${tun_peer}:${reverse_port} -m comment --comment ${COMMENT}"
+        else
+          echo "nat PREROUTING -i ${wan_if} -s ${peer_ip}/32 -p tcp --dport ${reverse_port} -j DNAT --to-destination ${tun_peer}:${reverse_port} -m comment --comment ${COMMENT}"
+        fi
+        echo "filter FORWARD -i ${wan_if} -o ${tun_if} -s ${peer_ip}/32 -d ${tun_peer}/32 -p tcp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "filter FORWARD -i ${tun_if} -o ${wan_if} -s ${tun_peer}/32 -d ${peer_ip}/32 -p tcp --sport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+      ;;
+  esac
+  case ",${wire_mask}," in
+    *",esp,"*)
+      echo "filter INPUT -i ${wan_if} -s ${peer_ip}/32 -p 50 -j ACCEPT -m comment --comment ${COMMENT}"
+      ;;
+  esac
+  case ",${wire_mask}," in
+    *",l2tpv3,"*)
+      echo "filter INPUT -i ${wan_if} -s ${peer_ip}/32 -p 115 -j ACCEPT -m comment --comment ${COMMENT}"
+      ;;
+  esac
+  case ",${wire_mask}," in
+    *",uni_rx_tcp,"*)
+      echo "filter INPUT -i ${wan_if} -s ${peer_ip}/32 -p tcp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      echo "filter OUTPUT -o ${wan_if} -d ${peer_ip}/32 -p tcp --sport ${reverse_port} --tcp-flags RST RST -j DROP -m comment --comment ${COMMENT}"
+      ;;
+  esac
 }
 
 if [ "$ACTION" = "prune" ]; then
   # prune <old settings> <current settings>: removes only rules the old
   # settings use and the current settings do not.
-  if [ "$#" -eq 16 ]; then
+  if [ "$#" -eq 18 ]; then
+    current="$(route_rules "${@:10:9}")"
+    old_rules="$(route_rules "${@:1:9}")"
+  elif [ "$#" -eq 16 ]; then
     current="$(route_rules "${@:9:8}")"
     old_rules="$(route_rules "${@:1:8}")"
   elif [ "$#" -eq 10 ]; then
@@ -715,7 +870,7 @@ if [ "$ACTION" = "prune" ]; then
   exit 0
 fi
 
-[ "$#" -ge 5 ] && [ "$#" -le 8 ] || exit 2
+[ "$#" -ge 5 ] && [ "$#" -le 9 ] || exit 2
 while IFS= read -r rule; do
   [ -n "$rule" ] || continue
   read -ra args <<<"$rule"
@@ -743,10 +898,10 @@ Type=simple
 EnvironmentFile=${ETC_DIR}/%i.env
 RuntimeDirectory=amnezia-wytunnel
 RuntimeDirectoryPreserve=yes
-ExecStartPre=${FW_HELPER} up bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${CONNECT_MODE} \${REVERSE_PORT} \${BRIDGE_LOCAL_IP}
+ExecStartPre=${FW_HELPER} up bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${CONNECT_MODE} \${REVERSE_PORT} \${BRIDGE_LOCAL_IP} \${WIRE_MASK}
 ExecStartPre=${FW_HELPER} meta %i ${RUN_DIR} \${REMOTE_PORT} \${TRANSPORT_PORT} \${CONNECT_MODE} \${REVERSE_PORT}
 ExecStart=${WYTUNNEL_BIN} --local 0.0.0.0:\${REMOTE_PORT} --tun \${TUN_NAME} --tun-local \${TUN_LOCAL} --tun-peer \${TUN_PEER} --ipv4-only --metrics-listen ${RUN_DIR}/client-%i.sock \$EXTRA_ARGS
-ExecStopPost=-${FW_HELPER} down bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${CONNECT_MODE} \${REVERSE_PORT} \${BRIDGE_LOCAL_IP}
+ExecStopPost=-${FW_HELPER} down bridge %i \${TUN_NAME} \${TUN_PEER} \${NODE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${CONNECT_MODE} \${REVERSE_PORT} \${BRIDGE_LOCAL_IP} \${WIRE_MASK}
 ExecStopPost=-/bin/rm -f ${RUN_DIR}/client-%i.sock ${RUN_DIR}/client-%i.meta.json
 Restart=always
 RestartSec=2
@@ -766,6 +921,7 @@ TRANSPORT_PORT=${TRANSPORT_PORT}
 CONNECT_MODE=${CONNECT_MODE}
 REVERSE_PORT=${REVERSE_PORT}
 BRIDGE_LOCAL_IP=${BRIDGE_LOCAL_IP}
+WIRE_MASK=${WIRE_MASK}
 TUN_NAME=${TUN_NAME}
 TUN_LOCAL=${TUN_LOCAL}
 TUN_PEER=${TUN_PEER}
@@ -799,7 +955,7 @@ prune_rules() {
       [ -n "$value" ] || return 0
       settings+=("$value")
     done
-    for key in CONNECT_MODE REVERSE_PORT BRIDGE_LOCAL_IP; do
+    for key in CONNECT_MODE REVERSE_PORT BRIDGE_LOCAL_IP WIRE_MASK; do
       value="$(sed -n "s/^${key}=//p" "$file" | tail -n 1)"
       settings+=("${value:--}")
     done

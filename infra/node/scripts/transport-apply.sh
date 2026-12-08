@@ -13,6 +13,8 @@ LOG_PUBLIC="${SPOOL_DIR}/apply.log"
 
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+PSK_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
+WYTUNNEL_ETC_DIR="${WYTUNNEL_ETC_DIR:-/etc/amnezia-node/wytunnel}"
 
 ID="unknown"
 ACTION="unknown"
@@ -103,6 +105,9 @@ json_number() {
 json_bool() {
   printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p" | head -n1
 }
+json_str_array() {
+  printf '%s' "$BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p" | head -n1 | tr -d '"[:space:]'
+}
 
 RAW_ID="$(json_string id)"
 [ -n "$RAW_ID" ] && ID="$RAW_ID"
@@ -153,6 +158,15 @@ case "$ACTION" in
     AUTO_FAILOVER_DELAY="$(json_number autoFailoverDelaySec)"
     AUTO_FAILBACK="$(json_bool autoFailback)"
     AUTO_FAILBACK_PROBE="$(json_number autoFailbackProbeSec)"
+    TX_TRANSPORT="$(json_string txTransport)"
+    RX_TRANSPORT="$(json_string rxTransport)"
+    FALLBACK_TX="$(json_str_array fallbackTxTransports)"
+    FALLBACK_RX="$(json_str_array fallbackRxTransports)"
+    FALLBACK_DELAY="$(json_number fallbackDelaySec)"
+    FALLBACK_FAILBACK="$(json_bool fallbackFailback)"
+    FALLBACK_PROBE="$(json_number fallbackProbeSec)"
+    CIPHER="$(json_string cipher)"
+    PSK="$(json_string psk)"
     KEEPALIVE="$(json_number keepaliveSec)"
     HANDSHAKE_MODE="$(json_string handshakeMode)"
     HANDSHAKE_SNI="$(json_string handshakeSni)"
@@ -185,6 +199,18 @@ case "$ACTION" in
     fi
     if [ -n "$HANDSHAKE_DATA" ] && { [ "${#HANDSHAKE_DATA}" -lt 2 ] || [ "${#HANDSHAKE_DATA}" -gt 808 ] || [[ ! "$HANDSHAKE_DATA" =~ ^[A-Za-z0-9+/_-]+={0,2}$ ]]; }; then
       fail_out "invalid handshakePacketData"
+    fi
+    if [ -n "$TX_TRANSPORT" ] && [ "$TX_TRANSPORT" != "faketcp" ] && [ "$TX_TRANSPORT" != "esp" ] && [ "$TX_TRANSPORT" != "l2tpv3" ]; then
+      fail_out "invalid txTransport"
+    fi
+    if [ -n "$RX_TRANSPORT" ] && [ "$RX_TRANSPORT" != "faketcp" ] && [ "$RX_TRANSPORT" != "esp" ] && [ "$RX_TRANSPORT" != "l2tpv3" ]; then
+      fail_out "invalid rxTransport"
+    fi
+    if [ -n "$CIPHER" ] && [ "$CIPHER" != "chacha20poly1305" ] && [ "$CIPHER" != "none" ]; then
+      fail_out "invalid cipher"
+    fi
+    if [ -n "$PSK" ] && [[ ! "$PSK" =~ $PSK_RE ]]; then
+      fail_out "invalid psk"
     fi
 
     cmd=(
@@ -230,6 +256,26 @@ case "$ACTION" in
       [ -n "$AUTO_FAILOVER_DELAY" ] && cmd+=(--auto-failover-delay "$AUTO_FAILOVER_DELAY")
       [ "$AUTO_FAILBACK" = "false" ] && cmd+=(--no-auto-failback)
       [ -n "$AUTO_FAILBACK_PROBE" ] && cmd+=(--auto-failback-probe "$AUTO_FAILBACK_PROBE")
+    elif [ -n "$REVERSE_PORT" ]; then
+      is_port "$REVERSE_PORT" || fail_out "invalid reverseTransportPort"
+      cmd+=(--reverse-port "$REVERSE_PORT")
+    fi
+    [ -n "$TX_TRANSPORT" ] && cmd+=(--tx-transport "$TX_TRANSPORT")
+    [ -n "$RX_TRANSPORT" ] && cmd+=(--rx-transport "$RX_TRANSPORT")
+    [ -n "$FALLBACK_TX" ] && cmd+=(--fallback-tx "$FALLBACK_TX")
+    [ -n "$FALLBACK_RX" ] && cmd+=(--fallback-rx "$FALLBACK_RX")
+    [ -n "$FALLBACK_DELAY" ] && cmd+=(--fallback-delay "$FALLBACK_DELAY")
+    [ "$FALLBACK_FAILBACK" = "false" ] && cmd+=(--no-fallback-failback)
+    [ -n "$FALLBACK_PROBE" ] && cmd+=(--fallback-probe-interval "$FALLBACK_PROBE")
+    [ -n "$CIPHER" ] && cmd+=(--cipher "$CIPHER")
+    if [ -n "$PSK" ]; then
+      mkdir -p "$WYTUNNEL_ETC_DIR"
+      PSK_PATH="${WYTUNNEL_ETC_DIR}/${ROUTE_ID}.psk"
+      psk_tmp="$(mktemp "${WYTUNNEL_ETC_DIR}/.${ROUTE_ID}.psk.XXXXXX")"
+      printf '%s\n' "$PSK" >"$psk_tmp"
+      chmod 0600 "$psk_tmp"
+      mv -f "$psk_tmp" "$PSK_PATH"
+      cmd+=(--psk-file "$PSK_PATH")
     fi
     [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
     [ -n "$REPO" ] && cmd+=(--repo "$REPO")

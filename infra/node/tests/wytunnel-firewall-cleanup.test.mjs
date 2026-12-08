@@ -19,7 +19,7 @@ const installers = [
     role: "client",
     script: fileURLToPath(new URL("../../bridge/scripts/install-wytunnel-bridge.sh", import.meta.url)),
     args: (peer) => ["--node-ip", peer, "--remote-port", "41004"],
-    helperArgs: '"$TUN_NAME" "$TUN_PEER" "$NODE_IP" "$TRANSPORT_PORT" "$WAN_IF"',
+    helperArgs: '"$TUN_NAME" "$TUN_PEER" "$NODE_IP" "$TRANSPORT_PORT" "$WAN_IF" "${CONNECT_MODE:-forward}" "${REVERSE_PORT:-$TRANSPORT_PORT}" "${BRIDGE_LOCAL_IP:--}" "${WIRE_MASK:-faketcp}"',
     // The MASQUERADE rule does not name the port, so a port change keeps it.
     sharedOnPortChange: 1,
   },
@@ -28,7 +28,7 @@ const installers = [
     role: "server",
     script: fileURLToPath(new URL("../scripts/install-wytunnel-node.sh", import.meta.url)),
     args: (peer) => ["--bridge-ip", peer, "--node-primary-ip", "198.51.100.20", "--remote-port", "41004"],
-    helperArgs: '"$TUN_NAME" "$TUN_PEER" "$BRIDGE_IP" "$TRANSPORT_PORT" "$WAN_IF" "$NODE_PRIMARY_IP"',
+    helperArgs: '"$TUN_NAME" "$TUN_PEER" "$BRIDGE_IP" "$TRANSPORT_PORT" "$WAN_IF" "$NODE_PRIMARY_IP" "${CONNECT_MODE:-forward}" "${REVERSE_PORT:-$TRANSPORT_PORT}" "${SLOT:-0}" "${ROUTE_TABLE:--}" "${WIRE_MASK:-faketcp}"',
     sharedOnPortChange: 0,
   },
 ];
@@ -185,5 +185,23 @@ for (const installer of installers) {
     assert.match(result.stderr, /rolling back/);
     assert.notEqual(await readlink(f.link).catch(() => ""), f.link, "must not link to itself");
     assert.equal(await readFile(f.link, "utf8"), "manually installed");
+  });
+
+  test(`${side}: switching from faketcp to esp installs proto 50 INPUT rule and prunes old FakeTCP rules`, executing, async (t) => {
+    const f = await fixture(t, installer);
+    assert.equal(f.apply().status, 0);
+    assert.equal((await f.rules()).length, 3);
+
+    const pskPath = join(tmpdir(), `wt-test-${side}-${Date.now()}.psk`);
+    await writeFile(pskPath, `${"a".repeat(64)}\n`, { mode: 0o600 });
+    t.after(() => rm(pskPath, { force: true }));
+
+    const switched = f.apply({
+      extra: ["--tx-transport", "esp", "--rx-transport", "esp", "--psk-file", pskPath],
+    });
+    assert.equal(switched.status, 0, switched.stderr);
+    const after = await f.rules();
+    assert.equal(after.length, 1);
+    assert.match(after[0], /filter INPUT .* -p 50 -j ACCEPT/);
   });
 }
