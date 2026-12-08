@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { identity, status, type AgentContext } from "../src/status.js";
-import { readWytunnelInstances } from "../src/wytunnel.js";
+import { parseTelemetry, readWytunnelInstances } from "../src/wytunnel.js";
 
 const ROUTE_A = "11111111-2222-4333-8444-555555555555";
 const ROUTE_B = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -31,6 +31,39 @@ const startMockSocket = async (socketPath: string, body: Record<string, unknown>
   await new Promise<void>((resolve) => srv.listen(socketPath, resolve));
   cleanupServers.push(srv);
 };
+
+describe("parseTelemetry", () => {
+  it("extracts ESP/L2TPv3 wire transport fields, fallbacks, cipher, and failover counters", () => {
+    const parsed = parseTelemetry({
+      version: "0.4.0",
+      mode: "pool",
+      txTransport: "esp",
+      rxTransport: "l2tpv3",
+      activeTxTransport: "esp",
+      activeRxTransport: "l2tpv3",
+      fallbackTxTransports: ["l2tpv3"],
+      fallbackRxTransports: ["esp"],
+      cipher: "none",
+      transportFailoversTotal: 3,
+      transportFailbacksTotal: 1,
+      targetStreams: 1,
+      healthyStreams: 1,
+    });
+    expect(parsed).toMatchObject({
+      txTransport: "esp",
+      rxTransport: "l2tpv3",
+      activeTxTransport: "esp",
+      activeRxTransport: "l2tpv3",
+      fallbackTxTransports: ["l2tpv3"],
+      fallbackRxTransports: ["esp"],
+      cipher: "none",
+      transportFailoversTotal: 3,
+      transportFailbacksTotal: 1,
+      targetStreams: 1,
+      healthyStreams: 1,
+    });
+  });
+});
 
 describe("readWytunnelInstances", () => {
   it("returns undefined when run directory does not exist", async () => {
@@ -109,6 +142,47 @@ describe("readWytunnelInstances", () => {
     const c = instances.find((i) => i.routeId === routeC)!;
     expect(c.online).toBe(false);
     expect(c.registrationMarker).toBeNull();
+  });
+
+  it("parses ESP/L2TPv3 wire transport telemetry and marks pure raw route online", async () => {
+    const dir = mkdtempSync(join("/tmp", "wt-raw-"));
+    cleanupDirs.push(dir);
+    writeFileSync(
+      join(dir, `client-${ROUTE_A}.meta.json`),
+      JSON.stringify({ remotePort: 41004, startedAt: "2026-12-08T00:00:00Z" }),
+    );
+    await startMockSocket(join(dir, `client-${ROUTE_A}.sock`), {
+      version: "0.4.0",
+      mode: "pool",
+      txTransport: "esp",
+      rxTransport: "l2tpv3",
+      activeTxTransport: "esp",
+      activeRxTransport: "l2tpv3",
+      fallbackTxTransports: ["l2tpv3"],
+      fallbackRxTransports: ["esp"],
+      cipher: "none",
+      transportFailoversTotal: 2,
+      transportFailbacksTotal: 1,
+      targetStreams: 1,
+      healthyStreams: 1,
+      poolRttMs: 28.5,
+    });
+
+    const instances = await readWytunnelInstances(dir, 500);
+    if (!instances) throw new Error("expected instances array");
+    const a = instances.find((i) => i.routeId === ROUTE_A)!;
+    expect(a.online).toBe(true);
+    expect(a.telemetry).toMatchObject({
+      txTransport: "esp",
+      rxTransport: "l2tpv3",
+      activeTxTransport: "esp",
+      activeRxTransport: "l2tpv3",
+      fallbackTxTransports: ["l2tpv3"],
+      fallbackRxTransports: ["esp"],
+      cipher: "none",
+      transportFailoversTotal: 2,
+      transportFailbacksTotal: 1,
+    });
   });
 });
 

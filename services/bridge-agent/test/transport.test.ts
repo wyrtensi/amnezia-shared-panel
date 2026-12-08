@@ -122,6 +122,40 @@ describe("bridge-agent transport spool", () => {
         connectMode: "auto",
       }).success,
     ).toBe(false);
+
+    const psk = "a".repeat(64);
+    expect(
+      applyWytunnelSchema.safeParse({
+        ...base,
+        poolSize: 0,
+        txTransport: "esp",
+        rxTransport: "l2tpv3",
+        fallbackTxTransports: ["l2tpv3"],
+        fallbackRxTransports: ["esp"],
+        fallbackDelaySec: 10,
+        fallbackFailback: true,
+        fallbackProbeSec: 60,
+        cipher: "chacha20poly1305",
+        psk,
+      }).success,
+    ).toBe(true);
+    expect(
+      applyWytunnelSchema.safeParse({
+        ...base,
+        txTransport: "esp",
+        rxTransport: "esp",
+        psk: "not-valid-psk",
+      }).success,
+    ).toBe(false);
+    expect(
+      applyWytunnelSchema.safeParse({
+        ...base,
+        txTransport: "esp",
+        rxTransport: "esp",
+        fallbackTxTransports: ["esp"],
+        psk,
+      }).success,
+    ).toBe(false);
   });
 
   it("gates transport.v1 / wytunnel.bidirectional.v1 and /v1/transport on host applier readiness marker", async () => {

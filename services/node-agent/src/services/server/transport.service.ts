@@ -29,8 +29,13 @@ const PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
 const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
 const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
 const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
+const WIRE_TRANSPORTS = new Set(["faketcp", "esp", "l2tpv3"]);
 
-const NODE_TRANSPORT_CAPABILITIES = ["wytunnel.bidirectional.v1"] as const;
+const NODE_TRANSPORT_CAPABILITIES = [
+  "wytunnel.bidirectional.v1",
+  "wytunnel.raw_transports.v1",
+] as const;
 
 const VALID_ACTIONS = new Set<NodeTransportAction>([
   "download_wytunnel",
@@ -227,6 +232,64 @@ export class TransportService {
         throw invalid();
       }
       if (
+        payload.txTransport !== undefined &&
+        !WIRE_TRANSPORTS.has(payload.txTransport)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.rxTransport !== undefined &&
+        !WIRE_TRANSPORTS.has(payload.rxTransport)
+      ) {
+        throw invalid();
+      }
+      const txPrimary = payload.txTransport ?? "faketcp";
+      const rxPrimary = payload.rxTransport ?? "faketcp";
+      const validateFallbacks = (
+        primary: string,
+        list: string[] | undefined,
+      ): void => {
+        if (list === undefined) return;
+        if (!Array.isArray(list) || list.length > 2) throw invalid();
+        const seen = new Set<string>([primary]);
+        for (const item of list) {
+          if (!WIRE_TRANSPORTS.has(item) || seen.has(item)) throw invalid();
+          seen.add(item);
+        }
+      };
+      validateFallbacks(txPrimary, payload.fallbackTxTransports);
+      validateFallbacks(rxPrimary, payload.fallbackRxTransports);
+      if (
+        payload.fallbackDelaySec !== undefined &&
+        (!Number.isInteger(payload.fallbackDelaySec) ||
+          payload.fallbackDelaySec < 3 ||
+          payload.fallbackDelaySec > 120)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.fallbackProbeSec !== undefined &&
+        (!Number.isInteger(payload.fallbackProbeSec) ||
+          payload.fallbackProbeSec < 5 ||
+          payload.fallbackProbeSec > 3600)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.cipher !== undefined &&
+        payload.cipher !== "chacha20poly1305" &&
+        payload.cipher !== "none"
+      ) {
+        throw invalid();
+      }
+      if (payload.psk !== undefined && !PSK_RE.test(payload.psk)) {
+        throw invalid();
+      }
+      const txAll = [txPrimary, ...(payload.fallbackTxTransports ?? [])];
+      const rxAll = [rxPrimary, ...(payload.fallbackRxTransports ?? [])];
+      const symmetricFaketcp = txAll.includes("faketcp") && rxAll.includes("faketcp");
+      if (
+        symmetricFaketcp &&
         payload.connectMode &&
         payload.connectMode !== "forward" &&
         (payload.poolSize === undefined || payload.poolSize < 1 || payload.poolMode === false)

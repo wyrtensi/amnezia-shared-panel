@@ -127,4 +127,53 @@ describe("TransportService", () => {
     });
     expect(staged.action).toBe("stage_wytunnel");
   });
+
+  it("advertises wytunnel.raw_transports.v1 and validates ESP/L2TPv3 wire transport fields and PSK", async () => {
+    const svc = new TransportService({ spoolDir });
+    const st = await svc.getStatus();
+    expect(st.capabilities).toContain("wytunnel.raw_transports.v1");
+
+    const psk = "b".repeat(64);
+    const staged = await svc.requestTransport({
+      action: "stage_wytunnel",
+      routeId: ROUTE_ID,
+      bridgeIp: "198.51.100.10",
+      nodePrimaryIp: "203.0.113.20",
+      remotePort: 41000,
+      transportPort: 14100,
+      udpPoolStart: 41000,
+      poolMode: false,
+      poolSize: 0,
+      txTransport: "l2tpv3",
+      rxTransport: "esp",
+      fallbackTxTransports: ["esp"],
+      fallbackRxTransports: ["l2tpv3"],
+      fallbackDelaySec: 10,
+      fallbackFailback: true,
+      fallbackProbeSec: 60,
+      cipher: "none",
+      psk,
+      version: "v0.4.0",
+    });
+    expect(staged.action).toBe("stage_wytunnel");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({ id: staged.id, action: "stage_wytunnel", ok: true, message: "ok" }),
+    );
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wytunnel",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        remotePort: 41000,
+        transportPort: 14100,
+        udpPoolStart: 41000,
+        txTransport: "esp",
+        rxTransport: "esp",
+        psk: "short-invalid",
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+  });
 });

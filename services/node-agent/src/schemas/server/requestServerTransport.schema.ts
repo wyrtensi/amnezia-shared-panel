@@ -39,6 +39,23 @@ export const requestServerTransportSchema = {
       autoFailoverDelaySec: { type: "integer", minimum: 5, maximum: 300 },
       autoFailback: { type: "boolean" },
       autoFailbackProbeSec: { type: "integer", minimum: 30, maximum: 3600 },
+      txTransport: { type: "string", enum: ["faketcp", "esp", "l2tpv3"] },
+      rxTransport: { type: "string", enum: ["faketcp", "esp", "l2tpv3"] },
+      fallbackTxTransports: {
+        type: "array",
+        maxItems: 2,
+        items: { type: "string", enum: ["faketcp", "esp", "l2tpv3"] },
+      },
+      fallbackRxTransports: {
+        type: "array",
+        maxItems: 2,
+        items: { type: "string", enum: ["faketcp", "esp", "l2tpv3"] },
+      },
+      fallbackDelaySec: { type: "integer", minimum: 3, maximum: 120 },
+      fallbackFailback: { type: "boolean" },
+      fallbackProbeSec: { type: "integer", minimum: 5, maximum: 3600 },
+      cipher: { type: "string", enum: ["chacha20poly1305", "none"] },
+      psk: { type: "string", minLength: 43, maxLength: 128 },
       keepaliveSec: { type: "integer", minimum: 0, maximum: 300 },
       handshakeMode: {
         type: "string",

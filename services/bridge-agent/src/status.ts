@@ -7,6 +7,7 @@ import {
   UPDATE_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_CAPABILITY,
+  WYTUNNEL_RAW_TRANSPORTS_CAPABILITY,
   type AppliedPorts,
   type FrpsTlsStatus,
   type HostMetrics,
@@ -47,7 +48,13 @@ export const identity = (ctx: AgentContext): IdentityResponse => {
     capabilities: [
       STATUS_CAPABILITY,
       ...(ctx.update ? [UPDATE_CAPABILITY] : []),
-      ...(transportReady ? [TRANSPORT_CAPABILITY, WYTUNNEL_BIDIRECTIONAL_CAPABILITY] : []),
+      ...(transportReady
+        ? [
+            TRANSPORT_CAPABILITY,
+            WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
+            WYTUNNEL_RAW_TRANSPORTS_CAPABILITY,
+          ]
+        : []),
       ...(ctx.sampleWytunnel && (ctx.hasWytunnelRunDir ? ctx.hasWytunnelRunDir() : true)
         ? [WYTUNNEL_CAPABILITY]
         : []),

@@ -216,6 +216,15 @@ export type NodeTransportRequestPayload = {
   autoFailoverDelaySec?: number;
   autoFailback?: boolean;
   autoFailbackProbeSec?: number;
+  txTransport?: "faketcp" | "esp" | "l2tpv3";
+  rxTransport?: "faketcp" | "esp" | "l2tpv3";
+  fallbackTxTransports?: Array<"faketcp" | "esp" | "l2tpv3">;
+  fallbackRxTransports?: Array<"faketcp" | "esp" | "l2tpv3">;
+  fallbackDelaySec?: number;
+  fallbackFailback?: boolean;
+  fallbackProbeSec?: number;
+  cipher?: "chacha20poly1305" | "none";
+  psk?: string;
   keepaliveSec?: number;
   handshakeMode?: "none" | "tls_client_hello" | "http_ws_upgrade" | "custom";
   handshakeSni?: string;

@@ -10,6 +10,8 @@ export const WYTUNNEL_CAPABILITY = "wytunnel.v1";
 export const TRANSPORT_CAPABILITY = "transport.v1";
 /** Reported when bridge-agent + host scripts support bidirectional WyTunnel (`reverse`/`auto`). */
 export const WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
+/** Reported when bridge-agent + host scripts support ESP/L2TPv3 and asymmetric TX/RX WyTunnel (`>= 0.4.0`). */
+export const WYTUNNEL_RAW_TRANSPORTS_CAPABILITY = "wytunnel.raw_transports.v1";
 
 /** Fixed enum: the panel keys behavior off these, never off the message text. */
 export const ERROR_CODES = [
@@ -65,6 +67,9 @@ export type FrpsTlsStatus =
   | { state: "failed"; reason: FrpsTlsFailure }
   | { state: "verified"; expiresAt: string; expiresSoon: boolean; fingerprintSha256: string; matchesDeployed: boolean | null };
 
+export type WytunnelWireTransport = "faketcp" | "esp" | "l2tpv3";
+export type WytunnelCipher = "chacha20poly1305" | "none";
+
 export type WytunnelTelemetry = {
   version?: string;
   mode?: "direct" | "pool";
@@ -87,6 +92,15 @@ export type WytunnelTelemetry = {
   failoversTotal?: number;
   failbacksTotal?: number;
   rotationsTotal?: number;
+  txTransport?: WytunnelWireTransport;
+  rxTransport?: WytunnelWireTransport;
+  activeTxTransport?: WytunnelWireTransport | null;
+  activeRxTransport?: WytunnelWireTransport | null;
+  fallbackTxTransports?: WytunnelWireTransport[];
+  fallbackRxTransports?: WytunnelWireTransport[];
+  cipher?: WytunnelCipher;
+  transportFailoversTotal?: number;
+  transportFailbacksTotal?: number;
 };
 
 export type WytunnelInstanceStatus = {

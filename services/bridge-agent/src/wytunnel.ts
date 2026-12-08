@@ -3,7 +3,12 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 
-import type { WytunnelInstanceStatus, WytunnelTelemetry } from "./types.js";
+import type {
+  WytunnelCipher,
+  WytunnelInstanceStatus,
+  WytunnelTelemetry,
+  WytunnelWireTransport,
+} from "./types.js";
 
 export const DEFAULT_WYTUNNEL_RUN_DIR = "/run/amnezia-wytunnel";
 export const DEFAULT_WYTUNNEL_TIMEOUT_MS = 1000;
@@ -38,6 +43,27 @@ type RawMetrics = {
   failoversTotal?: unknown;
   failbacksTotal?: unknown;
   rotationsTotal?: unknown;
+  txTransport?: unknown;
+  rxTransport?: unknown;
+  activeTxTransport?: unknown;
+  activeRxTransport?: unknown;
+  fallbackTxTransports?: unknown;
+  fallbackRxTransports?: unknown;
+  cipher?: unknown;
+  transportFailoversTotal?: unknown;
+  transportFailbacksTotal?: unknown;
+};
+
+const isWireTransport = (v: unknown): v is WytunnelWireTransport =>
+  v === "faketcp" || v === "esp" || v === "l2tpv3";
+
+const isCipher = (v: unknown): v is WytunnelCipher =>
+  v === "chacha20poly1305" || v === "none";
+
+const wireTransportList = (v: unknown): WytunnelWireTransport[] | undefined => {
+  if (!Array.isArray(v) || v.length > 2) return undefined;
+  if (!v.every(isWireTransport)) return undefined;
+  return [...v];
 };
 
 const nonNegInt = (v: unknown): number | undefined =>
@@ -125,7 +151,7 @@ const markerFor = (routeId: string, remotePort: number | null, startedAt: string
     .digest("hex")
     .slice(0, 32);
 
-const parseTelemetry = (raw: RawMetrics): WytunnelTelemetry => ({
+export const parseTelemetry = (raw: RawMetrics): WytunnelTelemetry => ({
   ...(typeof raw.version === "string" && raw.version.length <= 64 ? { version: raw.version } : {}),
   ...(raw.mode === "pool" || raw.mode === "direct" ? { mode: raw.mode } : {}),
   ...(raw.connectMode === "forward" || raw.connectMode === "reverse" || raw.connectMode === "auto"
@@ -162,6 +188,31 @@ const parseTelemetry = (raw: RawMetrics): WytunnelTelemetry => ({
   ...(nonNegInt(raw.failoversTotal) !== undefined ? { failoversTotal: nonNegInt(raw.failoversTotal) } : {}),
   ...(nonNegInt(raw.failbacksTotal) !== undefined ? { failbacksTotal: nonNegInt(raw.failbacksTotal) } : {}),
   ...(nonNegInt(raw.rotationsTotal) !== undefined ? { rotationsTotal: nonNegInt(raw.rotationsTotal) } : {}),
+  ...(isWireTransport(raw.txTransport) ? { txTransport: raw.txTransport } : {}),
+  ...(isWireTransport(raw.rxTransport) ? { rxTransport: raw.rxTransport } : {}),
+  ...(raw.activeTxTransport === null
+    ? { activeTxTransport: null }
+    : isWireTransport(raw.activeTxTransport)
+      ? { activeTxTransport: raw.activeTxTransport }
+      : {}),
+  ...(raw.activeRxTransport === null
+    ? { activeRxTransport: null }
+    : isWireTransport(raw.activeRxTransport)
+      ? { activeRxTransport: raw.activeRxTransport }
+      : {}),
+  ...(wireTransportList(raw.fallbackTxTransports) !== undefined
+    ? { fallbackTxTransports: wireTransportList(raw.fallbackTxTransports) }
+    : {}),
+  ...(wireTransportList(raw.fallbackRxTransports) !== undefined
+    ? { fallbackRxTransports: wireTransportList(raw.fallbackRxTransports) }
+    : {}),
+  ...(isCipher(raw.cipher) ? { cipher: raw.cipher } : {}),
+  ...(nonNegInt(raw.transportFailoversTotal) !== undefined
+    ? { transportFailoversTotal: nonNegInt(raw.transportFailoversTotal) }
+    : {}),
+  ...(nonNegInt(raw.transportFailbacksTotal) !== undefined
+    ? { transportFailbacksTotal: nonNegInt(raw.transportFailbacksTotal) }
+    : {}),
 });
 
 /**

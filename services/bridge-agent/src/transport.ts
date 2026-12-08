@@ -34,6 +34,9 @@ const SNI_RE =
   /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 const PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
 const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
+const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
+const wireTransportSchema = z.enum(["faketcp", "esp", "l2tpv3"]);
+const cipherSchema = z.enum(["chacha20poly1305", "none"]);
 
 const ipv4Schema = z
   .string()
@@ -91,15 +94,68 @@ export const applyWytunnelSchema = z
     autoFailoverDelaySec: z.number().int().min(5).max(300).optional(),
     autoFailback: z.boolean().optional(),
     autoFailbackProbeSec: z.number().int().min(30).max(3600).optional(),
+    txTransport: wireTransportSchema.optional(),
+    rxTransport: wireTransportSchema.optional(),
+    fallbackTxTransports: z.array(wireTransportSchema).max(2).optional(),
+    fallbackRxTransports: z.array(wireTransportSchema).max(2).optional(),
+    fallbackDelaySec: z.number().int().min(3).max(120).optional(),
+    fallbackFailback: z.boolean().optional(),
+    fallbackProbeSec: z.number().int().min(5).max(3600).optional(),
+    cipher: cipherSchema.optional(),
+    psk: z.string().regex(PSK_RE).optional(),
     version: z.string().regex(VERSION_TAG).optional(),
     repo: z.string().regex(REPO).optional(),
   })
   .strict()
-  .refine((v) => v.handshakeMode !== "custom" || Boolean(v.handshakePacketData), {
-    message: "custom handshake mode requires handshakePacketData",
-  })
-  .refine((v) => !v.connectMode || v.connectMode === "forward" || v.poolSize >= 1, {
-    message: "reverse and auto connect modes require poolSize >= 1",
+  .superRefine((v, ctx) => {
+    if (v.handshakeMode === "custom" && !v.handshakePacketData) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["handshakePacketData"],
+        message: "custom handshake mode requires handshakePacketData",
+      });
+    }
+    const tx = v.txTransport ?? "faketcp";
+    const rx = v.rxTransport ?? "faketcp";
+    const fbTx = v.fallbackTxTransports ?? [];
+    const fbRx = v.fallbackRxTransports ?? [];
+    const checkFallbacks = (
+      primary: "faketcp" | "esp" | "l2tpv3",
+      list: Array<"faketcp" | "esp" | "l2tpv3">,
+      field: string,
+    ) => {
+      const seen = new Set([primary]);
+      for (const item of list) {
+        if (seen.has(item)) {
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: `${field} must not repeat primary or contain duplicates`,
+          });
+          return;
+        }
+        seen.add(item);
+      }
+    };
+    checkFallbacks(tx, fbTx, "fallbackTxTransports");
+    checkFallbacks(rx, fbRx, "fallbackRxTransports");
+    const symmetricFaketcp =
+      [tx, ...fbTx].includes("faketcp") && [rx, ...fbRx].includes("faketcp");
+    const hasFallbacks = fbTx.length > 0 || fbRx.length > 0;
+    if (symmetricFaketcp && v.connectMode && v.connectMode !== "forward" && v.poolSize < 1) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["poolSize"],
+        message: "reverse and auto connect modes require poolSize >= 1",
+      });
+    }
+    if (symmetricFaketcp && hasFallbacks && v.poolSize < 1) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["poolSize"],
+        message: "symmetric FakeTCP with fallbacks requires poolSize >= 1",
+      });
+    }
   });
 
 export const stopWytunnelSchema = z
