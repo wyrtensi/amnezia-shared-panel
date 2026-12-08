@@ -218,8 +218,21 @@ export const BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT = 14443;
 export const WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
 export const WYTUNNEL_BIDIRECTIONAL_MIN_VERSION = "0.3.0";
 
+export const WYTUNNEL_WIRE_TRANSPORTS = ["faketcp", "esp", "l2tpv3"] as const;
+export const wytunnelWireTransportSchema = z.enum(WYTUNNEL_WIRE_TRANSPORTS);
+export type WytunnelWireTransport = z.infer<typeof wytunnelWireTransportSchema>;
+
+export const WYTUNNEL_CIPHERS = ["chacha20poly1305", "none"] as const;
+export const wytunnelCipherSchema = z.enum(WYTUNNEL_CIPHERS);
+export type WytunnelCipher = z.infer<typeof wytunnelCipherSchema>;
+
+export const WYTUNNEL_RAW_TRANSPORTS_CAPABILITY = "wytunnel.raw_transports.v1";
+export const WYTUNNEL_RAW_TRANSPORTS_MIN_VERSION = "0.4.0";
+
 export const BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILOVER_DELAY_SEC = 15;
 export const BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILBACK_PROBE_SEC = 120;
+export const BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_DELAY_SEC = 10;
+export const BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_PROBE_SEC = 60;
 
 // The fields WITHOUT their defaults. `.partial()` makes a key optional but keeps
 // its `.default()`, so a partial built from a defaulted schema would reset every
@@ -298,6 +311,22 @@ const wytunnelTransportConfigFields = {
    * (useful on multi-IP nodes when the node's primary IP is filtered).
    */
   nodeTargetIp: publicIpv4Schema.nullable().optional(),
+  /** Primary outbound (bridge -> node) wire transport. */
+  txTransport: wytunnelWireTransportSchema,
+  /** Primary inbound (node -> bridge) wire transport. */
+  rxTransport: wytunnelWireTransportSchema,
+  /** Ordered optional fallback wire transports for bridge -> node direction. */
+  fallbackTxTransports: z.array(wytunnelWireTransportSchema).max(2),
+  /** Ordered optional fallback wire transports for node -> bridge direction. */
+  fallbackRxTransports: z.array(wytunnelWireTransportSchema).max(2),
+  /** Seconds without confirmation before probing fallback wire transports (`3..120`). */
+  fallbackDelaySec: z.int().min(3).max(120),
+  /** Whether to probe higher-priority wire transports for automatic failback. */
+  fallbackFailback: z.boolean(),
+  /** Seconds between failback probes (`5..3600`). */
+  fallbackProbeSec: z.int().min(5).max(3600),
+  /** Wire protection cipher for raw/asymmetric transports (`chacha20poly1305` | `none`). */
+  cipher: wytunnelCipherSchema,
 };
 
 /** A full config, with defaults for creating routes and reading saved ones. */
@@ -319,6 +348,18 @@ export const wytunnelTransportConfigBaseSchema = z.object({
   fec: wytunnelTransportConfigFields.fec.default(null),
   handshakeMode: wytunnelTransportConfigFields.handshakeMode.default("none"),
   ebpfEnabled: wytunnelTransportConfigFields.ebpfEnabled.default(true),
+  txTransport: wytunnelTransportConfigFields.txTransport.default("faketcp"),
+  rxTransport: wytunnelTransportConfigFields.rxTransport.default("faketcp"),
+  fallbackTxTransports: wytunnelTransportConfigFields.fallbackTxTransports.default([]),
+  fallbackRxTransports: wytunnelTransportConfigFields.fallbackRxTransports.default([]),
+  fallbackDelaySec: wytunnelTransportConfigFields.fallbackDelaySec.default(
+    BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_DELAY_SEC,
+  ),
+  fallbackFailback: wytunnelTransportConfigFields.fallbackFailback.default(true),
+  fallbackProbeSec: wytunnelTransportConfigFields.fallbackProbeSec.default(
+    BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_PROBE_SEC,
+  ),
+  cipher: wytunnelTransportConfigFields.cipher.default("chacha20poly1305"),
 });
 
 /**
@@ -352,16 +393,96 @@ export const wytunnelTransportConfigSchema = wytunnelTransportConfigBaseSchema.s
         message: "Custom handshake mode requires Base64 handshakePacketData",
       });
     }
-    if (value.connectMode !== "forward" && value.poolSize === 0) {
+    const checkFallbacks = (
+      primary: WytunnelWireTransport,
+      fallbacks: readonly WytunnelWireTransport[],
+      field: "fallbackTxTransports" | "fallbackRxTransports",
+    ) => {
+      const seen = new Set<WytunnelWireTransport>([primary]);
+      for (const fb of fallbacks) {
+        if (seen.has(fb)) {
+          ctx.addIssue({
+            code: "custom",
+            path: [field],
+            message: `${field} must not contain duplicates or repeat primary transport '${primary}'`,
+          });
+          return;
+        }
+        seen.add(fb);
+      }
+    };
+    checkFallbacks(value.txTransport, value.fallbackTxTransports, "fallbackTxTransports");
+    checkFallbacks(value.rxTransport, value.fallbackRxTransports, "fallbackRxTransports");
+
+    const txAll: WytunnelWireTransport[] = [value.txTransport, ...value.fallbackTxTransports];
+    const rxAll: WytunnelWireTransport[] = [value.rxTransport, ...value.fallbackRxTransports];
+    const symmetricFaketcp = txAll.includes("faketcp") && rxAll.includes("faketcp");
+    const hasFallbacks =
+      value.fallbackTxTransports.length > 0 || value.fallbackRxTransports.length > 0;
+
+    if (symmetricFaketcp && value.connectMode !== "forward" && value.poolSize === 0) {
       ctx.addIssue({
         code: "custom",
         path: ["poolSize"],
         message: "Reverse and Auto connect modes require poolSize >= 1",
       });
     }
+    if (symmetricFaketcp && hasFallbacks && value.poolSize === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["poolSize"],
+        message: "Symmetric FakeTCP with fallback transports requires poolSize >= 1",
+      });
+    }
   },
 );
 export type WytunnelTransportConfig = z.infer<typeof wytunnelTransportConfigSchema>;
+
+export const getWytunnelTxCandidates = (
+  cfg: Pick<WytunnelTransportConfig, "txTransport" | "fallbackTxTransports">,
+): WytunnelWireTransport[] => [cfg.txTransport, ...cfg.fallbackTxTransports];
+
+export const getWytunnelRxCandidates = (
+  cfg: Pick<WytunnelTransportConfig, "rxTransport" | "fallbackRxTransports">,
+): WytunnelWireTransport[] => [cfg.rxTransport, ...cfg.fallbackRxTransports];
+
+export const isSymmetricFaketcpConfig = (
+  cfg: Pick<
+    WytunnelTransportConfig,
+    "txTransport" | "rxTransport" | "fallbackTxTransports" | "fallbackRxTransports"
+  >,
+): boolean =>
+  getWytunnelTxCandidates(cfg).includes("faketcp") &&
+  getWytunnelRxCandidates(cfg).includes("faketcp");
+
+export const isPureRawWytunnelConfig = (
+  cfg: Pick<
+    WytunnelTransportConfig,
+    "txTransport" | "rxTransport" | "fallbackTxTransports" | "fallbackRxTransports"
+  >,
+): boolean => !isSymmetricFaketcpConfig(cfg);
+
+export const wytunnelConfigRequiresRawTransports = (
+  cfg: Pick<
+    WytunnelTransportConfig,
+    "txTransport" | "rxTransport" | "fallbackTxTransports" | "fallbackRxTransports"
+  >,
+): boolean =>
+  cfg.txTransport !== "faketcp" ||
+  cfg.rxTransport !== "faketcp" ||
+  cfg.fallbackTxTransports.length > 0 ||
+  cfg.fallbackRxTransports.length > 0;
+
+export const wytunnelConfigRequiresPsk = wytunnelConfigRequiresRawTransports;
+
+export const wytunnelConfigNeedsReversePort = (
+  cfg: Pick<
+    WytunnelTransportConfig,
+    "connectMode" | "txTransport" | "rxTransport" | "fallbackTxTransports" | "fallbackRxTransports"
+  >,
+): boolean =>
+  (isSymmetricFaketcpConfig(cfg) && cfg.connectMode !== "forward") ||
+  (!isSymmetricFaketcpConfig(cfg) && getWytunnelRxCandidates(cfg).includes("faketcp"));
 
 export const DEFAULT_WYTUNNEL_TRANSPORT_CONFIG: WytunnelTransportConfig =
   wytunnelTransportConfigSchema.parse({});
@@ -405,6 +526,15 @@ export const bridgeRouteTelemetrySchema = z.object({
   failoversTotal: z.int().nonnegative().optional(),
   failbacksTotal: z.int().nonnegative().optional(),
   rotationsTotal: z.int().nonnegative().optional(),
+  txTransport: wytunnelWireTransportSchema.optional(),
+  rxTransport: wytunnelWireTransportSchema.optional(),
+  activeTxTransport: wytunnelWireTransportSchema.nullable().optional(),
+  activeRxTransport: wytunnelWireTransportSchema.nullable().optional(),
+  fallbackTxTransports: z.array(wytunnelWireTransportSchema).max(2).optional(),
+  fallbackRxTransports: z.array(wytunnelWireTransportSchema).max(2).optional(),
+  cipher: wytunnelCipherSchema.optional(),
+  transportFailoversTotal: z.int().nonnegative().optional(),
+  transportFailbacksTotal: z.int().nonnegative().optional(),
 });
 export type BridgeRouteTelemetry = z.infer<typeof bridgeRouteTelemetrySchema>;
 

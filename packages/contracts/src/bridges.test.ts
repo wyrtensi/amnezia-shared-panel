@@ -609,3 +609,108 @@ describe("bidirectional wytunnel and bridge panel door contracts", () => {
     ).toBe(false);
   });
 });
+
+describe("wytunnel ESP/L2TPv3 wire transport and fallback contracts", () => {
+  it("defaults v0.3.0 configs to symmetric faketcp with no fallbacks and chacha20poly1305", () => {
+    const def = normalizeWytunnelTransportConfig({});
+    expect(def.txTransport).toBe("faketcp");
+    expect(def.rxTransport).toBe("faketcp");
+    expect(def.fallbackTxTransports).toEqual([]);
+    expect(def.fallbackRxTransports).toEqual([]);
+    expect(def.fallbackDelaySec).toBe(10);
+    expect(def.fallbackFailback).toBe(true);
+    expect(def.fallbackProbeSec).toBe(60);
+    expect(def.cipher).toBe("chacha20poly1305");
+  });
+
+  it("accepts pure raw esp/l2tpv3 with poolSize 0 and asymmetric mixes", () => {
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        txTransport: "esp",
+        rxTransport: "esp",
+        poolSize: 0,
+        cipher: "none",
+      }).success,
+    ).toBe(true);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        txTransport: "faketcp",
+        rxTransport: "esp",
+        fallbackTxTransports: ["esp", "l2tpv3"],
+        fallbackRxTransports: ["l2tpv3"],
+        poolSize: 0,
+      }).success,
+    ).toBe(true);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        txTransport: "faketcp",
+        rxTransport: "faketcp",
+        fallbackTxTransports: ["esp"],
+        fallbackRxTransports: ["esp"],
+        poolSize: 4,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("rejects duplicate/self fallbacks, symmetric faketcp+fallback with poolSize 0, and out-of-range timers", () => {
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        txTransport: "esp",
+        rxTransport: "esp",
+        fallbackTxTransports: ["esp"],
+      }).success,
+    ).toBe(false);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        txTransport: "esp",
+        rxTransport: "esp",
+        fallbackTxTransports: ["l2tpv3", "l2tpv3"],
+      }).success,
+    ).toBe(false);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        txTransport: "faketcp",
+        rxTransport: "faketcp",
+        fallbackTxTransports: ["esp"],
+        fallbackRxTransports: ["esp"],
+        poolSize: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        txTransport: "esp",
+        rxTransport: "esp",
+        fallbackDelaySec: 2,
+      }).success,
+    ).toBe(false);
+    expect(
+      wytunnelTransportConfigSchema.safeParse({
+        txTransport: "esp",
+        rxTransport: "esp",
+        fallbackProbeSec: 4,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("parses wire transport telemetry fields", () => {
+    const tel = bridgeRouteTelemetrySchema.parse({
+      version: "0.4.0",
+      mode: "pool",
+      txTransport: "esp",
+      rxTransport: "l2tpv3",
+      activeTxTransport: "esp",
+      activeRxTransport: "l2tpv3",
+      fallbackTxTransports: ["l2tpv3"],
+      fallbackRxTransports: ["esp"],
+      cipher: "chacha20poly1305",
+      transportFailoversTotal: 2,
+      transportFailbacksTotal: 1,
+      targetStreams: 1,
+      healthyStreams: 1,
+    });
+    expect(tel.activeTxTransport).toBe("esp");
+    expect(tel.activeRxTransport).toBe("l2tpv3");
+    expect(tel.transportFailoversTotal).toBe(2);
+    expect(tel.transportFailbacksTotal).toBe(1);
+  });
+});

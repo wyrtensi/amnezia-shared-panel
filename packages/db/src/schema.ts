@@ -576,6 +576,12 @@ export const vpnBridgeRoutes = pgTable(
       .$type<Partial<WytunnelTransportConfig>>()
       .default({})
       .notNull(),
+    // Encrypted 32-byte WyTunnel pre-shared key for raw/asymmetric transports.
+    // All four are set together or all null; preserved across transport switches until route release.
+    transportPskCiphertext: text("transport_psk_ciphertext"),
+    transportPskNonce: text("transport_psk_nonce"),
+    transportPskAuthTag: text("transport_psk_auth_tag"),
+    transportPskKeyVersion: integer("transport_psk_key_version"),
     observedTelemetry: jsonb("observed_telemetry").$type<BridgeRouteTelemetry>(),
     // Always `awg-route-<route uuid>`; stored so observations can be matched.
     frpProxyName: text("frp_proxy_name").notNull(),

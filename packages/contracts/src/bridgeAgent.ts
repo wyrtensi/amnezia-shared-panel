@@ -8,9 +8,11 @@ import {
   bridgeTrafficTodaySchema,
   publicIpv4Schema,
   wytunnelAutoDirectionSchema,
+  wytunnelCipherSchema,
   wytunnelConnectModeSchema,
   wytunnelFecConfigSchema,
   wytunnelHandshakeModeSchema,
+  wytunnelWireTransportSchema,
   type BridgeMetrics,
 } from "./bridges.js";
 
@@ -31,6 +33,8 @@ export const BRIDGE_AGENT_WYTUNNEL_CAPABILITY = "wytunnel.v1";
 export const BRIDGE_AGENT_TRANSPORT_CAPABILITY = "transport.v1";
 /** Capability reported by bridge-agents and node-agents supporting bidirectional WyTunnel (`reverse`/`auto`). */
 export const BRIDGE_AGENT_WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
+/** Capability reported by bridge-agents and node-agents supporting ESP/L2TPv3 & asymmetric TX/RX WyTunnel (`>= 0.4.0`). */
+export const BRIDGE_AGENT_WYTUNNEL_RAW_TRANSPORTS_CAPABILITY = "wytunnel.raw_transports.v1";
 
 const wytunnelReleaseTagSchema = z.string().regex(/^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/);
 const wytunnelRepoSchema = z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/);
@@ -67,6 +71,15 @@ export const bridgeAgentTransportApplyRequestSchema = z.strictObject({
   autoFailoverDelaySec: z.int().min(5).max(300).optional(),
   autoFailback: z.boolean().optional(),
   autoFailbackProbeSec: z.int().min(30).max(3600).optional(),
+  txTransport: wytunnelWireTransportSchema.optional(),
+  rxTransport: wytunnelWireTransportSchema.optional(),
+  fallbackTxTransports: z.array(wytunnelWireTransportSchema).max(2).optional(),
+  fallbackRxTransports: z.array(wytunnelWireTransportSchema).max(2).optional(),
+  fallbackDelaySec: z.int().min(3).max(120).optional(),
+  fallbackFailback: z.boolean().optional(),
+  fallbackProbeSec: z.int().min(5).max(3600).optional(),
+  cipher: wytunnelCipherSchema.optional(),
+  psk: z.string().regex(/^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/).optional(),
   version: wytunnelReleaseTagSchema.optional(),
   repo: wytunnelRepoSchema.optional(),
 });

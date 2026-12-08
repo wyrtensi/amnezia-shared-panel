@@ -533,6 +533,13 @@
       "when": 1795400000014,
       "tag": "0075_wytunnel_reverse_and_panel_door",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1795400000015,
+      "tag": "0076_wytunnel_transport_psk",
+      "breakpoints": true
     }
   ]
 }
