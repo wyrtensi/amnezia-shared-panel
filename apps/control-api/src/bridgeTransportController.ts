@@ -2,8 +2,10 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import {
   BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
+  BRIDGE_AGENT_WYPIE_CAPABILITY,
   BRIDGE_DEFAULT_UDP_PORT_START,
   BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
+  WYPIE_FALLBACK_TAG,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_MIN_VERSION,
   WYTUNNEL_FALLBACK_TAG,
@@ -11,12 +13,14 @@ import {
   WYTUNNEL_RAW_TRANSPORTS_MIN_VERSION,
   bridgeAgentTransportStatusSchema,
   bridgeRouteTelemetrySchema,
+  deriveWypieTransportPort,
   deriveWytunnelTransportPort,
   isAllowedBridgeManagementUrl,
   isPureRawWytunnelConfig,
   isSymmetricFaketcpConfig,
   isWytunnelFecSupported,
   isWytunnelVersionOutdated,
+  normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresPsk,
@@ -30,6 +34,7 @@ import {
   type ApplyBridgeRouteTransportResult,
   type BridgeAgentPollOutcome,
   type ApplyBridgeRouteTransportStep,
+  type WypieRelease,
   type WytunnelRelease,
 } from "@amnezia/contracts";
 import {
@@ -64,6 +69,7 @@ export type BridgeTransportControllerOptions = {
   keyring: EncryptionKeyring;
   managementHosts: readonly string[];
   wytunnelRelease?: () => Promise<WytunnelRelease>;
+  wypieRelease?: () => Promise<WypieRelease>;
   fetchImpl?: typeof fetch;
   pollIntervalMs?: number;
   operationTimeoutMs?: number;
@@ -76,7 +82,7 @@ type LoadedRouteContext = {
     nodeId: string;
     bridgeId: string;
     publicUdpPort: number;
-    transport: "frp_tcp" | "wytunnel";
+    transport: "frp_tcp" | "wytunnel" | "wypie";
     transportPort: number | null;
     reverseTransportPort: number | null;
     transportConfigJson: unknown;
@@ -124,6 +130,23 @@ const wytunnelConnected = (
     return null;
   }
   return status.wytunnelInstances.some(
+    (instance) => instance.routeId === routeId && instance.online,
+  );
+};
+
+/** Whether the bridge reports the route's WyPie relay online; null when unknown. */
+const wypieConnected = (
+  status: BridgeAgentPollOutcome | null,
+  routeId: string,
+): boolean | null => {
+  if (
+    status?.kind !== "ok" ||
+    !status.wypieInstances ||
+    status.unreadableWypieRouteIds?.includes(routeId)
+  ) {
+    return null;
+  }
+  return status.wypieInstances.some(
     (instance) => instance.routeId === routeId && instance.online,
   );
 };
@@ -197,10 +220,20 @@ export class BridgeTransportController {
           instance.online &&
           instance.remotePort === route.publicUdpPort,
       ) === true;
-    if (status.proxies.some((proxy) => proxy.online) || !activeRoutes.every(onWytunnel)) {
+    const onWypie = (route: { id: string; publicUdpPort: number }) =>
+      status.wypieInstances?.some(
+        (instance) =>
+          instance.routeId === route.id &&
+          instance.online &&
+          instance.remotePort === route.publicUdpPort,
+      ) === true;
+    if (
+      status.proxies.some((proxy) => proxy.online) ||
+      !activeRoutes.every((route) => onWytunnel(route) || onWypie(route))
+    ) {
       throw new ApiError(
         409,
-        "frps still carries a route, or an active route is not confirmed online through WyTunnel",
+        "frps still carries a route, or an active route is not confirmed online through WyTunnel or WyPie",
         "BRIDGE_FRPS_IN_USE",
       );
     }
@@ -579,7 +612,12 @@ export class BridgeTransportController {
         nodeId: row.nodeId,
         bridgeId: row.bridgeId,
         publicUdpPort: row.publicUdpPort,
-        transport: row.routeTransport === "wytunnel" ? "wytunnel" : "frp_tcp",
+        transport:
+          row.routeTransport === "wypie"
+            ? "wypie"
+            : row.routeTransport === "wytunnel"
+              ? "wytunnel"
+              : "frp_tcp",
         transportPort: row.transportPort,
         reverseTransportPort: row.reverseTransportPort ?? null,
         transportConfigJson: row.transportConfigJson,
@@ -648,14 +686,20 @@ export class BridgeTransportController {
     const bridgeBidirectional = bridgeCap.capabilities.includes(WYTUNNEL_BIDIRECTIONAL_CAPABILITY);
     const nodeRawTransports = nodeCap.capabilities.includes(WYTUNNEL_RAW_TRANSPORTS_CAPABILITY);
     const bridgeRawTransports = bridgeCap.capabilities.includes(WYTUNNEL_RAW_TRANSPORTS_CAPABILITY);
+    const nodeWypieCapable = nodeCap.capabilities.includes(BRIDGE_AGENT_WYPIE_CAPABILITY);
+    const bridgeWypieCapable = bridgeCap.capabilities.includes(BRIDGE_AGENT_WYPIE_CAPABILITY);
 
     const cfg = normalizeWytunnelTransportConfig(ctx.route.transportConfigJson);
+    const wypieCfg = normalizeWypieTransportConfig(ctx.route.transportConfigJson);
     const mode = request.mode ?? "apply";
     const nodeTargetIp =
-      request.nodeTargetIp ?? cfg.nodeTargetIp ?? ctx.node.publicHost ?? "";
+      request.nodeTargetIp ??
+      (ctx.route.transport === "wypie" ? wypieCfg.nodeTargetIp : cfg.nodeTargetIp) ??
+      ctx.node.publicHost ??
+      "";
     if (
       mode === "apply" &&
-      ctx.route.transport === "wytunnel" &&
+      (ctx.route.transport === "wytunnel" || ctx.route.transport === "wypie") &&
       !/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(nodeTargetIp)
     ) {
       throw new ApiError(
@@ -687,12 +731,173 @@ export class BridgeTransportController {
         routeId: ctx.route.id,
       });
       steps.push({ target: "bridge", action: "stop_wytunnel", ...bridgeStop });
+      let bridgeWypieStopOk = true;
+      if (bridgeWypieCapable) {
+        const bridgeWypieStop = await this.dispatchBridgeTransport(bridgeEndpoint, {
+          action: "stop_wypie",
+          routeId: ctx.route.id,
+        });
+        steps.push({ target: "bridge", action: "stop_wypie", ...bridgeWypieStop });
+        bridgeWypieStopOk = bridgeWypieStop.ok;
+      }
       const nodeStop = await this.dispatchNodeTransport(nodeEndpoint, {
         action: "stop_all",
         routeId: ctx.route.id,
       });
       steps.push({ target: "node", action: "stop_all", ...nodeStop });
-      overallOk = bridgeStop.ok && nodeStop.ok;
+      overallOk = bridgeStop.ok && bridgeWypieStopOk && nodeStop.ok;
+    } else if (ctx.route.transport === "wypie") {
+      if (!bridgeWypieCapable) {
+        throw new ApiError(
+          409,
+          "Bridge agent does not support WyPie (wypie.v1); update bridge-agent first",
+          "BRIDGE_TRANSPORT_UNSUPPORTED",
+        );
+      }
+      if (!nodeWypieCapable) {
+        throw new ApiError(
+          409,
+          "Node agent does not support WyPie (wypie.v1); update node-agent first",
+          "NODE_TRANSPORT_UNSUPPORTED",
+        );
+      }
+      const wpRelease = this.options.wypieRelease
+        ? await this.options.wypieRelease()
+        : null;
+      const version = wpRelease?.tag ?? WYPIE_FALLBACK_TAG;
+      const repo = wpRelease?.repository;
+      const udpPoolStart = ctx.bridge.udpPortStart || BRIDGE_DEFAULT_UDP_PORT_START;
+      const transportPort =
+        ctx.route.transportPort ??
+        deriveWypieTransportPort(ctx.route.publicUdpPort, udpPoolStart);
+
+      let routePsk: string;
+      if (
+        ctx.route.transportPskCiphertext &&
+        ctx.route.transportPskNonce &&
+        ctx.route.transportPskAuthTag &&
+        ctx.route.transportPskKeyVersion !== null
+      ) {
+        routePsk = decryptSecret(
+          {
+            ciphertext: ctx.route.transportPskCiphertext,
+            nonce: ctx.route.transportPskNonce,
+            authTag: ctx.route.transportPskAuthTag,
+            keyVersion: ctx.route.transportPskKeyVersion,
+          },
+          this.options.keyring,
+        );
+      } else {
+        routePsk = randomBytes(32).toString("hex");
+        const keyVersions = Object.keys(this.options.keyring).map(Number).filter(Number.isFinite);
+        const keyVersion = keyVersions.length > 0 ? Math.max(...keyVersions) : 1;
+        const encrypted = encryptSecret(routePsk, this.options.keyring, keyVersion);
+        await this.options.db
+          .update(vpnBridgeRoutes)
+          .set({
+            transportPskCiphertext: encrypted.ciphertext,
+            transportPskNonce: encrypted.nonce,
+            transportPskAuthTag: encrypted.authTag,
+            transportPskKeyVersion: encrypted.keyVersion,
+            updatedAt: new Date(),
+          })
+          .where(eq(vpnBridgeRoutes.id, ctx.route.id));
+      }
+
+      const commonWypieFields: Record<string, unknown> = {
+        enableEsp: wypieCfg.enableEsp,
+        enableTcp2: wypieCfg.enableTcp2,
+        tcp2PortStart: wypieCfg.tcp2PortStart,
+        tcp2PortEnd: wypieCfg.tcp2PortEnd,
+        citadelSlots: wypieCfg.citadelSlots,
+        workhorseSlots: wypieCfg.workhorseSlots,
+        dutyQuantumBytes: wypieCfg.dutyQuantumBytes,
+        ratchetIntervalSecs: wypieCfg.ratchetIntervalSecs,
+        enableCanary: wypieCfg.enableCanary,
+        canaryIntervalMs: wypieCfg.canaryIntervalMs,
+        grantPps: wypieCfg.grantPps,
+        psk: routePsk,
+        version,
+        ...(repo ? { repo } : {}),
+      };
+
+      // Phase 1: pre-stage WyPie binaries on both hosts before disrupting active traffic.
+      const bridgeStage = await this.dispatchBridgeTransport(bridgeEndpoint, {
+        action: "stage_wypie",
+        version,
+        ...(repo ? { repo } : {}),
+      });
+      steps.push({ target: "bridge", action: "stage_wypie", ...bridgeStage });
+      if (!bridgeStage.ok) {
+        overallOk = false;
+      } else {
+        const nodeDownload = await this.dispatchNodeTransport(nodeEndpoint, {
+          action: "download_wypie",
+          routeId: ctx.route.id,
+          version,
+          ...(repo ? { repo } : {}),
+        });
+        steps.push({ target: "node", action: "download_wypie", ...nodeDownload });
+        if (!nodeDownload.ok) {
+          overallOk = false;
+        } else {
+          // Phase 2: stage node exit, stop competing transports on bridge/node, apply bridge relay.
+          const nodeStage = await this.dispatchNodeTransport(nodeEndpoint, {
+            action: "stage_wypie",
+            routeId: ctx.route.id,
+            bridgeIp: ctx.bridge.publicIpv4,
+            remotePort: ctx.route.publicUdpPort,
+            transportPort,
+            ...commonWypieFields,
+          });
+          steps.push({ target: "node", action: "stage_wypie", ...nodeStage });
+          if (!nodeStage.ok) {
+            overallOk = false;
+          } else {
+            const stopWtBridge = await this.dispatchBridgeTransport(bridgeEndpoint, {
+              action: "stop_wytunnel",
+              routeId: ctx.route.id,
+            });
+            steps.push({ target: "bridge", action: "stop_wytunnel", ...stopWtBridge });
+            const stopWtNode = await this.dispatchNodeTransport(nodeEndpoint, {
+              action: "stop_wytunnel",
+              routeId: ctx.route.id,
+            });
+            steps.push({ target: "node", action: "stop_wytunnel", ...stopWtNode });
+            let frpcStopped = true;
+            if (ctx.bridge.frpsEnabled) {
+              const stopFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
+                action: "stop_frpc",
+                routeId: ctx.route.id,
+              });
+              steps.push({ target: "node", action: "stop_frpc", ...stopFrpc });
+              frpcStopped = stopFrpc.ok;
+            }
+            if (!stopWtBridge.ok || !stopWtNode.ok || !frpcStopped) {
+              overallOk = false;
+            } else {
+              const bridgeApply = await this.dispatchBridgeTransport(bridgeEndpoint, {
+                action: "apply_wypie",
+                routeId: ctx.route.id,
+                remotePort: ctx.route.publicUdpPort,
+                nodeIp: nodeTargetIp,
+                transportPort,
+                ...commonWypieFields,
+              });
+              steps.push({ target: "bridge", action: "apply_wypie", ...bridgeApply });
+              if (!bridgeApply.ok) {
+                overallOk = false;
+                const stopWpNode = await this.dispatchNodeTransport(nodeEndpoint, {
+                  action: "stop_wypie",
+                  routeId: ctx.route.id,
+                });
+                steps.push({ target: "node", action: "rollback_stop_wypie", ...stopWpNode });
+                rolledBack = stopWpNode.ok;
+              }
+            }
+          }
+        }
+      }
     } else if (ctx.route.transport === "wytunnel") {
       const wtRelease = this.options.wytunnelRelease
         ? await this.options.wytunnelRelease()
@@ -1071,6 +1276,20 @@ export class BridgeTransportController {
               if (!frpcStopped) {
                 overallOk = false;
               } else {
+                if (bridgeWypieCapable) {
+                  const stopWpBridge = await this.dispatchBridgeTransport(bridgeEndpoint, {
+                    action: "stop_wypie",
+                    routeId: ctx.route.id,
+                  });
+                  steps.push({ target: "bridge", action: "stop_wypie", ...stopWpBridge });
+                }
+                if (nodeWypieCapable) {
+                  const stopWpNode = await this.dispatchNodeTransport(nodeEndpoint, {
+                    action: "stop_wypie",
+                    routeId: ctx.route.id,
+                  });
+                  steps.push({ target: "node", action: "stop_wypie", ...stopWpNode });
+                }
                 const bridgeApply = await this.dispatchBridgeTransport(
                   bridgeEndpoint,
                   bridgeApplyPayload,
@@ -1129,7 +1348,16 @@ export class BridgeTransportController {
         routeId: ctx.route.id,
       });
       steps.push({ target: "bridge", action: "stop_wytunnel", ...stopWt });
-      if (!stopWt.ok) {
+      let stopWpOk = true;
+      if (bridgeWypieCapable) {
+        const stopWp = await this.dispatchBridgeTransport(bridgeEndpoint, {
+          action: "stop_wypie",
+          routeId: ctx.route.id,
+        });
+        steps.push({ target: "bridge", action: "stop_wypie", ...stopWp });
+        stopWpOk = stopWp.ok;
+      }
+      if (!stopWt.ok || !stopWpOk) {
         overallOk = false;
       } else {
         if (!ctx.bridge.frpsEnabled) {
@@ -1152,6 +1380,7 @@ export class BridgeTransportController {
             action: "start_frpc",
             routeId: ctx.route.id,
             removeWytunnel: true,
+            ...(nodeWypieCapable ? { removeWypie: true } : {}),
           });
           steps.push({ target: "node", action: "start_frpc", ...startFrpc });
           overallOk = startFrpc.ok;
@@ -1165,6 +1394,8 @@ export class BridgeTransportController {
     const status = await this.refreshBridgeStatusBestEffort(ctx.bridge, bridgeEndpoint);
     const appliedWytunnel =
       overallOk && mode === "apply" && ctx.route.transport === "wytunnel";
+    const appliedWypie =
+      overallOk && mode === "apply" && ctx.route.transport === "wypie";
 
     await this.options.db.insert(auditEvents).values({
       actorUserId: actor.id,
@@ -1197,7 +1428,9 @@ export class BridgeTransportController {
                 ? wytunnelConnected(status, ctx.route.id)
                 : null,
           }
-        : {}),
+        : appliedWypie
+          ? { connected: wypieConnected(status, ctx.route.id) }
+          : {}),
       steps,
     };
   };
@@ -1244,7 +1477,7 @@ export class BridgeTransportController {
         if (current.defaultTransport === "frp_tcp") {
           throw new ApiError(
             409,
-            "Switch bridge default transport to WyTunnel before disabling frps",
+            "Switch bridge default transport to WyTunnel or WyPie before disabling frps",
             "BRIDGE_FRPS_DISABLED_CONFLICT",
           );
         }

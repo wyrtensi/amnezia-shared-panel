@@ -38,7 +38,7 @@ export type BridgeRawApi = (path: string) => Promise<{ body: Buffer; headers: He
 export const REGISTRATION_MARKER_HEADER = "x-bridge-registration-marker";
 
 type RouteState = "draft" | "active" | "retiring";
-type RouteTransport = "frp_tcp" | "wytunnel";
+type RouteTransport = "frp_tcp" | "wytunnel" | "wypie";
 
 type WireTransport = "faketcp" | "esp" | "l2tpv3";
 type WireCipher = "chacha20poly1305" | "none";
@@ -87,6 +87,15 @@ type RouteTelemetryView = {
   poolRttMs?: number | null;
   rxPackets?: number;
   txPackets?: number;
+  handshakeComplete?: boolean;
+  weatherMode?: "Calm" | "Turbulent" | "SiegeLock" | "FailOpenHarvest";
+  citadelAlive?: number;
+  workhorseAlive?: number;
+  quarantinedSlots?: number;
+  activeEpoch?: number;
+  ratchetCount?: number;
+  gf256Recoveries?: number;
+  chiralShifts?: number;
   fecRecovered?: number;
   fecLostGroups?: number;
   keepaliveResets?: number;
@@ -113,6 +122,20 @@ type BridgeRouteSummary = {
   transport?: RouteTransport;
   transportPort?: number | null;
   transportConfig?: WytunnelConfigView;
+  wypieConfig?: {
+    enableEsp?: boolean;
+    enableTcp2?: boolean;
+    tcp2PortStart?: number;
+    tcp2PortEnd?: number;
+    citadelSlots?: number;
+    workhorseSlots?: number;
+    dutyQuantumBytes?: number;
+    ratchetIntervalSecs?: number;
+    enableCanary?: boolean;
+    canaryIntervalMs?: number;
+    grantPps?: number;
+    nodeTargetIp?: string | null;
+  };
   telemetry?: RouteTelemetryView | null;
   registration?: { status: string; marker?: string | null; observedAt?: string | null };
   verification?: RouteVerificationView;
@@ -208,6 +231,20 @@ export type NodeRouteView = {
   transport?: RouteTransport;
   transportPort?: number | null;
   transportConfig?: WytunnelConfigView;
+  wypieConfig?: {
+    enableEsp?: boolean;
+    enableTcp2?: boolean;
+    tcp2PortStart?: number;
+    tcp2PortEnd?: number;
+    citadelSlots?: number;
+    workhorseSlots?: number;
+    dutyQuantumBytes?: number;
+    ratchetIntervalSecs?: number;
+    enableCanary?: boolean;
+    canaryIntervalMs?: number;
+    grantPps?: number;
+    nodeTargetIp?: string | null;
+  };
   telemetry?: RouteTelemetryView | null;
   bridgeName?: string;
   bridgePublicIpv4?: string;
@@ -448,6 +485,7 @@ export function projectBridge(b: BridgeView): Record<string, unknown> {
       ...(r.transport ? { transport: r.transport } : {}),
       ...(r.transportPort !== undefined ? { transportPort: r.transportPort } : {}),
       ...(r.transportConfig ? { transportConfig: r.transportConfig } : {}),
+      ...(r.wypieConfig ? { wypieConfig: r.wypieConfig } : {}),
       ...(r.telemetry !== undefined ? { telemetry: r.telemetry } : {}),
       registration: {
         status: r.registration?.status ?? "unknown",
@@ -471,6 +509,7 @@ export function projectRoute(r: NodeRouteView): Record<string, unknown> {
     ...(r.transport ? { transport: r.transport } : {}),
     ...(r.transportPort !== undefined ? { transportPort: r.transportPort } : {}),
     ...(r.transportConfig ? { transportConfig: r.transportConfig } : {}),
+    ...(r.wypieConfig ? { wypieConfig: r.wypieConfig } : {}),
     ...(r.telemetry !== undefined ? { telemetry: r.telemetry } : {}),
     bridgeName: nullable(r.bridgeName),
     bridgePublicIpv4: nullable(r.bridgePublicIpv4),
@@ -631,7 +670,19 @@ function describeRoute(route: NodeRouteView): string {
         ? "absent"
         : "unobserved";
   const transportTag =
-    route.transport === "wytunnel"
+    route.transport === "wypie"
+      ? (() => {
+          const tel = route.telemetry;
+          const portPart = route.transportPort ? `:${route.transportPort}` : "";
+          const slots =
+            tel?.citadelAlive !== undefined || tel?.workhorseAlive !== undefined
+              ? ` C${tel.citadelAlive ?? 0}/W${tel.workhorseAlive ?? 0}`
+              : "";
+          const weather = tel?.weatherMode ? ` ${tel.weatherMode}` : "";
+          const epoch = tel?.activeEpoch !== undefined ? ` E${tel.activeEpoch}` : "";
+          return `wypie${portPart}${slots}${weather}${epoch}`;
+        })()
+      : route.transport === "wytunnel"
       ? (() => {
           const tel = route.telemetry;
           const cfg = route.transportConfig;
@@ -764,13 +815,24 @@ function parseOnOffFlag(raw: string, flagName: string, usage: string): boolean {
 
 function parseTransportFlag(raw: string, flagName: string, usage: string): RouteTransport {
   const norm = raw.trim().toLowerCase();
-  if (norm === "frp_tcp" || norm === "wytunnel") return norm;
-  throw new Error(`--${flagName} expects frp_tcp or wytunnel, got "${raw}"\n${usage}`);
+  if (norm === "frp_tcp" || norm === "wytunnel" || norm === "wypie") return norm;
+  throw new Error(`--${flagName} expects frp_tcp, wytunnel, or wypie, got "${raw}"\n${usage}`);
 }
 
 const WYTUNNEL_VALUE_FLAGS = [
   "transport",
   "transport-port",
+  "enable-esp",
+  "enable-tcp2",
+  "tcp2-port-start",
+  "tcp2-port-end",
+  "citadel-slots",
+  "workhorse-slots",
+  "duty-quantum-bytes",
+  "ratchet-interval",
+  "canary",
+  "canary-interval",
+  "grant-pps",
   "connect-mode",
   "preferred-direction",
   "auto-failover-delay",
@@ -800,15 +862,32 @@ const WYTUNNEL_VALUE_FLAGS = [
   "cipher",
 ];
 
+type WypieConfigView = {
+  enableEsp?: boolean;
+  enableTcp2?: boolean;
+  tcp2PortStart?: number;
+  tcp2PortEnd?: number;
+  citadelSlots?: number;
+  workhorseSlots?: number;
+  dutyQuantumBytes?: number;
+  ratchetIntervalSecs?: number;
+  enableCanary?: boolean;
+  canaryIntervalMs?: number;
+  grantPps?: number;
+  nodeTargetIp?: string | null;
+};
+
 function parseWytunnelOptions(args: string[], usage: string): {
   transport?: RouteTransport;
   transportPort?: number;
   transportConfig?: WytunnelConfigView;
+  wypieConfig?: WypieConfigView;
 } {
   const out: {
     transport?: RouteTransport;
     transportPort?: number;
     transportConfig?: WytunnelConfigView;
+    wypieConfig?: WypieConfigView;
   } = {};
   const rawTransport = flagOf(args, "transport");
   if (rawTransport !== undefined) {
@@ -816,6 +895,29 @@ function parseWytunnelOptions(args: string[], usage: string): {
   }
   const transportPort = intFlag(args, "transport-port");
   if (transportPort !== undefined) out.transportPort = transportPort;
+  const wypieCfg: WypieConfigView = {};
+  const rawEnableEsp = flagOf(args, "enable-esp");
+  if (rawEnableEsp !== undefined) wypieCfg.enableEsp = parseOnOffFlag(rawEnableEsp, "enable-esp", usage);
+  const rawEnableTcp2 = flagOf(args, "enable-tcp2");
+  if (rawEnableTcp2 !== undefined) wypieCfg.enableTcp2 = parseOnOffFlag(rawEnableTcp2, "enable-tcp2", usage);
+  const tcp2PortStart = intFlag(args, "tcp2-port-start");
+  if (tcp2PortStart !== undefined) wypieCfg.tcp2PortStart = tcp2PortStart;
+  const tcp2PortEnd = intFlag(args, "tcp2-port-end");
+  if (tcp2PortEnd !== undefined) wypieCfg.tcp2PortEnd = tcp2PortEnd;
+  const citadelSlots = intFlag(args, "citadel-slots");
+  if (citadelSlots !== undefined) wypieCfg.citadelSlots = citadelSlots;
+  const workhorseSlots = intFlag(args, "workhorse-slots");
+  if (workhorseSlots !== undefined) wypieCfg.workhorseSlots = workhorseSlots;
+  const dutyQuantumBytes = intFlag(args, "duty-quantum-bytes");
+  if (dutyQuantumBytes !== undefined) wypieCfg.dutyQuantumBytes = dutyQuantumBytes;
+  const ratchetInterval = intFlag(args, "ratchet-interval");
+  if (ratchetInterval !== undefined) wypieCfg.ratchetIntervalSecs = ratchetInterval;
+  const rawCanary = flagOf(args, "canary");
+  if (rawCanary !== undefined) wypieCfg.enableCanary = parseOnOffFlag(rawCanary, "canary", usage);
+  const canaryInterval = intFlag(args, "canary-interval");
+  if (canaryInterval !== undefined) wypieCfg.canaryIntervalMs = canaryInterval;
+  const grantPps = intFlag(args, "grant-pps");
+  if (grantPps !== undefined) wypieCfg.grantPps = grantPps;
   const cfg: WytunnelConfigView = {};
   const rawConnectMode = flagOf(args, "connect-mode");
   if (rawConnectMode !== undefined) {
@@ -970,12 +1072,28 @@ function parseWytunnelOptions(args: string[], usage: string): {
     cfg.cipher = norm;
   }
   if (Object.keys(cfg).length > 0) out.transportConfig = cfg;
+  if (Object.keys(wypieCfg).length > 0) {
+    if (out.transport === "wypie" && cfg.nodeTargetIp !== undefined) {
+      wypieCfg.nodeTargetIp = cfg.nodeTargetIp;
+    }
+    out.wypieConfig = wypieCfg;
+  }
   return out;
 }
 
 function printRouteSetupCommands(route: NodeRouteView): void {
   const setup = projectSetup(route.setupCommands);
   if (!setup) return;
+  if (route.transport === "wypie") {
+    console.log("setup commands (WyPie):");
+    if (setup.dryRun) console.log(`  node dry-run:   ${setup.dryRun}`);
+    if (setup.install) console.log(`  node install:   ${setup.install}`);
+    if (setup.bridgeDryRun) console.log(`  bridge dry-run: ${setup.bridgeDryRun}`);
+    if (setup.bridgeInstall) console.log(`  bridge install: ${setup.bridgeInstall}`);
+    if (setup.disableFrpc) console.log(`  disable frpc:   ${setup.disableFrpc}`);
+    if (setup.disableFrps) console.log(`  disable frps:   ${setup.disableFrps}`);
+    return;
+  }
   if (route.transport === "wytunnel") {
     console.log("setup commands (WyTunnel):");
     if (setup.dryRun) console.log(`  node dry-run:   ${setup.dryRun}`);
@@ -1456,7 +1574,7 @@ export async function cmdBridgeRoutePrepare(api: BridgeApi, args: string[]): Pro
   console.log(
     `  transport ${route.transport ?? "frp_tcp"}${route.transportPort ? ` (port ${route.transportPort})` : ""}`,
   );
-  if (route.transport !== "wytunnel") {
+  if (route.transport !== "wytunnel" && route.transport !== "wypie") {
     console.log(`  proxy name ${show(route.frpProxyName)}`);
   }
   console.log(`  state ${route.state}`);
@@ -1537,8 +1655,9 @@ export async function cmdBridgeRouteTransport(api: BridgeApi, args: string[]): P
   let applyResult: ApplyRouteTransportResultView | undefined;
   if (apply) {
     const applyBody: Record<string, unknown> = { mode: "apply" };
-    if (wt.transportConfig?.nodeTargetIp) {
-      applyBody.nodeTargetIp = wt.transportConfig.nodeTargetIp;
+    const nodeTargetIp = wt.wypieConfig?.nodeTargetIp ?? wt.transportConfig?.nodeTargetIp;
+    if (nodeTargetIp) {
+      applyBody.nodeTargetIp = nodeTargetIp;
     }
     applyResult = await api<ApplyRouteTransportResultView>(
       `/api/admin/vpn-bridge-routes/${routeId}/transport/apply`,
@@ -1889,12 +2008,12 @@ export const BRIDGE_USAGE_LINES = `  infrastructure [--json]                 Lis
   bridges [--json]                        List AWG 3.1 bridges: management state, ports
                                           held/total, route count
   bridge-add --name= --ipv4= [--control-port=7000] [--udp-start=41000]
-             [--udp-end=41031] [--default-transport=frp_tcp|wytunnel]
+             [--udp-end=41031] [--default-transport=frp_tcp|wytunnel|wypie]
              [--frps=on|off] --confirm    Register a bridge (metadata only; nothing is
                                           installed on the host)
   bridge-update <bridge-id> [--name=<name>] [--panel-dns=<host|none>]
                 [--panel-door-mode=direct|tunnel|auto] [--panel-door-port=<1024..65535>]
-                [--reachability=on|off] [--default-transport=frp_tcp|wytunnel]
+                [--reachability=on|off] [--default-transport=frp_tcp|wytunnel|wypie]
                 [--frps=on|off]           Rename a bridge, configure panelDnsHostname,
                                           panel door mode, default transport, frps, or alerts
   bridge-enroll <bridge-id> --api-url=<url> --api-key-file=<path|-> --confirm
@@ -1915,13 +2034,13 @@ export const BRIDGE_USAGE_LINES = `  infrastructure [--json]                 Lis
   bridge-routes <node-id> [--json]        A node's endpoint: Direct or active route, revision,
                                           drafts, retiring ports, verification state
   bridge-route-prepare <node-id> <bridge-id> [--port=<udp>]
-                       [--transport=frp_tcp|wytunnel] [--pool-size=10]
+                       [--transport=frp_tcp|wytunnel|wypie] [--pool-size=10]
                        [--pool-rotate-interval=2700] [--fec=K:M|off]
                        [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>]
                        [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>]
                        [--handshake-data=<base64|clear>] --confirm
                                           Reserve a bridge UDP port for a node
-  bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel]
+  bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel|wypie]
                          [--transport-port=<port>] [--connect-mode=forward|reverse|auto]
                          [--reverse-port=<port|auto>] [--preferred-direction=forward|reverse]
                          [--auto-failover-delay=<5..300>] [--auto-failback=on|off]
@@ -1931,8 +2050,13 @@ export const BRIDGE_USAGE_LINES = `  infrastructure [--json]                 Lis
                          [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>]
                          [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>]
                          [--handshake-data=<base64|clear>] [--ebpf=on|off]
+                         [--enable-esp=on|off] [--enable-tcp2=on|off]
+                         [--tcp2-port-start=<port>] [--tcp2-port-end=<port>]
+                         [--citadel-slots=<n>] [--workhorse-slots=<n>]
+                         [--duty-quantum-bytes=<bytes>] [--ratchet-interval=<sec>]
+                         [--canary=on|off] [--canary-interval=<ms>] [--grant-pps=<pps>]
                          [--node-target-ip=<ipv4|clear>] [--apply] --confirm
-                                          Switch route transport, tune WyTunnel pool/rotation,
+                                          Switch route transport, tune WyTunnel/WyPie options,
                                           and optionally apply live takeover on node + bridge
   bridge-route-apply <route-id> [--stop] [--node-target-ip=<ipv4>] [--json]
                                           Apply saved route transport live on node + bridge

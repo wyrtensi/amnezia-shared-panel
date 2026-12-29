@@ -119,7 +119,9 @@ const trackRouteIncident = async (
     const transportDownText =
       route.transport === "wytunnel"
         ? "wytunnel не подключён к мосту"
-        : "frpc не подключён к мосту";
+        : route.transport === "wypie"
+          ? "wypie не подключён к мосту"
+          : "frpc не подключён к мосту";
     await queuePollAlert(tx, "route", `${bridge.id}:${route.id}`, route.alertedAt ?? at, notice,
       notice === "down"
         ? `${label} недоступен: ${transportDownText}` + alertSince(state.failingSince ?? at, timeZone)
@@ -260,21 +262,29 @@ export const applyBridgePollResult = async (
   const byName = new Map(outcome.proxies.map((proxy) => [proxy.proxyId, proxy]));
   const unreadable = new Set(outcome.unreadableProxyIds);
   const unreadableWytunnel = new Set(outcome.unreadableWytunnelRouteIds ?? []);
+  const unreadableWypie = new Set(outcome.unreadableWypieRouteIds ?? []);
   const wytunnelByRoute =
     outcome.wytunnelInstances !== undefined
       ? new Map(outcome.wytunnelInstances.map((inst) => [inst.routeId, inst]))
       : null;
+  const wypieByRoute =
+    outcome.wypieInstances !== undefined
+      ? new Map(outcome.wypieInstances.map((inst) => [inst.routeId, inst]))
+      : null;
   let portMismatch = false;
   for (const route of routes) {
-    if (route.transport === "wytunnel") {
-      // An older bridge-agent without wytunnel.v1 (or missing /run/amnezia-wytunnel)
-      // omits `wytunnel`, and malformed entries appear in unreadableWytunnel; leave
+    if (route.transport === "wytunnel" || route.transport === "wypie") {
+      const isWypie = route.transport === "wypie";
+      const byRoute = isWypie ? wypieByRoute : wytunnelByRoute;
+      const unreadableSet = isWypie ? unreadableWypie : unreadableWytunnel;
+      // An older bridge-agent without wytunnel.v1/wypie.v1 (or missing run dir)
+      // omits the array, and malformed entries appear in unreadableSet; leave
       // observedAt behind the bridge poll so routes read Unknown instead of offline.
-      if (wytunnelByRoute === null || unreadableWytunnel.has(route.id)) {
+      if (byRoute === null || unreadableSet.has(route.id)) {
         await interruptPendingRouteStreak(tx, write.bridgeId, route.id);
         continue;
       }
-      const inst = wytunnelByRoute.get(route.id);
+      const inst = byRoute.get(route.id);
       if (inst && inst.remotePort !== null && inst.remotePort !== undefined && inst.remotePort !== route.publicUdpPort) {
         portMismatch = true;
       }

@@ -894,6 +894,7 @@ function CurrentAssignment({
                     transport: active.transport,
                     transportPort: active.transportPort,
                     transportConfig: active.transportConfig,
+                    wypieConfig: active.wypieConfig,
                     label: `${active.bridgeName} :${active.publicUdpPort}`,
                   })
                 }
@@ -1086,6 +1087,7 @@ function PrepareForm({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="wypie">{t("bridge.transport.wypie")}</SelectItem>
                     <SelectItem value="wytunnel">{t("bridge.transport.wytunnel")}</SelectItem>
                     <SelectItem value="frp_tcp">{t("bridge.transport.frp_tcp")}</SelectItem>
                   </SelectContent>

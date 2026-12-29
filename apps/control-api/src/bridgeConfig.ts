@@ -3,6 +3,8 @@ import {
   parseBridgeJobsEnabled,
   parseBridgeManagementHosts,
   parseBridgeObservationStaleMs,
+  parseWypieReleaseRepo,
+  parseWypieReleaseVersion,
   parseWytunnelReleaseRepo,
   parseWytunnelReleaseVersion,
 } from "@amnezia/contracts";
@@ -35,6 +37,12 @@ export type BridgeConfig = {
   wytunnelReleaseRepo: string;
   /** Optional `WYTUNNEL_RELEASE_VERSION` pin (`vX.Y.Z`); when unset, Control API tracks latest GitHub Release. */
   wytunnelReleaseVersion: string | undefined;
+  /** `WYPIE_RELEASE_REPO` (`<owner>/<repo>`, defaults to `wyrtensi/wypie`). */
+  wypieReleaseRepo: string;
+  /** Optional `WYPIE_RELEASE_VERSION` pin (`vX.Y.Z`). */
+  wypieReleaseVersion: string | undefined;
+  /** Optional read-only GitHub token for private `wyrtensi/wypie` release discovery. */
+  wypieGithubToken: string | undefined;
 };
 
 const agentImageRepositoryOf = (env: NodeJS.ProcessEnv): string | undefined => {
@@ -55,6 +63,9 @@ export const resolveBridgeConfig = (env: NodeJS.ProcessEnv): BridgeConfig => ({
   agentImageRepository: agentImageRepositoryOf(env),
   wytunnelReleaseRepo: parseWytunnelReleaseRepo(env.WYTUNNEL_RELEASE_REPO),
   wytunnelReleaseVersion: parseWytunnelReleaseVersion(env.WYTUNNEL_RELEASE_VERSION),
+  wypieReleaseRepo: parseWypieReleaseRepo(env.WYPIE_RELEASE_REPO),
+  wypieReleaseVersion: parseWypieReleaseVersion(env.WYPIE_RELEASE_VERSION),
+  wypieGithubToken: env.WYPIE_GITHUB_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || undefined,
 });
 
 export const bridgeJobsDisabledError = (): ApiError =>

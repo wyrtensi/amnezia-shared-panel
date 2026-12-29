@@ -540,6 +540,13 @@
       "when": 1795400000015,
       "tag": "0076_wytunnel_transport_psk",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1795400000016,
+      "tag": "0077_bridge_wypie_transport",
+      "breakpoints": true
     }
   ]
 }

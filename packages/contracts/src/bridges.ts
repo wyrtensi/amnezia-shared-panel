@@ -77,9 +77,177 @@ export const BRIDGE_DEFAULT_CONTROL_TCP_PORT = 7000;
 export const BRIDGE_DEFAULT_UDP_PORT_START = 41000;
 export const BRIDGE_DEFAULT_UDP_PORT_END = 41031;
 
-export const BRIDGE_ROUTE_TRANSPORTS = ["frp_tcp", "wytunnel"] as const;
+export const BRIDGE_ROUTE_TRANSPORTS = ["frp_tcp", "wytunnel", "wypie"] as const;
 export const bridgeRouteTransportSchema = z.enum(BRIDGE_ROUTE_TRANSPORTS);
 export type BridgeRouteTransport = z.infer<typeof bridgeRouteTransportSchema>;
+
+export const BRIDGE_WYPIE_DEFAULT_PORT_BASE = 15100;
+export const WYPIE_DEFAULT_REPO = "wyrtensi/wypie";
+export const WYPIE_FALLBACK_TAG = "v1.0.0";
+export const WYPIE_CAPABILITY = "wypie.v1";
+export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START = 41100;
+export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END = 41131;
+export const BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS = 4;
+export const BRIDGE_WYPIE_DEFAULT_WORKHORSE_SLOTS = 16;
+export const BRIDGE_WYPIE_DEFAULT_DUTY_QUANTUM_BYTES = 4_194_304;
+export const BRIDGE_WYPIE_DEFAULT_RATCHET_INTERVAL_SEC = 600;
+export const BRIDGE_WYPIE_DEFAULT_CANARY_INTERVAL_MS = 1000;
+export const BRIDGE_WYPIE_DEFAULT_GRANT_PPS = 20_000;
+
+export const WYPIE_WEATHER_MODES = [
+  "Calm",
+  "Turbulent",
+  "SiegeLock",
+  "FailOpenHarvest",
+] as const;
+export const wypieWeatherModeSchema = z.enum(WYPIE_WEATHER_MODES);
+export type WypieWeatherMode = z.infer<typeof wypieWeatherModeSchema>;
+
+export const wypieCarrierWeightsSchema = z.object({
+  up: z.number().min(0).max(1),
+  down: z.number().min(0).max(1),
+});
+
+export const wypieCarriersSchema = z.object({
+  datagram: wypieCarrierWeightsSchema.optional(),
+  rawEsp: wypieCarrierWeightsSchema.optional(),
+  statefulTcpV2: wypieCarrierWeightsSchema.optional(),
+});
+export type WypieCarriers = z.infer<typeof wypieCarriersSchema>;
+
+const WYPIE_RELEASE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const WYPIE_RELEASE_VERSION_RE = /^v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)$/;
+
+export const wypieReleaseAssetSchema = z.object({
+  name: z.string().min(1).max(200),
+  url: z.url(),
+  size: z.int().nonnegative(),
+  sha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
+});
+export type WypieReleaseAsset = z.infer<typeof wypieReleaseAssetSchema>;
+
+export const wypieReleaseSchema = z.object({
+  repository: z.string().min(1).max(200),
+  tag: z.string().min(1).max(64),
+  version: z.string().min(1).max(64),
+  htmlUrl: z.url(),
+  publishedAt: z.string().nullable(),
+  source: z.enum(["github", "pinned_env", "fallback"]),
+  isPrivate: z.boolean().optional(),
+  assets: z.object({
+    amd64: wypieReleaseAssetSchema.nullable(),
+    arm64: wypieReleaseAssetSchema.nullable(),
+  }),
+});
+export type WypieRelease = z.infer<typeof wypieReleaseSchema>;
+
+/** Parse `WYPIE_RELEASE_REPO` (`<owner>/<repo>`); defaults to `wyrtensi/wypie`. */
+export const parseWypieReleaseRepo = (raw: string | undefined): string => {
+  const trimmed = raw?.trim() ?? "";
+  return WYPIE_RELEASE_REPO_RE.test(trimmed) ? trimmed : WYPIE_DEFAULT_REPO;
+};
+
+/** Parse `WYPIE_RELEASE_VERSION` (normalizing a `v` prefix); undefined when unset/invalid. */
+export const parseWypieReleaseVersion = (raw: string | undefined): string | undefined => {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return undefined;
+  const match = WYPIE_RELEASE_VERSION_RE.exec(trimmed);
+  return match ? `v${match[1]}` : undefined;
+};
+
+const wypieTransportConfigFields = {
+  /** Enable RawEsp (IP protocol 50) secondary carrier. */
+  enableEsp: z.boolean(),
+  /** Enable Zero-TUN StatefulTcpV2 (SOCK_RAW TCP + cBPF) secondary carrier. */
+  enableTcp2: z.boolean(),
+  /** Start of dedicated StatefulTcpV2 port range. */
+  tcp2PortStart: z.int().min(1).max(65_500),
+  /** End of dedicated StatefulTcpV2 port range. */
+  tcp2PortEnd: z.int().min(1).max(65_535),
+  /** Number of Citadel Ember slots (`1..=8`). */
+  citadelSlots: z.int().min(1).max(8),
+  /** Number of Workhorse Ember slots (`1..=24`). */
+  workhorseSlots: z.int().min(1).max(24),
+  /** Workhorse duty quantum bytes before CryoStasis cooling. */
+  dutyQuantumBytes: z.int().min(16_384).max(67_108_864),
+  /** Seconds between hitless in-band DH ratchets (`0` disables). */
+  ratchetIntervalSecs: z.int().min(0).max(86_400),
+  /** Enable SiegeLock Canary probing and Fail-Open SeedCoord harvesting. */
+  enableCanary: z.boolean(),
+  /** Canary probe interval in milliseconds (`200..=60000`). */
+  canaryIntervalMs: z.int().min(200).max(60_000),
+  /** Advertised inbound rate ceiling in packets per second. */
+  grantPps: z.int().min(100).max(655_350),
+  /** Optional node public IPv4 override for bridge -> node traffic. */
+  nodeTargetIp: publicIpv4Schema.nullable().optional(),
+};
+
+export const wypieTransportConfigBaseSchema = z.object({
+  ...wypieTransportConfigFields,
+  enableEsp: wypieTransportConfigFields.enableEsp.default(false),
+  enableTcp2: wypieTransportConfigFields.enableTcp2.default(false),
+  tcp2PortStart: wypieTransportConfigFields.tcp2PortStart.default(
+    BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START,
+  ),
+  tcp2PortEnd: wypieTransportConfigFields.tcp2PortEnd.default(
+    BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END,
+  ),
+  citadelSlots: wypieTransportConfigFields.citadelSlots.default(
+    BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS,
+  ),
+  workhorseSlots: wypieTransportConfigFields.workhorseSlots.default(
+    BRIDGE_WYPIE_DEFAULT_WORKHORSE_SLOTS,
+  ),
+  dutyQuantumBytes: wypieTransportConfigFields.dutyQuantumBytes.default(
+    BRIDGE_WYPIE_DEFAULT_DUTY_QUANTUM_BYTES,
+  ),
+  ratchetIntervalSecs: wypieTransportConfigFields.ratchetIntervalSecs.default(
+    BRIDGE_WYPIE_DEFAULT_RATCHET_INTERVAL_SEC,
+  ),
+  enableCanary: wypieTransportConfigFields.enableCanary.default(true),
+  canaryIntervalMs: wypieTransportConfigFields.canaryIntervalMs.default(
+    BRIDGE_WYPIE_DEFAULT_CANARY_INTERVAL_MS,
+  ),
+  grantPps: wypieTransportConfigFields.grantPps.default(BRIDGE_WYPIE_DEFAULT_GRANT_PPS),
+});
+
+export const wypieTransportConfigPatchSchema = z
+  .object(wypieTransportConfigFields)
+  .partial();
+
+export const wypieTransportConfigSchema = wypieTransportConfigBaseSchema.superRefine(
+  (value, ctx) => {
+    if (value.tcp2PortStart > value.tcp2PortEnd) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tcp2PortEnd"],
+        message: "tcp2PortEnd must be greater than or equal to tcp2PortStart",
+      });
+    }
+  },
+);
+export type WypieTransportConfig = z.infer<typeof wypieTransportConfigSchema>;
+
+export const DEFAULT_WYPIE_TRANSPORT_CONFIG: WypieTransportConfig =
+  wypieTransportConfigSchema.parse({});
+
+export const normalizeWypieTransportConfig = (input: unknown): WypieTransportConfig => {
+  const parsed = wypieTransportConfigSchema.safeParse(input ?? {});
+  return parsed.success ? parsed.data : { ...DEFAULT_WYPIE_TRANSPORT_CONFIG };
+};
+
+export const deriveWypieTransportPort = (
+  publicUdpPort: number,
+  udpPortStart: number = BRIDGE_DEFAULT_UDP_PORT_START,
+): number => {
+  const rawSlot = Math.max(0, publicUdpPort - udpPortStart);
+  const slot = rawSlot <= 250 ? rawSlot : publicUdpPort % 250;
+  const candidate = BRIDGE_WYPIE_DEFAULT_PORT_BASE + slot;
+  return candidate <= 65_535 ? candidate : BRIDGE_WYPIE_DEFAULT_PORT_BASE + (slot % 250);
+};
 
 export const BRIDGE_WYTUNNEL_DEFAULT_PORT_BASE = 14100;
 export const BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE = 10;
@@ -148,6 +316,11 @@ const parseSemver = (raw: string | null | undefined): ParsedSemver | null => {
 };
 
 /** Strictly true when `installedVersion` is older than `targetVersion`. */
+export const isWypieVersionOutdated = (
+  installedVersion: string | null | undefined,
+  targetVersion: string | null | undefined,
+): boolean => isWytunnelVersionOutdated(installedVersion, targetVersion);
+
 export const isWytunnelVersionOutdated = (
   installedVersion: string | null | undefined,
   targetVersion: string | null | undefined,
@@ -506,7 +679,19 @@ export const deriveWytunnelTransportPort = (
 
 export const bridgeRouteTelemetrySchema = z.object({
   version: z.string().max(64).nullable().optional(),
-  mode: z.enum(["direct", "pool"]).optional(),
+  mode: z.enum(["direct", "pool", "udp_relay", "fabric"]).optional(),
+  handshakeComplete: z.boolean().optional(),
+  weatherMode: wypieWeatherModeSchema.optional(),
+  citadelAlive: z.int().nonnegative().optional(),
+  workhorseAlive: z.int().nonnegative().optional(),
+  quarantinedSlots: z.int().nonnegative().optional(),
+  activeEpoch: z.int().nonnegative().optional(),
+  ratchetCount: z.int().nonnegative().optional(),
+  gf256Recoveries: z.int().nonnegative().optional(),
+  chiralShifts: z.int().nonnegative().optional(),
+  seedCoordCount: z.int().nonnegative().optional(),
+  silentDrops: z.int().nonnegative().optional(),
+  carriers: wypieCarriersSchema.optional(),
   connectMode: wytunnelConnectModeSchema.optional(),
   activeDirection: wytunnelActiveDirectionSchema.optional(),
   ebpfMode: z.enum(["nic", "userspace_fallback"]).optional(),
@@ -718,6 +903,7 @@ export const bridgeRouteSchema = z.object({
   transport: bridgeRouteTransportSchema.default("frp_tcp"),
   transportPort: portSchema.nullable().default(null),
   transportConfig: wytunnelTransportConfigSchema.optional(),
+  wypieConfig: wypieTransportConfigSchema.optional(),
   telemetry: bridgeRouteTelemetrySchema.nullable().optional(),
   frpProxyName: z.string(),
   observedOnline: z.boolean().nullable(),
@@ -803,6 +989,7 @@ export const bridgeRouteSummarySchema = z.object({
   transport: bridgeRouteTransportSchema.default("frp_tcp"),
   transportPort: portSchema.nullable().optional(),
   transportConfig: wytunnelTransportConfigSchema.optional(),
+  wypieConfig: wypieTransportConfigSchema.optional(),
   telemetry: bridgeRouteTelemetrySchema.nullable().optional(),
   registration: bridgeRouteRegistrationSchema,
   verification: bridgeRouteVerificationSchema,
@@ -1032,6 +1219,7 @@ export const prepareBridgeRouteRequestSchema = z.object({
   transport: bridgeRouteTransportSchema.optional(),
   transportPort: portSchema.optional(),
   transportConfig: wytunnelTransportConfigPatchSchema.optional(),
+  wypieConfig: wypieTransportConfigPatchSchema.optional(),
 });
 
 export const updateBridgeRouteTransportRequestSchema = z
@@ -1039,12 +1227,14 @@ export const updateBridgeRouteTransportRequestSchema = z
     transport: bridgeRouteTransportSchema.optional(),
     transportPort: portSchema.nullable().optional(),
     transportConfig: wytunnelTransportConfigPatchSchema.optional(),
+    wypieConfig: wypieTransportConfigPatchSchema.optional(),
   })
   .refine(
     (value) =>
       value.transport !== undefined ||
       value.transportPort !== undefined ||
-      value.transportConfig !== undefined,
+      value.transportConfig !== undefined ||
+      value.wypieConfig !== undefined,
     { message: "At least one transport field is required" },
   );
 export type UpdateBridgeRouteTransportRequest = z.infer<

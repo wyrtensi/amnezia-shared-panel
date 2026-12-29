@@ -182,13 +182,13 @@ components:
       required: [operationId, action]
       properties:
         operationId: { type: string, format: uuid }
-        action: { type: string, enum: [stage_wytunnel, apply_wytunnel, stop_wytunnel, set_frps] }
+        action: { type: string, enum: [stage_wytunnel, apply_wytunnel, stop_wytunnel, stage_wypie, apply_wypie, stop_wypie, set_frps] }
     TransportStatus:
       type: object
       required: [operationId, state]
       properties:
         operationId: { type: string, format: uuid }
-        action: { type: string, enum: [stage_wytunnel, apply_wytunnel, stop_wytunnel, set_frps] }
+        action: { type: string, enum: [stage_wytunnel, apply_wytunnel, stop_wytunnel, stage_wypie, apply_wypie, stop_wypie, set_frps] }
         state: { type: string, enum: [queued, running, succeeded, failed] }
         ok: { type: boolean }
         message: { type: string, maxLength: 500 }
@@ -269,6 +269,9 @@ components:
         wytunnel:
           type: array
           description: Observed WyTunnel client instances discovered on /run/amnezia-wytunnel.
+        wypie:
+          type: array
+          description: Observed WyPie bridge relay instances discovered on /run/amnezia-wypie.
           items:
             type: object
             required: [routeId, remotePort, online, registrationMarker]

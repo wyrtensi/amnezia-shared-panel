@@ -7,15 +7,19 @@ import {
   bridgeFrpProxyName,
   bridgeProbeLevelsSchema,
   bridgeRouteTelemetrySchema,
+  deriveWypieTransportPort,
   deriveWytunnelTransportPort,
   nodeServedProtocols,
+  normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
   probeCapabilityInputOf,
   probeLevelsSchema,
   probeSupportsBridgeMeasurement,
+  wypieTransportConfigSchema,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresPsk,
   wytunnelTransportConfigSchema,
+  type WypieRelease,
   type BridgeRouteCandidateCheckPayload,
   type ProbeCapabilityInput,
   type VerifyBridgeRouteRequest,
@@ -139,6 +143,7 @@ export type BridgeRepositoryOptions = {
   ) => Promise<BridgePanelDnsStatus | undefined>;
   /** Optional resolver supplying the current WyTunnel release repo + tag for setup commands. */
   wytunnelRelease?: () => Promise<WytunnelRelease>;
+  wypieRelease?: () => Promise<WypieRelease>;
 };
 
 /** A held route as the test-config preview needs it. */
@@ -199,6 +204,18 @@ const parseValidatedWytunnelConfig = (candidate: unknown) => {
   return parsed.data;
 };
 
+const parseValidatedWypieConfig = (candidate: unknown) => {
+  const parsed = wypieTransportConfigSchema.safeParse(candidate ?? {});
+  if (!parsed.success) {
+    throw new ApiError(
+      400,
+      parsed.error.issues[0]?.message ?? "Invalid WyPie transport configuration",
+      "INVALID_WYPIE_CONFIG",
+    );
+  }
+  return parsed.data;
+};
+
 /**
  * The PG error behind a drizzle error, when it is one. drizzle wraps the
  * driver's error, so the SQLSTATE and constraint are on `cause`.
@@ -252,6 +269,12 @@ export const mapBridgeConstraintError = (error: unknown): unknown => {
           "This node already uses that WyTunnel TCP transport port on another bridge",
           "BRIDGE_WYTUNNEL_PORT_TAKEN",
         );
+      case "vpn_bridge_routes_node_wypie_port_unique":
+        return new ApiError(
+          409,
+          "This node already uses that WyPie UDP transport port on another bridge",
+          "BRIDGE_WYPIE_PORT_TAKEN",
+        );
       case "vpn_bridge_routes_bridge_reverse_port_uidx":
         return new ApiError(
           409,
@@ -297,11 +320,16 @@ const toNodeRoute = (
   awgPath: AwgPathEvidence,
   nodePublicIp: string | null = null,
   wytunnelRel?: WytunnelRelease | null,
+  wypieRel?: WypieRelease | null,
 ): NodeBridgeRoute => {
   const registration = routeRegistration(route, bridge, now, staleMs);
   const transportConfig =
     route.transport === "wytunnel"
       ? normalizeWytunnelTransportConfig(route.transportConfigJson)
+      : undefined;
+  const wypieConfig =
+    route.transport === "wypie"
+      ? normalizeWypieTransportConfig(route.transportConfigJson)
       : undefined;
   return {
     id: route.id,
@@ -312,6 +340,7 @@ const toNodeRoute = (
     transport: route.transport,
     transportPort: route.transportPort,
     ...(transportConfig ? { transportConfig } : {}),
+    ...(wypieConfig ? { wypieConfig } : {}),
     telemetry: parseRouteTelemetry(route.observedTelemetry),
     frpProxyName: route.frpProxyName,
     observedOnline: route.observedOnline,
@@ -345,9 +374,12 @@ const toNodeRoute = (
       transport: route.transport,
       transportPort: route.transportPort,
       transportConfig,
+      wypieConfig,
       bridgeFrpsEnabled: bridge.frpsEnabled,
       wytunnelRepo: wytunnelRel?.repository,
       wytunnelVersion: wytunnelRel?.tag,
+      wypieRepo: wypieRel?.repository,
+      wypieVersion: wypieRel?.tag,
     }),
   };
 };
@@ -478,6 +510,7 @@ export class PostgresBridgeRepository {
       keyring: options.keyring,
       managementHosts: options.managementHosts,
       wytunnelRelease: options.wytunnelRelease,
+      wypieRelease: options.wypieRelease,
       fetchImpl: options.bridgeAgentFetch,
     });
     this.checkPanelDns = options.checkPanelDns ?? createBridgePanelDnsChecker();
@@ -641,9 +674,14 @@ export class PostgresBridgeRepository {
       rows.filter(({ route }) => route.state === "active").map(({ route }) => route.nodeId),
     );
     const hasWytunnel = rows.some(({ route }) => route.transport === "wytunnel");
+    const hasWypie = rows.some(({ route }) => route.transport === "wypie");
     const wtRel =
       hasWytunnel && this.options.wytunnelRelease
         ? await this.options.wytunnelRelease()
+        : undefined;
+    const wpRel =
+      hasWypie && this.options.wypieRelease
+        ? await this.options.wypieRelease()
         : undefined;
     for (const { route, nodeName, nodePublicIp, nodePublicHost } of rows) {
       const bridge = bridgesById.get(route.bridgeId);
@@ -658,6 +696,10 @@ export class PostgresBridgeRepository {
         route.transport === "wytunnel"
           ? normalizeWytunnelTransportConfig(route.transportConfigJson)
           : undefined;
+      const wypieConfig =
+        route.transport === "wypie"
+          ? normalizeWypieTransportConfig(route.transportConfigJson)
+          : undefined;
       const list = byBridge.get(route.bridgeId) ?? [];
       list.push({
         id: route.id,
@@ -668,6 +710,7 @@ export class PostgresBridgeRepository {
         transport: route.transport,
         transportPort: route.transportPort,
         ...(transportConfig ? { transportConfig } : {}),
+        ...(wypieConfig ? { wypieConfig } : {}),
         telemetry: parseRouteTelemetry(route.observedTelemetry),
         registration,
         verification: routeVerification(
@@ -687,9 +730,12 @@ export class PostgresBridgeRepository {
           transport: route.transport,
           transportPort: route.transportPort,
           transportConfig,
+          wypieConfig,
           bridgeFrpsEnabled: bridge.frpsEnabled,
           wytunnelRepo: wtRel?.repository,
           wytunnelVersion: wtRel?.tag,
+          wypieRepo: wpRel?.repository,
+          wypieVersion: wpRel?.tag,
         }),
       });
       byBridge.set(route.bridgeId, list);
@@ -1249,9 +1295,14 @@ export class PostgresBridgeRepository {
       rows.filter(({ route }) => route.state === "active").map(({ route }) => route.nodeId),
     );
     const hasWytunnel = rows.some(({ route }) => route.transport === "wytunnel");
+    const hasWypie = rows.some(({ route }) => route.transport === "wypie");
     const wtRel =
       hasWytunnel && this.options.wytunnelRelease
         ? await this.options.wytunnelRelease()
+        : undefined;
+    const wpRel =
+      hasWypie && this.options.wypieRelease
+        ? await this.options.wypieRelease()
         : undefined;
     const now = new Date();
     return rows.map(({ route, bridge, nodePublicIp, nodePublicHost }) =>
@@ -1263,6 +1314,7 @@ export class PostgresBridgeRepository {
         awgPaths.get(route.nodeId) ?? UNKNOWN_AWG_PATH,
         nodePublicIp ?? nodePublicHost,
         wtRel,
+        wpRel,
       ),
     );
   };
@@ -1292,6 +1344,10 @@ export class PostgresBridgeRepository {
       row.route.transport === "wytunnel" && this.options.wytunnelRelease
         ? await this.options.wytunnelRelease()
         : undefined;
+    const wpRel =
+      row.route.transport === "wypie" && this.options.wypieRelease
+        ? await this.options.wypieRelease()
+        : undefined;
     return toNodeRoute(
       row.route,
       row.bridge,
@@ -1300,6 +1356,7 @@ export class PostgresBridgeRepository {
       awgPaths.get(row.route.nodeId) ?? UNKNOWN_AWG_PATH,
       row.nodePublicIp ?? row.nodePublicHost,
       wtRel,
+      wpRel,
     );
   };
 
@@ -1508,7 +1565,9 @@ export class PostgresBridgeRepository {
         const transportPort =
           transport === "wytunnel"
             ? (request.transportPort ?? deriveWytunnelTransportPort(port, bridge.udpPortStart))
-            : null;
+            : transport === "wypie"
+              ? (request.transportPort ?? deriveWypieTransportPort(port, bridge.udpPortStart))
+              : null;
         if (transport === "wytunnel" && transportPort !== null) {
           const [portConflict] = await tx
             .select({ id: vpnBridgeRoutes.id })
@@ -1529,11 +1588,35 @@ export class PostgresBridgeRepository {
             );
           }
         }
+        if (transport === "wypie" && transportPort !== null) {
+          const [portConflict] = await tx
+            .select({ id: vpnBridgeRoutes.id })
+            .from(vpnBridgeRoutes)
+            .where(
+              and(
+                eq(vpnBridgeRoutes.nodeId, nodeId),
+                eq(vpnBridgeRoutes.transport, "wypie"),
+                eq(vpnBridgeRoutes.transportPort, transportPort),
+              ),
+            )
+            .limit(1);
+          if (portConflict) {
+            throw new ApiError(
+              409,
+              `Node already uses WyPie UDP port ${transportPort} on another bridge; pass a custom --transport-port`,
+              "BRIDGE_WYPIE_PORT_TAKEN",
+            );
+          }
+        }
         const validatedConfig =
           transport === "wytunnel"
             ? parseValidatedWytunnelConfig(request.transportConfig)
             : null;
-        const transportConfigJson = validatedConfig ?? {};
+        const validatedWypieConfig =
+          transport === "wypie"
+            ? parseValidatedWypieConfig(request.wypieConfig)
+            : null;
+        const transportConfigJson = (validatedConfig ?? validatedWypieConfig ?? {}) as Record<string, unknown>;
         const reverseTransportPort =
           validatedConfig && wytunnelConfigNeedsReversePort(validatedConfig)
             ? (validatedConfig.reverseTransportPort ?? transportPort)
@@ -1570,7 +1653,8 @@ export class PostgresBridgeRepository {
           }
         }
         const encryptedPsk =
-          validatedConfig && wytunnelConfigRequiresPsk(validatedConfig)
+          (validatedConfig && wytunnelConfigRequiresPsk(validatedConfig)) ||
+          transport === "wypie"
             ? encryptSecret(
                 randomBytes(32).toString("hex"),
                 this.options.keyring,
@@ -1666,9 +1750,15 @@ export class PostgresBridgeRepository {
             ? request.transportPort === null
               ? deriveWytunnelTransportPort(route.publicUdpPort, bridge.udpPortStart)
               : (request.transportPort ??
-                route.transportPort ??
+                (route.transport === "wytunnel" ? route.transportPort : null) ??
                 deriveWytunnelTransportPort(route.publicUdpPort, bridge.udpPortStart))
-            : null;
+            : nextTransport === "wypie"
+              ? request.transportPort === null
+                ? deriveWypieTransportPort(route.publicUdpPort, bridge.udpPortStart)
+                : (request.transportPort ??
+                  (route.transport === "wypie" ? route.transportPort : null) ??
+                  deriveWypieTransportPort(route.publicUdpPort, bridge.udpPortStart))
+              : null;
         if (nextTransport === "wytunnel" && nextTransportPort !== null) {
           const [portConflict] = await tx
             .select({ id: vpnBridgeRoutes.id })
@@ -1690,7 +1780,35 @@ export class PostgresBridgeRepository {
             );
           }
         }
-        const currentConfig = normalizeWytunnelTransportConfig(route.transportConfigJson);
+        if (nextTransport === "wypie" && nextTransportPort !== null) {
+          const [portConflict] = await tx
+            .select({ id: vpnBridgeRoutes.id })
+            .from(vpnBridgeRoutes)
+            .where(
+              and(
+                eq(vpnBridgeRoutes.nodeId, route.nodeId),
+                eq(vpnBridgeRoutes.transport, "wypie"),
+                eq(vpnBridgeRoutes.transportPort, nextTransportPort),
+                ne(vpnBridgeRoutes.id, routeId),
+              ),
+            )
+            .limit(1);
+          if (portConflict) {
+            throw new ApiError(
+              409,
+              `Node already uses WyPie UDP port ${nextTransportPort} on another bridge`,
+              "BRIDGE_WYPIE_PORT_TAKEN",
+            );
+          }
+        }
+        const currentConfig =
+          route.transport === "wytunnel"
+            ? normalizeWytunnelTransportConfig(route.transportConfigJson)
+            : {};
+        const currentWypieConfig =
+          route.transport === "wypie"
+            ? normalizeWypieTransportConfig(route.transportConfigJson)
+            : {};
         const validatedNextConfig =
           nextTransport === "wytunnel"
             ? parseValidatedWytunnelConfig({
@@ -1698,7 +1816,14 @@ export class PostgresBridgeRepository {
                 ...(request.transportConfig ?? {}),
               })
             : null;
-        const nextTransportConfig = validatedNextConfig ?? {};
+        const validatedNextWypieConfig =
+          nextTransport === "wypie"
+            ? parseValidatedWypieConfig({
+                ...currentWypieConfig,
+                ...(request.wypieConfig ?? {}),
+              })
+            : null;
+        const nextTransportConfig = (validatedNextConfig ?? validatedNextWypieConfig ?? {}) as Record<string, unknown>;
         const nextReverseTransportPort =
           validatedNextConfig && wytunnelConfigNeedsReversePort(validatedNextConfig)
             ? (validatedNextConfig.reverseTransportPort ?? nextTransportPort)
@@ -1739,8 +1864,8 @@ export class PostgresBridgeRepository {
         const transportChanged =
           transportTypeChanged || nextTransportPort !== route.transportPort;
         const needsNewPsk =
-          validatedNextConfig !== null &&
-          wytunnelConfigRequiresPsk(validatedNextConfig) &&
+          ((validatedNextConfig !== null && wytunnelConfigRequiresPsk(validatedNextConfig)) ||
+            nextTransport === "wypie") &&
           !route.transportPskCiphertext;
         const encryptedPsk = needsNewPsk
           ? encryptSecret(

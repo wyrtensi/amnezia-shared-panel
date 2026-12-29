@@ -5,6 +5,7 @@ import {
   STATUS_CAPABILITY,
   TRANSPORT_CAPABILITY,
   UPDATE_CAPABILITY,
+  WYPIE_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_CAPABILITY,
   WYTUNNEL_RAW_TRANSPORTS_CAPABILITY,
@@ -14,6 +15,7 @@ import {
   type IdentityResponse,
   type StatusError,
   type StatusResponse,
+  type WypieInstanceStatus,
   type WytunnelInstanceStatus,
 } from "./types.js";
 import type { UpdateSpool } from "./update.js";
@@ -35,11 +37,16 @@ export type AgentContext = {
   sampleFrpsTls?: () => Promise<FrpsTlsStatus>;
   sampleWytunnel?: () => Promise<WytunnelInstanceStatus[] | undefined>;
   hasWytunnelRunDir?: () => boolean;
+  sampleWypie?: () => Promise<WypieInstanceStatus[] | undefined>;
+  hasWypieRunDir?: () => boolean;
 };
 
 export const identity = (ctx: AgentContext): IdentityResponse => {
   const transportReady = Boolean(
     ctx.transport && (ctx.isTransportReady ? ctx.isTransportReady() : true),
+  );
+  const wypieDirReady = Boolean(
+    ctx.sampleWypie && (ctx.hasWypieRunDir ? ctx.hasWypieRunDir() : true),
   );
   return {
     bridgeId: ctx.bridgeId,
@@ -53,11 +60,13 @@ export const identity = (ctx: AgentContext): IdentityResponse => {
             TRANSPORT_CAPABILITY,
             WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
             WYTUNNEL_RAW_TRANSPORTS_CAPABILITY,
+            WYPIE_CAPABILITY,
           ]
         : []),
       ...(ctx.sampleWytunnel && (ctx.hasWytunnelRunDir ? ctx.hasWytunnelRunDir() : true)
         ? [WYTUNNEL_CAPABILITY]
         : []),
+      ...(!transportReady && wypieDirReady ? [WYPIE_CAPABILITY] : []),
     ],
   };
 };
@@ -74,12 +83,13 @@ const toError = (endpoint: string, error: unknown): StatusError =>
  * frps is intentionally disabled and reports `enabled: false` with zero errors.
  */
 export const status = async (ctx: AgentContext): Promise<StatusResponse> => {
-  const [server, proxies, host, tls, wytunnel] = await Promise.allSettled([
+  const [server, proxies, host, tls, wytunnel, wypie] = await Promise.allSettled([
     ctx.frps ? fetchServerInfo(ctx.frps) : Promise.resolve(null),
     ctx.frps ? fetchUdpProxies(ctx.frps) : Promise.resolve([]),
     ctx.sampleHostMetrics?.(),
     ctx.frps ? ctx.sampleFrpsTls?.() : Promise.resolve(undefined),
     ctx.sampleWytunnel?.(),
+    ctx.sampleWypie?.(),
   ]);
   const errors: StatusError[] = [];
   if (ctx.frps) {
@@ -111,6 +121,9 @@ export const status = async (ctx: AgentContext): Promise<StatusResponse> => {
     proxies: ctx.frps && info && proxies.status === "fulfilled" ? proxies.value : [],
     ...(wytunnel.status === "fulfilled" && wytunnel.value !== undefined
       ? { wytunnel: wytunnel.value }
+      : {}),
+    ...(wypie.status === "fulfilled" && wypie.value !== undefined
+      ? { wypie: wypie.value }
       : {}),
     errors: errors.slice(0, MAX_ERRORS),
   };

@@ -186,6 +186,9 @@ export type CapacityStatus = {
 export type NodeTransportAction =
   | "download_wytunnel"
   | "stage_wytunnel"
+  | "download_wypie"
+  | "stage_wypie"
+  | "stop_wypie"
   | "stop_frpc"
   | "start_frpc"
   | "stop_wytunnel"
@@ -235,6 +238,18 @@ export type NodeTransportRequestPayload = {
   version?: string;
   repo?: string;
   removeWytunnel?: boolean;
+  removeWypie?: boolean;
+  enableEsp?: boolean;
+  enableTcp2?: boolean;
+  tcp2PortStart?: number;
+  tcp2PortEnd?: number;
+  citadelSlots?: number;
+  workhorseSlots?: number;
+  dutyQuantumBytes?: number;
+  ratchetIntervalSecs?: number;
+  enableCanary?: boolean;
+  canaryIntervalMs?: number;
+  grantPps?: number;
 };
 
 export type NodeTransportStatus = {

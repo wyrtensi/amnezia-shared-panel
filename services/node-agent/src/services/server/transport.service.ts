@@ -35,11 +35,15 @@ const WIRE_TRANSPORTS = new Set(["faketcp", "esp", "l2tpv3"]);
 const NODE_TRANSPORT_CAPABILITIES = [
   "wytunnel.bidirectional.v1",
   "wytunnel.raw_transports.v1",
+  "wypie.v1",
 ] as const;
 
 const VALID_ACTIONS = new Set<NodeTransportAction>([
   "download_wytunnel",
   "stage_wytunnel",
+  "download_wypie",
+  "stage_wypie",
+  "stop_wypie",
   "stop_frpc",
   "start_frpc",
   "stop_wytunnel",
@@ -197,8 +201,50 @@ export class TransportService {
       throw invalid();
     }
 
-    if (payload.action === "download_wytunnel") {
+    if (payload.action === "download_wytunnel" || payload.action === "download_wypie") {
       if (!payload.version || !VERSION_RE.test(payload.version)) {
+        throw invalid();
+      }
+      if (payload.repo !== undefined && !REPO_RE.test(payload.repo)) {
+        throw invalid();
+      }
+      return;
+    }
+
+    if (payload.action === "stage_wypie") {
+      if (
+        !isIpv4(payload.bridgeIp) ||
+        !isPort(payload.transportPort) ||
+        (payload.remotePort !== undefined && !isPort(payload.remotePort)) ||
+        !payload.psk ||
+        !PSK_RE.test(payload.psk)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.tcp2PortStart !== undefined &&
+        (!Number.isInteger(payload.tcp2PortStart) ||
+          payload.tcp2PortStart < 1 ||
+          payload.tcp2PortStart > 65_500)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.tcp2PortEnd !== undefined &&
+        (!Number.isInteger(payload.tcp2PortEnd) ||
+          payload.tcp2PortEnd < 1 ||
+          payload.tcp2PortEnd > 65_535)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.tcp2PortStart !== undefined &&
+        payload.tcp2PortEnd !== undefined &&
+        payload.tcp2PortStart > payload.tcp2PortEnd
+      ) {
+        throw invalid();
+      }
+      if (payload.version !== undefined && !VERSION_RE.test(payload.version)) {
         throw invalid();
       }
       if (payload.repo !== undefined && !REPO_RE.test(payload.repo)) {

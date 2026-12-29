@@ -80,6 +80,7 @@ import type {
   UpdateBridgeRequest,
   UpdateBridgeRouteTransportRequest,
   UpdateNodeIpv6RejectStubRequest,
+  WypieRelease,
   WytunnelRelease,
 } from "@amnezia/contracts";
 import {
@@ -745,6 +746,7 @@ export type PostgresRepositoryOptions = {
   bridgeAgentTimeoutMs?: number;
   /** Optional resolver supplying the current WyTunnel release repo + tag for setup commands. */
   wytunnelRelease?: () => Promise<WytunnelRelease>;
+  wypieRelease?: () => Promise<WypieRelease>;
 };
 
 const BIGINT_METRIC_FIELDS = [
@@ -830,6 +832,7 @@ export class PostgresControlRepository implements ControlRepository {
       bridgeAgentFetch: options.bridgeAgentFetch,
       bridgeAgentTimeoutMs: options.bridgeAgentTimeoutMs,
       wytunnelRelease: options.wytunnelRelease,
+      wypieRelease: options.wypieRelease,
     });
   }
 

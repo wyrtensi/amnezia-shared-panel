@@ -33,6 +33,8 @@ import {
   BRIDGE_REGISTRATION_MARKER_HEADER,
   bridgeTestConfigQuerySchema,
   encodeRegistrationMarkerHeader,
+  parseWypieReleaseRepo,
+  parseWypieReleaseVersion,
   parseWytunnelReleaseRepo,
   parseWytunnelReleaseVersion,
   requestBridgeAgentUpdateSchema,
@@ -61,6 +63,10 @@ import {
   createClientReleaseResolver,
   type ClientReleaseResolver,
 } from "./clientReleases.js";
+import {
+  createWypieReleaseResolver,
+  type WypieReleaseResolver,
+} from "./wypieReleases.js";
 import {
   createWytunnelReleaseResolver,
   type WytunnelReleaseResolver,
@@ -113,6 +119,7 @@ export type BuildAppOptions = {
    * commands and update badges. Injectable for tests.
    */
   wytunnelReleaseResolver?: WytunnelReleaseResolver;
+  wypieReleaseResolver?: WypieReleaseResolver;
 };
 
 const idParamsSchema = z.object({ id: z.uuid() });
@@ -179,6 +186,7 @@ export const buildApp = async ({
   updateController,
   clientReleaseResolver,
   wytunnelReleaseResolver,
+  wypieReleaseResolver,
 }: BuildAppOptions) => {
   // `loggerInstance` and `logger` are mutually exclusive in Fastify 5, so an
   // injected logger replaces the flag rather than sitting beside it.
@@ -203,6 +211,13 @@ export const buildApp = async ({
       repository: parseWytunnelReleaseRepo(process.env.WYTUNNEL_RELEASE_REPO),
       pinnedVersion: parseWytunnelReleaseVersion(process.env.WYTUNNEL_RELEASE_VERSION),
       githubToken: process.env.GITHUB_TOKEN,
+    });
+  const wypieReleases =
+    wypieReleaseResolver ??
+    createWypieReleaseResolver({
+      repository: parseWypieReleaseRepo(process.env.WYPIE_RELEASE_REPO),
+      pinnedVersion: parseWypieReleaseVersion(process.env.WYPIE_RELEASE_VERSION),
+      githubToken: process.env.WYPIE_GITHUB_TOKEN?.trim() || process.env.GITHUB_TOKEN,
     });
 
   await app.register(helmet, { contentSecurityPolicy: false });
@@ -487,6 +502,14 @@ export const buildApp = async ({
   app.post("/api/admin/wytunnel/release/refresh", async (request) => {
     adminFor(request);
     return wytunnelReleases.refresh();
+  });
+  app.get("/api/admin/wypie/release", async (request) => {
+    adminFor(request);
+    return wypieReleases.get();
+  });
+  app.post("/api/admin/wypie/release/refresh", async (request) => {
+    adminFor(request);
+    return wypieReleases.refresh();
   });
   app.get("/api/admin/overview", async (request) =>
     service.getAdminOverview(adminFor(request)),

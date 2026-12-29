@@ -174,10 +174,68 @@ export const setFrpsSchema = z
   })
   .strict();
 
+export const stageWypieSchema = z
+  .object({
+    operationId: z.string().regex(UUID),
+    action: z.literal("stage_wypie"),
+    version: z.string().regex(VERSION_TAG),
+    repo: z.string().regex(REPO).optional(),
+  })
+  .strict();
+
+export const applyWypieSchema = z
+  .object({
+    operationId: z.string().regex(UUID),
+    action: z.literal("apply_wypie"),
+    routeId: z.string().regex(UUID),
+    remotePort: portSchema,
+    nodeIp: ipv4Schema,
+    transportPort: portSchema,
+    psk: z.string().regex(PSK_RE),
+    enableEsp: z.boolean().optional(),
+    enableTcp2: z.boolean().optional(),
+    tcp2PortStart: z.number().int().min(1).max(65_500).optional(),
+    tcp2PortEnd: z.number().int().min(1).max(65_535).optional(),
+    citadelSlots: z.number().int().min(1).max(8).optional(),
+    workhorseSlots: z.number().int().min(1).max(24).optional(),
+    dutyQuantumBytes: z.number().int().min(16_384).max(67_108_864).optional(),
+    ratchetIntervalSecs: z.number().int().min(0).max(86_400).optional(),
+    enableCanary: z.boolean().optional(),
+    canaryIntervalMs: z.number().int().min(200).max(60_000).optional(),
+    grantPps: z.number().int().min(100).max(655_350).optional(),
+    version: z.string().regex(VERSION_TAG).optional(),
+    repo: z.string().regex(REPO).optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (
+      v.tcp2PortStart !== undefined &&
+      v.tcp2PortEnd !== undefined &&
+      v.tcp2PortStart > v.tcp2PortEnd
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tcp2PortEnd"],
+        message: "tcp2PortEnd must be >= tcp2PortStart",
+      });
+    }
+  });
+
+export const stopWypieSchema = z
+  .object({
+    operationId: z.string().regex(UUID),
+    action: z.literal("stop_wypie"),
+    routeId: z.string().regex(UUID),
+  })
+  .strict();
+
 export const transportRequestSchema = z.discriminatedUnion("action", [
   stageWytunnelSchema,
   applyWytunnelSchema,
   stopWytunnelSchema,
+  stageWypieSchema,
+  applyWypieSchema,
+  stopWypieSchema,
   setFrpsSchema,
 ]);
 export type TransportRequest = z.infer<typeof transportRequestSchema>;
@@ -186,7 +244,17 @@ type StoredRequest = TransportRequest & { requestedAt: string };
 
 const resultSchema = z.object({
   operationId: z.string().regex(UUID),
-  action: z.enum(["stage_wytunnel", "apply_wytunnel", "stop_wytunnel", "set_frps"]).optional(),
+  action: z
+    .enum([
+      "stage_wytunnel",
+      "apply_wytunnel",
+      "stop_wytunnel",
+      "stage_wypie",
+      "apply_wypie",
+      "stop_wypie",
+      "set_frps",
+    ])
+    .optional(),
   state: z.enum(["running", "succeeded", "failed"]),
   ok: z.boolean().optional(),
   message: z.string().max(500).optional(),

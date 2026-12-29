@@ -198,4 +198,62 @@ describe("TransportService", () => {
       }),
     ).rejects.toBeInstanceOf(APIError);
   });
+
+  it("advertises wypie.v1 and validates download_wypie, stage_wypie, and stop_wypie", async () => {
+    const svc = new TransportService({ spoolDir });
+    const st = await svc.getStatus();
+    expect(st.capabilities).toContain("wypie.v1");
+
+    const dl = await svc.requestTransport({
+      action: "download_wypie",
+      routeId: ROUTE_ID,
+      version: "v1.0.0",
+      repo: "wyrtensi/wypie",
+    });
+    expect(dl.action).toBe("download_wypie");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({ id: dl.id, action: "download_wypie", ok: true, message: "ok" }),
+    );
+
+    const psk = "c".repeat(64);
+    const staged = await svc.requestTransport({
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "198.51.100.10",
+      remotePort: 41004,
+      transportPort: 15104,
+      psk,
+      enableEsp: true,
+      enableTcp2: true,
+      tcp2PortStart: 41100,
+      tcp2PortEnd: 41115,
+      citadelSlots: 4,
+      workhorseSlots: 16,
+      version: "v1.0.0",
+    });
+    expect(staged.action).toBe("stage_wypie");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({ id: staged.id, action: "stage_wypie", ok: true, message: "ok" }),
+    );
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wypie",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "bad",
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+
+    const stopped = await svc.requestTransport({
+      action: "stop_wypie",
+      routeId: ROUTE_ID,
+    });
+    expect(stopped.action).toBe("stop_wypie");
+  });
 });

@@ -11,6 +11,9 @@ describe("resolveBridgeConfig", () => {
       agentImageRepository: undefined,
       wytunnelReleaseRepo: "wyrtensi/wytunnel",
       wytunnelReleaseVersion: undefined,
+      wypieReleaseRepo: "wyrtensi/wypie",
+      wypieReleaseVersion: undefined,
+      wypieGithubToken: undefined,
     });
   });
 
@@ -23,6 +26,9 @@ describe("resolveBridgeConfig", () => {
     ).toMatchObject({
       wytunnelReleaseRepo: "custom-org/wytunnel",
       wytunnelReleaseVersion: "v0.2.5",
+      wypieReleaseRepo: "wyrtensi/wypie",
+      wypieReleaseVersion: undefined,
+      wypieGithubToken: undefined,
     });
   });
 
