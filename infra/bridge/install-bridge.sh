@@ -309,21 +309,28 @@ if [ "$FRPS_ENABLED" = "false" ] && [ ! -f "$DASH_ENV_FILE" ]; then
 fi
 [ -f "$DASH_ENV_FILE" ] || die 62 E_FILE "missing $DASH_ENV_FILE (install-frps.sh creates it)"
 
-# Pre-create /run/amnezia-wytunnel and persist via tmpfiles.d before Docker starts
-# so the :ro compose mount never binds to a stale/missing tmpfs inode after reboot.
+# Pre-create /run/amnezia-wytunnel and /run/amnezia-wypie and persist via tmpfiles.d
+# before Docker starts so the :ro compose mounts never bind to stale/missing tmpfs inodes.
 DEFAULT_WYTUNNEL_RUN_DIR="/run/amnezia-wytunnel"
+DEFAULT_WYPIE_RUN_DIR="/run/amnezia-wypie"
 if [ -n "${AMNEZIA_VAR:-}" ]; then
   DEFAULT_WYTUNNEL_RUN_DIR="$VAR/run/amnezia-wytunnel"
+  DEFAULT_WYPIE_RUN_DIR="$VAR/run/amnezia-wypie"
 fi
 WYTUNNEL_RUN_DIR="${BRIDGE_WYTUNNEL_RUN_DIR:-$DEFAULT_WYTUNNEL_RUN_DIR}"
+WYPIE_RUN_DIR="${BRIDGE_WYPIE_RUN_DIR:-$DEFAULT_WYPIE_RUN_DIR}"
 TMPFILES_DIR="${AMNEZIA_TMPFILES_DIR:-$ETC/tmpfiles.d}"
-mkdir -p "$WYTUNNEL_RUN_DIR" "$TMPFILES_DIR"
-chmod 0755 "$WYTUNNEL_RUN_DIR"
+mkdir -p "$WYTUNNEL_RUN_DIR" "$WYPIE_RUN_DIR" "$TMPFILES_DIR"
+chmod 0755 "$WYTUNNEL_RUN_DIR" "$WYPIE_RUN_DIR"
 if [ -d "$TMPFILES_DIR" ]; then
   TMP_TF="$(mktemp "$TMPFILES_DIR/.amnezia-wytunnel.conf.XXXXXX")"
   printf 'd %s 0755 root root -\n' "$WYTUNNEL_RUN_DIR" >"$TMP_TF"
   chmod 0644 "$TMP_TF"
   mv -f "$TMP_TF" "$TMPFILES_DIR/amnezia-wytunnel.conf"
+  TMP_TF_WP="$(mktemp "$TMPFILES_DIR/.amnezia-wypie.conf.XXXXXX")"
+  printf 'd %s 0755 root root -\n' "$WYPIE_RUN_DIR" >"$TMP_TF_WP"
+  chmod 0644 "$TMP_TF_WP"
+  mv -f "$TMP_TF_WP" "$TMPFILES_DIR/amnezia-wypie.conf"
 fi
 
 # The spool exists before the container starts, so Docker does not create the

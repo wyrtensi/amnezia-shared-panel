@@ -593,6 +593,7 @@ const BRIDGE_ERROR_HINTS: Record<string, string> = {
     "That node already holds a route on this bridge with a different port. Omit --port to reuse it.",
   BRIDGE_PORT_OUT_OF_RANGE: "The port is outside the bridge's UDP range.",
   BRIDGE_PORT_TAKEN: "That UDP port is already held on this bridge.",
+  BRIDGE_WYPIE_PORT_TAKEN: "That WyPie UDP transport port is already used by another route on this node.",
   BRIDGE_POOL_EXHAUSTED: "The bridge has no free UDP port left in its range.",
   NODE_HAS_BRIDGE_ROUTES: "The node still holds bridge routes; release them first.",
   BRIDGE_JOBS_DISABLED:
@@ -1071,13 +1072,14 @@ function parseWytunnelOptions(args: string[], usage: string): {
     }
     cfg.cipher = norm;
   }
-  if (Object.keys(cfg).length > 0) out.transportConfig = cfg;
-  if (Object.keys(wypieCfg).length > 0) {
-    if (out.transport === "wypie" && cfg.nodeTargetIp !== undefined) {
-      wypieCfg.nodeTargetIp = cfg.nodeTargetIp;
+  if (cfg.nodeTargetIp !== undefined && out.transport !== "wytunnel") {
+    wypieCfg.nodeTargetIp = cfg.nodeTargetIp;
+    if (out.transport === "wypie") {
+      delete cfg.nodeTargetIp;
     }
-    out.wypieConfig = wypieCfg;
   }
+  if (Object.keys(cfg).length > 0) out.transportConfig = cfg;
+  if (Object.keys(wypieCfg).length > 0) out.wypieConfig = wypieCfg;
   return out;
 }
 

@@ -4047,4 +4047,36 @@ describe("host-IP discovery and attach CLI (node-host-ips, node-ip-attach)", () 
     });
     expect(out).toContain("esp->/l2tpv3<-");
   });
+
+  it("bridge-route-transport forwards --node-target-ip into wypieConfig for wypie routes", async () => {
+    const ROUTE = "11111111-1111-4111-8111-111111111111";
+    const BRIDGE = "22222222-2222-4222-8222-222222222222";
+    const calls = stubFetch([
+      {
+        body: {
+          id: ROUTE,
+          bridgeId: BRIDGE,
+          publicUdpPort: 41004,
+          state: "draft",
+          transport: "wypie",
+          transportPort: 15104,
+          wypieConfig: { nodeTargetIp: "203.0.113.10" },
+          registration: { status: "online" },
+          verification: { kind: "awg_path", status: "ok", checkedAt: null },
+        },
+      },
+    ]);
+
+    await run([
+      "bridge-route-transport",
+      ROUTE,
+      "--transport=wypie",
+      "--node-target-ip=203.0.113.10",
+      "--confirm",
+    ]);
+    expect(sentBody(calls[0]!)).toEqual({
+      transport: "wypie",
+      wypieConfig: { nodeTargetIp: "203.0.113.10" },
+    });
+  });
 });

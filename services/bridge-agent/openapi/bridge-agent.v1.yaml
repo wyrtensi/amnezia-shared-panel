@@ -160,7 +160,7 @@ components:
         bridgeId: { type: string, format: uuid }
         agentVersion: { type: string }
         apiVersion: { type: integer, enum: [1] }
-        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1"] }
+        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1", "wypie.v1"] }
     UpdateRequest:
       type: object
       required: [operationId, imageRepository, imageDigest, notAfter]
@@ -269,9 +269,6 @@ components:
         wytunnel:
           type: array
           description: Observed WyTunnel client instances discovered on /run/amnezia-wytunnel.
-        wypie:
-          type: array
-          description: Observed WyPie bridge relay instances discovered on /run/amnezia-wypie.
           items:
             type: object
             required: [routeId, remotePort, online, registrationMarker]
@@ -304,6 +301,35 @@ components:
                   failoversTotal: { type: integer, minimum: 0 }
                   failbacksTotal: { type: integer, minimum: 0 }
                   rotationsTotal: { type: integer, minimum: 0 }
+        wypie:
+          type: array
+          description: Observed WyPie bridge relay instances discovered on /run/amnezia-wypie.
+          items:
+            type: object
+            required: [routeId, remotePort, online, registrationMarker]
+            properties:
+              routeId: { type: string, format: uuid }
+              remotePort: { type: integer, nullable: true, minimum: 1, maximum: 65535 }
+              online: { type: boolean }
+              registrationMarker: { type: string, nullable: true, pattern: "^[0-9a-f]{32}$" }
+              telemetry:
+                type: object
+                properties:
+                  version: { type: string, nullable: true, maxLength: 64 }
+                  mode: { type: string, enum: [udp_relay, fabric] }
+                  uptimeSec: { type: integer, minimum: 0 }
+                  activeSessions: { type: integer, minimum: 0 }
+                  handshakeComplete: { type: boolean }
+                  weatherMode: { type: string, enum: [Calm, Turbulent, SiegeLock, FailOpenHarvest] }
+                  citadelAlive: { type: integer, minimum: 0 }
+                  workhorseAlive: { type: integer, minimum: 0 }
+                  quarantinedSlots: { type: integer, minimum: 0 }
+                  activeEpoch: { type: integer, minimum: 0 }
+                  ratchetCount: { type: integer, minimum: 0 }
+                  gf256Recoveries: { type: integer, minimum: 0 }
+                  chiralShifts: { type: integer, minimum: 0 }
+                  rxPackets: { type: integer, minimum: 0 }
+                  txPackets: { type: integer, minimum: 0 }
         errors:
           type: array
           maxItems: 8

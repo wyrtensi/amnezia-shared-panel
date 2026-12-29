@@ -45,6 +45,8 @@ test("install-wypie-bridge rejects invalid inputs", () => {
   assert.notEqual(run(["--route-id", "bad-id", "--node-ip", "198.51.100.10", "--remote-port", "41004", "--transport-port", "15104", "--dry-run"]).status, 0);
   assert.notEqual(run(["--route-id", ROUTE_ID, "--node-ip", "not-an-ip", "--remote-port", "41004", "--transport-port", "15104", "--dry-run"]).status, 0);
   assert.notEqual(run(["--route-id", ROUTE_ID, "--node-ip", "198.51.100.10", "--remote-port", "41004", "--transport-port", "15104", "--tcp2-port-start", "42000", "--tcp2-port-end", "41000", "--dry-run"]).status, 0);
+  assert.notEqual(run(["--route-id", ROUTE_ID, "--node-ip", "198.51.100.10", "--remote-port", "41004", "--transport-port", "15104", "--tcp2-port-start", "65501", "--tcp2-port-end", "65510", "--dry-run"]).status, 0);
+  assert.notEqual(run(["--route-id", ROUTE_ID, "--node-ip", "198.51.100.10", "--remote-port", "41004", "--transport-port", "15104", "--citadel-slots", "5", "--workhorse-slots", "16", "--dry-run"]).status, 0);
 });
 
 test("install-wypie-bridge refuses missing private token file when binary is uncached", () => {

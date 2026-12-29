@@ -70,6 +70,7 @@ export function BridgeRouteFacts({
           transport={route.transport}
           transportPort={route.transportPort}
           transportConfig={route.transportConfig}
+          wypieConfig={route.wypieConfig}
           telemetry={route.telemetry}
           t={t}
         />
@@ -81,7 +82,50 @@ export function BridgeRouteFacts({
         </dd>
         <dt className="text-muted-foreground">{t("bridge.localTarget")}</dt>
         <dd className="break-all font-mono">{DEFAULT_LOCAL_TARGET}</dd>
-        {route.transport === "wytunnel" ? (
+        {route.transport === "wypie" ? (
+          <>
+            <dt className="text-muted-foreground">{t("bridge.transport.label")}</dt>
+            <dd className="font-mono">
+              {(() => {
+                const cfg = route.wypieConfig;
+                const carriers = [
+                  "UDP",
+                  cfg?.enableEsp ? "ESP" : null,
+                  cfg?.enableTcp2
+                    ? `TCP2 ${cfg.tcp2PortStart ?? 41100}-${cfg.tcp2PortEnd ?? 41131}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join("+");
+                const slots = `C${cfg?.citadelSlots ?? 4}/W${cfg?.workhorseSlots ?? 16}`;
+                return `WyPie :${route.transportPort ?? "auto"} · ${carriers} · ${slots}`;
+              })()}
+            </dd>
+            {route.telemetry ? (
+              <>
+                <dt className="text-muted-foreground">{t("bridge.wytunnel.tunnels")}</dt>
+                <dd className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+                  {route.telemetry.citadelAlive !== undefined ||
+                  route.telemetry.workhorseAlive !== undefined ? (
+                    <span>
+                      C{route.telemetry.citadelAlive ?? 0}/W{route.telemetry.workhorseAlive ?? 0}
+                    </span>
+                  ) : null}
+                  {route.telemetry.weatherMode ? <span>{route.telemetry.weatherMode}</span> : null}
+                  {route.telemetry.activeEpoch !== undefined ? (
+                    <span>E{route.telemetry.activeEpoch}</span>
+                  ) : null}
+                  {route.telemetry.ratchetCount !== undefined ? (
+                    <span>ratchets={route.telemetry.ratchetCount}</span>
+                  ) : null}
+                  {route.telemetry.gf256Recoveries !== undefined ? (
+                    <span>gf256={route.telemetry.gf256Recoveries}</span>
+                  ) : null}
+                </dd>
+              </>
+            ) : null}
+          </>
+        ) : route.transport === "wytunnel" ? (
           <>
             <dt className="text-muted-foreground">{t("bridge.transport.label")}</dt>
             <dd className="font-mono">

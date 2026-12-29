@@ -1081,7 +1081,7 @@ export class PostgresBridgeRepository {
           if (frpRoute) {
             throw new ApiError(
               409,
-              "Switch all FRP routes on this bridge to WyTunnel before disabling frps",
+              "Switch all FRP routes on this bridge to WyTunnel or WyPie before disabling frps",
               "BRIDGE_FRPS_ROUTES_EXIST",
             );
           }
@@ -1558,7 +1558,7 @@ export class PostgresBridgeRepository {
         if (transport === "frp_tcp" && !bridge.frpsEnabled) {
           throw new ApiError(
             409,
-            "FRP is disabled on this bridge; use WyTunnel transport or enable frps",
+            "FRP is disabled on this bridge; use WyTunnel or WyPie transport or enable frps",
             "BRIDGE_FRPS_DISABLED_CONFLICT",
           );
         }

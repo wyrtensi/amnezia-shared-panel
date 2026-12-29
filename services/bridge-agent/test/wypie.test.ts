@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { parseWypieTelemetry, readWypieInstances } from "../src/wypie.js";
+import { identity } from "../src/status.js";
 import { transportRequestSchema } from "../src/transport.js";
 
 const ROUTE_ID = "11111111-2222-4333-8444-555555555555";
@@ -138,5 +139,22 @@ describe("wypie status reader & transport schema", () => {
         tcp2PortEnd: 41000,
       }).success,
     ).toBe(false);
+  });
+
+  it("omits wypie.v1 capability when wypieRunDir is unavailable", () => {
+    const baseCtx = {
+      bridgeId: "33333333-3333-4333-8333-333333333333",
+      agentVersion: "0.4.0",
+      applied: { controlTcpPort: 7000, udpPortStart: 41000, udpPortEnd: 41031 },
+      frps: null,
+      transport: { requestsDir: "/tmp/req", resultsDir: "/tmp/res" },
+      isTransportReady: () => true,
+      sampleWypie: async () => undefined,
+      hasWypieRunDir: () => false,
+    };
+    expect(identity(baseCtx).capabilities).not.toContain("wypie.v1");
+    expect(identity({ ...baseCtx, hasWypieRunDir: () => true }).capabilities).toContain(
+      "wypie.v1",
+    );
   });
 });

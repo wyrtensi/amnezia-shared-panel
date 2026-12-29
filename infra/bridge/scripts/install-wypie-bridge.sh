@@ -48,9 +48,13 @@ REMOVE=0
 DRY_RUN=0
 
 TMP_WORK=""
+TMP_BACKUP=""
 cleanup() {
   if [ -n "$TMP_WORK" ] && [ -e "$TMP_WORK" ]; then
     rm -rf -- "$TMP_WORK"
+  fi
+  if [ -n "$TMP_BACKUP" ] && [ -e "$TMP_BACKUP" ]; then
+    rm -rf -- "$TMP_BACKUP"
   fi
 }
 trap cleanup EXIT
@@ -181,8 +185,8 @@ else
   is_ipv4 "$NODE_IP" || { echo "Error: --node-ip must be a valid IPv4 address" >&2; exit 2; }
   is_port "$REMOTE_PORT" || { echo "Error: --remote-port must be 1..65535" >&2; exit 2; }
   is_port "$TRANSPORT_PORT" || { echo "Error: --transport-port must be 1..65535" >&2; exit 2; }
-  is_port "$TCP2_PORT_START" && is_port "$TCP2_PORT_END" && [ "$TCP2_PORT_START" -le "$TCP2_PORT_END" ] || {
-    echo "Error: invalid TCP2 port range ${TCP2_PORT_START}:${TCP2_PORT_END}" >&2
+  is_port "$TCP2_PORT_START" && is_port "$TCP2_PORT_END" && [ "$TCP2_PORT_START" -le 65500 ] && [ "$TCP2_PORT_START" -le "$TCP2_PORT_END" ] || {
+    echo "Error: invalid TCP2 port range ${TCP2_PORT_START}:${TCP2_PORT_END} (start must be <= 65500 and <= end)" >&2
     exit 2
   }
   if ! [[ "$CITADEL_SLOTS" =~ ^[0-9]+$ ]] || [ "$CITADEL_SLOTS" -lt 1 ] || [ "$CITADEL_SLOTS" -gt 8 ]; then
@@ -190,6 +194,9 @@ else
   fi
   if ! [[ "$WORKHORSE_SLOTS" =~ ^[0-9]+$ ]] || [ "$WORKHORSE_SLOTS" -lt 1 ] || [ "$WORKHORSE_SLOTS" -gt 24 ]; then
     echo "Error: --workhorse-slots must be 1..24" >&2; exit 2
+  fi
+  if [ "$((CITADEL_SLOTS + WORKHORSE_SLOTS))" -gt 20 ]; then
+    echo "Error: --citadel-slots + --workhorse-slots must be <= 20" >&2; exit 2
   fi
   if ! [[ "$DUTY_QUANTUM_BYTES" =~ ^[0-9]+$ ]] || [ "$DUTY_QUANTUM_BYTES" -lt 16384 ] || [ "$DUTY_QUANTUM_BYTES" -gt 67108864 ]; then
     echo "Error: --duty-quantum-bytes must be 16384..67108864" >&2; exit 2

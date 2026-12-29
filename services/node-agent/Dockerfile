@@ -91,6 +91,7 @@ COPY --from=deploy \
   scripts/install-host-services.sh \
   scripts/install-transport-applier.sh \
   scripts/install-wytunnel-node.sh \
+  scripts/install-wypie-node.sh \
   scripts/transport-apply.sh \
   scripts/set-capacity.sh \
   scripts/switch-egress-mode.sh \

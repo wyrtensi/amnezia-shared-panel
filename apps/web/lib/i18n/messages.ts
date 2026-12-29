@@ -2110,6 +2110,8 @@ const ru = {
     "На этом мосту не осталось свободных UDP-портов.",
   "bridge.err.BRIDGE_PORT_TAKEN":
     "Этот UDP-порт уже занят другим маршрутом.",
+  "bridge.err.BRIDGE_WYPIE_PORT_TAKEN":
+    "Этот транспортный UDP-порт WyPie уже занят другим маршрутом на ноде.",
   "bridge.err.BRIDGE_PORT_OUT_OF_RANGE":
     "Порт вне UDP-пула моста.",
   "bridge.err.BRIDGE_ROUTE_ACTIVE":
@@ -4692,6 +4694,8 @@ const en = {
     "No free UDP port is left on this bridge.",
   "bridge.err.BRIDGE_PORT_TAKEN":
     "That UDP port is already held by another route.",
+  "bridge.err.BRIDGE_WYPIE_PORT_TAKEN":
+    "That WyPie UDP transport port is already used by another route on this node.",
   "bridge.err.BRIDGE_PORT_OUT_OF_RANGE":
     "That port is outside the bridge's UDP pool.",
   "bridge.err.BRIDGE_ROUTE_ACTIVE":

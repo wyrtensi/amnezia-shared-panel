@@ -39,4 +39,6 @@ test("install-wypie-node rejects invalid inputs", () => {
   assert.notEqual(run(["--route-id", "not-uuid", "--bridge-ip", "203.0.113.10", "--transport-port", "15104", "--dry-run"]).status, 0);
   assert.notEqual(run(["--route-id", ROUTE_ID, "--bridge-ip", "bad", "--transport-port", "15104", "--dry-run"]).status, 0);
   assert.notEqual(run(["--route-id", ROUTE_ID, "--bridge-ip", "203.0.113.10", "--transport-port", "99999", "--dry-run"]).status, 0);
+  assert.notEqual(run(["--route-id", ROUTE_ID, "--bridge-ip", "203.0.113.10", "--transport-port", "15104", "--tcp2-port-start", "65501", "--tcp2-port-end", "65510", "--dry-run"]).status, 0);
+  assert.notEqual(run(["--route-id", ROUTE_ID, "--bridge-ip", "203.0.113.10", "--transport-port", "15104", "--citadel-slots", "5", "--workhorse-slots", "16", "--dry-run"]).status, 0);
 });

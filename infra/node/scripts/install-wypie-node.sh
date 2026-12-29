@@ -28,6 +28,7 @@ REMOTE_PORT=""
 TRANSPORT_PORT=""
 LOCAL_IP="127.0.0.1"
 LOCAL_UDP_PORT=51890
+BIND_IP="0.0.0.0"
 PSK_FILE=""
 ENABLE_ESP="false"
 ENABLE_TCP2="false"
@@ -49,9 +50,13 @@ DRY_RUN=0
 REMOVE=0
 
 TMP_WORK=""
+TMP_BACKUP=""
 cleanup() {
   if [ -n "$TMP_WORK" ] && [ -e "$TMP_WORK" ]; then
     rm -rf -- "$TMP_WORK"
+  fi
+  if [ -n "$TMP_BACKUP" ] && [ -e "$TMP_BACKUP" ]; then
+    rm -rf -- "$TMP_BACKUP"
   fi
 }
 trap cleanup EXIT
@@ -69,6 +74,7 @@ Options:
   --remote-port <port>            Bridge public UDP port (metadata only)
   --local-ip <ipv4>               Local AWG3 UDP target IP (default: 127.0.0.1)
   --local-udp-port <port>         Local AWG3 UDP target port (default: 51890)
+  --bind-ip <ipv4>                Local bind IPv4 for transport UDP listener (default: 0.0.0.0)
   --psk-file <path>               Path to 0600 32-byte PSK file
   --enable-esp                    Enable RawEsp (IP protocol 50) carrier
   --enable-tcp2                   Enable Zero-TUN StatefulTcpV2 carrier
@@ -110,6 +116,7 @@ while [ "$#" -gt 0 ]; do
     --transport-port) need_val "$@"; TRANSPORT_PORT="$2"; shift 2 ;;
     --local-ip) need_val "$@"; LOCAL_IP="$2"; shift 2 ;;
     --local-udp-port) need_val "$@"; LOCAL_UDP_PORT="$2"; shift 2 ;;
+    --bind-ip) need_val "$@"; BIND_IP="$2"; shift 2 ;;
     --psk-file) need_val "$@"; PSK_FILE="$2"; shift 2 ;;
     --enable-esp) ENABLE_ESP="true"; shift ;;
     --enable-tcp2) ENABLE_TCP2="true"; shift ;;
@@ -185,12 +192,34 @@ elif [ "$REMOVE" -eq 1 ]; then
 else
   is_ipv4 "$BRIDGE_IP" || { echo "Error: --bridge-ip must be a valid IPv4 address" >&2; exit 2; }
   is_ipv4 "$LOCAL_IP" || { echo "Error: --local-ip must be a valid IPv4 address" >&2; exit 2; }
+  is_ipv4 "$BIND_IP" || { echo "Error: --bind-ip must be a valid IPv4 address" >&2; exit 2; }
   is_port "$LOCAL_UDP_PORT" || { echo "Error: --local-udp-port must be 1..65535" >&2; exit 2; }
   is_port "$TRANSPORT_PORT" || { echo "Error: --transport-port must be 1..65535" >&2; exit 2; }
-  is_port "$TCP2_PORT_START" && is_port "$TCP2_PORT_END" && [ "$TCP2_PORT_START" -le "$TCP2_PORT_END" ] || {
-    echo "Error: invalid TCP2 port range ${TCP2_PORT_START}:${TCP2_PORT_END}" >&2
+  is_port "$TCP2_PORT_START" && is_port "$TCP2_PORT_END" && [ "$TCP2_PORT_START" -le 65500 ] && [ "$TCP2_PORT_START" -le "$TCP2_PORT_END" ] || {
+    echo "Error: invalid TCP2 port range ${TCP2_PORT_START}:${TCP2_PORT_END} (start must be <= 65500 and <= end)" >&2
     exit 2
   }
+  if ! [[ "$CITADEL_SLOTS" =~ ^[0-9]+$ ]] || [ "$CITADEL_SLOTS" -lt 1 ] || [ "$CITADEL_SLOTS" -gt 8 ]; then
+    echo "Error: --citadel-slots must be 1..8" >&2; exit 2
+  fi
+  if ! [[ "$WORKHORSE_SLOTS" =~ ^[0-9]+$ ]] || [ "$WORKHORSE_SLOTS" -lt 1 ] || [ "$WORKHORSE_SLOTS" -gt 24 ]; then
+    echo "Error: --workhorse-slots must be 1..24" >&2; exit 2
+  fi
+  if [ "$((CITADEL_SLOTS + WORKHORSE_SLOTS))" -gt 20 ]; then
+    echo "Error: --citadel-slots + --workhorse-slots must be <= 20" >&2; exit 2
+  fi
+  if ! [[ "$DUTY_QUANTUM_BYTES" =~ ^[0-9]+$ ]] || [ "$DUTY_QUANTUM_BYTES" -lt 16384 ] || [ "$DUTY_QUANTUM_BYTES" -gt 67108864 ]; then
+    echo "Error: --duty-quantum-bytes must be 16384..67108864" >&2; exit 2
+  fi
+  if ! [[ "$RATCHET_INTERVAL_SECS" =~ ^[0-9]+$ ]] || [ "$RATCHET_INTERVAL_SECS" -gt 86400 ]; then
+    echo "Error: --ratchet-interval-secs must be 0..86400" >&2; exit 2
+  fi
+  if ! [[ "$CANARY_INTERVAL_MS" =~ ^[0-9]+$ ]] || [ "$CANARY_INTERVAL_MS" -lt 200 ] || [ "$CANARY_INTERVAL_MS" -gt 60000 ]; then
+    echo "Error: --canary-interval-ms must be 200..60000" >&2; exit 2
+  fi
+  if ! [[ "$GRANT_PPS" =~ ^[0-9]+$ ]] || [ "$GRANT_PPS" -lt 100 ] || [ "$GRANT_PPS" -gt 655350 ]; then
+    echo "Error: --grant-pps must be 100..655350" >&2; exit 2
+  fi
   if [ -z "$PSK_FILE" ]; then
     PSK_FILE="${ETC_DIR}/${ROUTE_ID}.psk"
   fi
@@ -523,7 +552,7 @@ EnvironmentFile=${ETC_DIR}/%i.env
 RuntimeDirectory=amnezia-wypie
 RuntimeDirectoryPreserve=yes
 ExecStartPre=${FW_HELPER} up %i \${BRIDGE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END}
-ExecStart=${WYPIE_BIN} --role exit --node-id 1 --bind 0.0.0.0:\${TRANSPORT_PORT} --udp-target \${LOCAL_IP}:\${LOCAL_UDP_PORT} --psk-file \${PSK_FILE} --control-sock ${RUN_DIR}/exit-%i.sock \$EXTRA_ARGS
+ExecStart=${WYPIE_BIN} --role exit --node-id 1 --bind ${BIND_IP}:\${TRANSPORT_PORT} --udp-target \${LOCAL_IP}:\${LOCAL_UDP_PORT} --psk-file \${PSK_FILE} --control-sock ${RUN_DIR}/exit-%i.sock \$EXTRA_ARGS
 ExecStopPost=-${FW_HELPER} down %i \${BRIDGE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END}
 ExecStopPost=-/bin/rm -f ${RUN_DIR}/exit-%i.sock
 Restart=always

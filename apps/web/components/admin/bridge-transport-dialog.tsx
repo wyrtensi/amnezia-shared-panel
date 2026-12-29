@@ -387,19 +387,19 @@ export function BridgeTransportDialog({
   const [wpEnableEsp, setWpEnableEsp] = React.useState(false);
   const [wpEnableTcp2, setWpEnableTcp2] = React.useState(false);
   const [wpTcp2PortStart, setWpTcp2PortStart] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START,
+    String(BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START),
   );
   const [wpTcp2PortEnd, setWpTcp2PortEnd] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END,
+    String(BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END),
   );
   const [wpCitadelSlots, setWpCitadelSlots] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS,
+    String(BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS),
   );
   const [wpWorkhorseSlots, setWpWorkhorseSlots] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_WORKHORSE_SLOTS,
+    String(BRIDGE_WYPIE_DEFAULT_WORKHORSE_SLOTS),
   );
   const [wpRatchetIntervalSecs, setWpRatchetIntervalSecs] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_RATCHET_INTERVAL_SEC,
+    String(BRIDGE_WYPIE_DEFAULT_RATCHET_INTERVAL_SEC),
   );
   const [wpEnableCanary, setWpEnableCanary] = React.useState(true);
   const [wpCanaryIntervalMs, setWpCanaryIntervalMs] = React.useState(
@@ -446,11 +446,11 @@ export function BridgeTransportDialog({
     const wpCfg = normalizeWypieTransportConfig(route.wypieConfig);
     setWpEnableEsp(wpCfg.enableEsp);
     setWpEnableTcp2(wpCfg.enableTcp2);
-    setWpTcp2PortStart(wpCfg.tcp2PortStart);
-    setWpTcp2PortEnd(wpCfg.tcp2PortEnd);
-    setWpCitadelSlots(wpCfg.citadelSlots);
-    setWpWorkhorseSlots(wpCfg.workhorseSlots);
-    setWpRatchetIntervalSecs(wpCfg.ratchetIntervalSecs);
+    setWpTcp2PortStart(String(wpCfg.tcp2PortStart));
+    setWpTcp2PortEnd(String(wpCfg.tcp2PortEnd));
+    setWpCitadelSlots(String(wpCfg.citadelSlots));
+    setWpWorkhorseSlots(String(wpCfg.workhorseSlots));
+    setWpRatchetIntervalSecs(String(wpCfg.ratchetIntervalSecs));
     setWpEnableCanary(wpCfg.enableCanary);
     setWpCanaryIntervalMs(wpCfg.canaryIntervalMs);
     setWpDutyQuantumBytes(wpCfg.dutyQuantumBytes);
@@ -493,6 +493,41 @@ export function BridgeTransportDialog({
       setError(t("bridge.wytunnel.handshakeCustomRequired"));
       return;
     }
+    const parsedWpTcp2Start = Number(wpTcp2PortStart);
+    const parsedWpTcp2End = Number(wpTcp2PortEnd);
+    const parsedWpCitadel = Number(wpCitadelSlots);
+    const parsedWpWorkhorse = Number(wpWorkhorseSlots);
+    const parsedWpRatchet = Number(wpRatchetIntervalSecs);
+    if (transport === "wypie") {
+      if (
+        !Number.isInteger(parsedWpCitadel) ||
+        parsedWpCitadel < 1 ||
+        parsedWpCitadel > 8 ||
+        !Number.isInteger(parsedWpWorkhorse) ||
+        parsedWpWorkhorse < 1 ||
+        parsedWpWorkhorse > 24 ||
+        parsedWpCitadel + parsedWpWorkhorse > 20
+      ) {
+        setError("Citadel slots (1-8) + Workhorse slots (1-24) must be <= 20.");
+        return;
+      }
+      if (
+        wpEnableTcp2 &&
+        (!Number.isInteger(parsedWpTcp2Start) ||
+          parsedWpTcp2Start < 1 ||
+          parsedWpTcp2Start > 65500 ||
+          !Number.isInteger(parsedWpTcp2End) ||
+          parsedWpTcp2End < parsedWpTcp2Start ||
+          parsedWpTcp2End > 65535)
+      ) {
+        setError("TCP2 port range must satisfy 1 <= start <= 65500 and start <= end <= 65535.");
+        return;
+      }
+      if (!Number.isInteger(parsedWpRatchet) || parsedWpRatchet < 0 || parsedWpRatchet > 86400) {
+        setError("Ratchet interval must be 0..86400 seconds.");
+        return;
+      }
+    }
     setBusyMode(andApply ? "apply" : "save");
     setError(null);
     setApplyResult(null);
@@ -522,12 +557,12 @@ export function BridgeTransportDialog({
               wypieConfig: {
                 enableEsp: wpEnableEsp,
                 enableTcp2: wpEnableTcp2,
-                tcp2PortStart: wpTcp2PortStart,
-                tcp2PortEnd: wpTcp2PortEnd,
-                citadelSlots: wpCitadelSlots,
-                workhorseSlots: wpWorkhorseSlots,
+                tcp2PortStart: parsedWpTcp2Start,
+                tcp2PortEnd: parsedWpTcp2End,
+                citadelSlots: parsedWpCitadel,
+                workhorseSlots: parsedWpWorkhorse,
                 dutyQuantumBytes: wpDutyQuantumBytes,
-                ratchetIntervalSecs: wpRatchetIntervalSecs,
+                ratchetIntervalSecs: parsedWpRatchet,
                 enableCanary: wpEnableCanary,
                 canaryIntervalMs: wpCanaryIntervalMs,
                 grantPps: wpGrantPps,
@@ -642,7 +677,10 @@ export function BridgeTransportDialog({
           <div className="grid gap-2 sm:grid-cols-3">
             <button
               type="button"
-              onClick={() => setTransport("wypie")}
+              onClick={() => {
+                if (transport === "wytunnel") setTransportPort("");
+                setTransport("wypie");
+              }}
               className={cn(
                 "flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors",
                 transport === "wypie"
@@ -661,7 +699,10 @@ export function BridgeTransportDialog({
 
             <button
               type="button"
-              onClick={() => setTransport("wytunnel")}
+              onClick={() => {
+                if (transport === "wypie") setTransportPort("");
+                setTransport("wytunnel");
+              }}
               className={cn(
                 "flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors",
                 transport === "wytunnel"
@@ -733,7 +774,7 @@ export function BridgeTransportDialog({
                       max={65500}
                       className="h-8 text-xs"
                       value={wpTcp2PortStart}
-                      onChange={(e) => setWpTcp2PortStart(Number(e.target.value) || 41100)}
+                      onChange={(e) => setWpTcp2PortStart(e.target.value)}
                     />
                   </div>
                   <div className="space-y-1">
@@ -747,7 +788,7 @@ export function BridgeTransportDialog({
                       max={65535}
                       className="h-8 text-xs"
                       value={wpTcp2PortEnd}
-                      onChange={(e) => setWpTcp2PortEnd(Number(e.target.value) || 41131)}
+                      onChange={(e) => setWpTcp2PortEnd(e.target.value)}
                     />
                   </div>
                 </div>
@@ -764,9 +805,7 @@ export function BridgeTransportDialog({
                     max={8}
                     className="h-8 text-xs"
                     value={wpCitadelSlots}
-                    onChange={(e) =>
-                      setWpCitadelSlots(Math.max(1, Math.min(8, Number(e.target.value) || 4)))
-                    }
+                    onChange={(e) => setWpCitadelSlots(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1">
@@ -780,9 +819,7 @@ export function BridgeTransportDialog({
                     max={24}
                     className="h-8 text-xs"
                     value={wpWorkhorseSlots}
-                    onChange={(e) =>
-                      setWpWorkhorseSlots(Math.max(1, Math.min(24, Number(e.target.value) || 16)))
-                    }
+                    onChange={(e) => setWpWorkhorseSlots(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1">
@@ -796,9 +833,7 @@ export function BridgeTransportDialog({
                     max={86400}
                     className="h-8 text-xs"
                     value={wpRatchetIntervalSecs}
-                    onChange={(e) =>
-                      setWpRatchetIntervalSecs(Math.max(0, Math.min(86400, Number(e.target.value) || 0)))
-                    }
+                    onChange={(e) => setWpRatchetIntervalSecs(e.target.value)}
                   />
                 </div>
               </div>

@@ -892,7 +892,21 @@ export class BridgeTransportController {
                   routeId: ctx.route.id,
                 });
                 steps.push({ target: "node", action: "rollback_stop_wypie", ...stopWpNode });
-                rolledBack = stopWpNode.ok;
+                if (ctx.bridge.frpsEnabled) {
+                  const restoreFrpc = await this.dispatchNodeTransport(nodeEndpoint, {
+                    action: "start_frpc",
+                    routeId: ctx.route.id,
+                    removeWytunnel: false,
+                  });
+                  steps.push({
+                    target: "node",
+                    action: "rollback_start_frpc",
+                    ...restoreFrpc,
+                  });
+                  rolledBack = stopWpNode.ok && restoreFrpc.ok;
+                } else {
+                  rolledBack = false;
+                }
               }
             }
           }
@@ -1276,12 +1290,14 @@ export class BridgeTransportController {
               if (!frpcStopped) {
                 overallOk = false;
               } else {
+                let wypieStopped = true;
                 if (bridgeWypieCapable) {
                   const stopWpBridge = await this.dispatchBridgeTransport(bridgeEndpoint, {
                     action: "stop_wypie",
                     routeId: ctx.route.id,
                   });
                   steps.push({ target: "bridge", action: "stop_wypie", ...stopWpBridge });
+                  if (!stopWpBridge.ok) wypieStopped = false;
                 }
                 if (nodeWypieCapable) {
                   const stopWpNode = await this.dispatchNodeTransport(nodeEndpoint, {
@@ -1289,15 +1305,20 @@ export class BridgeTransportController {
                     routeId: ctx.route.id,
                   });
                   steps.push({ target: "node", action: "stop_wypie", ...stopWpNode });
+                  if (!stopWpNode.ok) wypieStopped = false;
                 }
-                const bridgeApply = await this.dispatchBridgeTransport(
-                  bridgeEndpoint,
-                  bridgeApplyPayload,
-                );
-                steps.push({ target: "bridge", action: "apply_wytunnel", ...bridgeApply });
-                if (!bridgeApply.ok) {
+                if (!wypieStopped) {
                   overallOk = false;
-                  await rollbackAfterBridgeApplyFailure();
+                } else {
+                  const bridgeApply = await this.dispatchBridgeTransport(
+                    bridgeEndpoint,
+                    bridgeApplyPayload,
+                  );
+                  steps.push({ target: "bridge", action: "apply_wytunnel", ...bridgeApply });
+                  if (!bridgeApply.ok) {
+                    overallOk = false;
+                    await rollbackAfterBridgeApplyFailure();
+                  }
                 }
               }
             }
@@ -1328,14 +1349,35 @@ export class BridgeTransportController {
             if (!stopFrpc.ok) {
               overallOk = false;
             } else {
-              const bridgeApply = await this.dispatchBridgeTransport(
-                bridgeEndpoint,
-                bridgeApplyPayload,
-              );
-              steps.push({ target: "bridge", action: "apply_wytunnel", ...bridgeApply });
-              if (!bridgeApply.ok) {
+              let wypieStopped = true;
+              if (bridgeWypieCapable) {
+                const stopWpBridge = await this.dispatchBridgeTransport(bridgeEndpoint, {
+                  action: "stop_wypie",
+                  routeId: ctx.route.id,
+                });
+                steps.push({ target: "bridge", action: "stop_wypie", ...stopWpBridge });
+                if (!stopWpBridge.ok) wypieStopped = false;
+              }
+              if (nodeWypieCapable) {
+                const stopWpNode = await this.dispatchNodeTransport(nodeEndpoint, {
+                  action: "stop_wypie",
+                  routeId: ctx.route.id,
+                });
+                steps.push({ target: "node", action: "stop_wypie", ...stopWpNode });
+                if (!stopWpNode.ok) wypieStopped = false;
+              }
+              if (!wypieStopped) {
                 overallOk = false;
-                await rollbackAfterBridgeApplyFailure();
+              } else {
+                const bridgeApply = await this.dispatchBridgeTransport(
+                  bridgeEndpoint,
+                  bridgeApplyPayload,
+                );
+                steps.push({ target: "bridge", action: "apply_wytunnel", ...bridgeApply });
+                if (!bridgeApply.ok) {
+                  overallOk = false;
+                  await rollbackAfterBridgeApplyFailure();
+                }
               }
             }
           }
@@ -1494,7 +1536,7 @@ export class BridgeTransportController {
         if (frpRoute) {
           throw new ApiError(
             409,
-            "Switch all FRP routes on this bridge to WyTunnel before disabling frps",
+            "Switch all FRP routes on this bridge to WyTunnel or WyPie before disabling frps",
             "BRIDGE_FRPS_ROUTES_EXIST",
           );
         }

@@ -83,7 +83,7 @@ export type BridgeRouteTransport = z.infer<typeof bridgeRouteTransportSchema>;
 
 export const BRIDGE_WYPIE_DEFAULT_PORT_BASE = 15100;
 export const WYPIE_DEFAULT_REPO = "wyrtensi/wypie";
-export const WYPIE_FALLBACK_TAG = "v1.0.0";
+export const WYPIE_FALLBACK_TAG = "v1.0.1";
 export const WYPIE_CAPABILITY = "wypie.v1";
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START = 41100;
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END = 41131;
@@ -225,6 +225,13 @@ export const wypieTransportConfigSchema = wypieTransportConfigBaseSchema.superRe
         code: "custom",
         path: ["tcp2PortEnd"],
         message: "tcp2PortEnd must be greater than or equal to tcp2PortStart",
+      });
+    }
+    if (value.citadelSlots + value.workhorseSlots > 20) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["workhorseSlots"],
+        message: "citadelSlots + workhorseSlots must be at most 20",
       });
     }
   },
@@ -1416,6 +1423,7 @@ export const infrastructureItemSchema = z.discriminatedUnion("kind", [
 export const BRIDGE_ERROR_CODES = [
   "BRIDGE_POOL_EXHAUSTED",
   "BRIDGE_PORT_TAKEN",
+  "BRIDGE_WYPIE_PORT_TAKEN",
   "BRIDGE_PORT_OUT_OF_RANGE",
   "BRIDGE_ROUTE_ACTIVE",
   "BRIDGE_ROUTE_UNVERIFIED",

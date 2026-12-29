@@ -20,9 +20,12 @@ export const getServerTransportSchema = {
           enum: [
             "download_wytunnel",
             "stage_wytunnel",
+            "download_wypie",
+            "stage_wypie",
             "stop_frpc",
             "start_frpc",
             "stop_wytunnel",
+            "stop_wypie",
             "stop_all",
             null,
           ],
