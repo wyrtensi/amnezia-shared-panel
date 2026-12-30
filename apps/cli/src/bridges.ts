@@ -73,7 +73,7 @@ type WytunnelConfigView = {
 
 type RouteTelemetryView = {
   version?: string | null;
-  mode?: "direct" | "pool";
+  mode?: "direct" | "pool" | "udp_relay" | "fabric";
   connectMode?: WytunnelConnectMode;
   activeDirection?: WytunnelActiveDirection;
   ebpfMode?: "nic" | "userspace_fallback";
@@ -122,20 +122,7 @@ type BridgeRouteSummary = {
   transport?: RouteTransport;
   transportPort?: number | null;
   transportConfig?: WytunnelConfigView;
-  wypieConfig?: {
-    enableEsp?: boolean;
-    enableTcp2?: boolean;
-    tcp2PortStart?: number;
-    tcp2PortEnd?: number;
-    citadelSlots?: number;
-    workhorseSlots?: number;
-    dutyQuantumBytes?: number;
-    ratchetIntervalSecs?: number;
-    enableCanary?: boolean;
-    canaryIntervalMs?: number;
-    grantPps?: number;
-    nodeTargetIp?: string | null;
-  };
+  wypieConfig?: WypieConfigView;
   telemetry?: RouteTelemetryView | null;
   registration?: { status: string; marker?: string | null; observedAt?: string | null };
   verification?: RouteVerificationView;
@@ -231,20 +218,7 @@ export type NodeRouteView = {
   transport?: RouteTransport;
   transportPort?: number | null;
   transportConfig?: WytunnelConfigView;
-  wypieConfig?: {
-    enableEsp?: boolean;
-    enableTcp2?: boolean;
-    tcp2PortStart?: number;
-    tcp2PortEnd?: number;
-    citadelSlots?: number;
-    workhorseSlots?: number;
-    dutyQuantumBytes?: number;
-    ratchetIntervalSecs?: number;
-    enableCanary?: boolean;
-    canaryIntervalMs?: number;
-    grantPps?: number;
-    nodeTargetIp?: string | null;
-  };
+  wypieConfig?: WypieConfigView;
   telemetry?: RouteTelemetryView | null;
   bridgeName?: string;
   bridgePublicIpv4?: string;
@@ -631,8 +605,10 @@ const BRIDGE_ERROR_HINTS: Record<string, string> = {
   NODE_TRANSPORT_FAILED: "The remote node transport operation failed on the VPN node host.",
   WYTUNNEL_VERSION_UNSUPPORTED:
     "The resolved WyTunnel release does not meet the required minimum version (v0.3.0+ for reverse/auto, v0.4.0+ for ESP/L2TPv3/asymmetric transports).",
+  WYPIE_VERSION_UNSUPPORTED:
+    "The resolved WyPie release does not meet the required minimum version (v1.3.0+ for reverse/auto bidirectional mode).",
   BRIDGE_REVERSE_PORT_CONFLICT:
-    "That reverse WyTunnel TCP port is reserved or already used by another route on this bridge.",
+    "That reverse transport port is reserved or already used by another route on this bridge.",
   BRIDGE_PANEL_DOOR_PORT_CONFLICT:
     "That panel door loopback port conflicts with a reserved bridge port.",
 };
@@ -674,14 +650,26 @@ function describeRoute(route: NodeRouteView): string {
     route.transport === "wypie"
       ? (() => {
           const tel = route.telemetry;
+          const wpCfg = route.wypieConfig;
           const portPart = route.transportPort ? `:${route.transportPort}` : "";
+          const connectMode = tel?.connectMode ?? wpCfg?.connectMode ?? "forward";
+          const modePart =
+            connectMode === "reverse" ? " rev" : connectMode === "auto" ? " auto" : "";
+          const dirPart =
+            tel?.activeDirection === "reverse"
+              ? " <-"
+              : tel?.activeDirection === "forward" && connectMode !== "forward"
+                ? " ->"
+                : "";
           const slots =
             tel?.citadelAlive !== undefined || tel?.workhorseAlive !== undefined
               ? ` C${tel.citadelAlive ?? 0}/W${tel.workhorseAlive ?? 0}`
               : "";
           const weather = tel?.weatherMode ? ` ${tel.weatherMode}` : "";
           const epoch = tel?.activeEpoch !== undefined ? ` E${tel.activeEpoch}` : "";
-          return `wypie${portPart}${slots}${weather}${epoch}`;
+          const fo = tel?.failoversTotal ? ` fo=${tel.failoversTotal}` : "";
+          const fb = tel?.failbacksTotal ? ` fb=${tel.failbacksTotal}` : "";
+          return `wypie${portPart}${modePart}${dirPart}${slots}${weather}${epoch}${fo}${fb}`;
         })()
       : route.transport === "wytunnel"
       ? (() => {
@@ -876,6 +864,12 @@ type WypieConfigView = {
   canaryIntervalMs?: number;
   grantPps?: number;
   nodeTargetIp?: string | null;
+  connectMode?: WytunnelConnectMode;
+  autoPreferredDirection?: WytunnelAutoDirection;
+  autoFailoverDelaySec?: number;
+  autoFailback?: boolean;
+  autoFailbackProbeSec?: number;
+  reverseTransportPort?: number | null;
 };
 
 function parseWytunnelOptions(args: string[], usage: string): {
@@ -954,9 +948,17 @@ function parseWytunnelOptions(args: string[], usage: string): {
     if (norm === "auto" || norm === "clear" || norm === "none" || norm === "") {
       cfg.reverseTransportPort = null;
     } else if (/^\d+$/.test(norm)) {
-      cfg.reverseTransportPort = Number(norm);
+      const parsedPort = Number(norm);
+      if (parsedPort < 1 || parsedPort > 65535) {
+        throw new Error(
+          `--reverse-port expects a port (1-65535) or auto, got "${rawReversePort}"\n${usage}`,
+        );
+      }
+      cfg.reverseTransportPort = parsedPort;
     } else {
-      throw new Error(`--reverse-port expects a TCP port or auto, got "${rawReversePort}"\n${usage}`);
+      throw new Error(
+        `--reverse-port expects a port (1-65535) or auto, got "${rawReversePort}"\n${usage}`,
+      );
     }
   }
   const poolSize = intFlag(args, "pool-size");
@@ -1072,10 +1074,23 @@ function parseWytunnelOptions(args: string[], usage: string): {
     }
     cfg.cipher = norm;
   }
-  if (cfg.nodeTargetIp !== undefined && out.transport !== "wytunnel") {
-    wypieCfg.nodeTargetIp = cfg.nodeTargetIp;
-    if (out.transport === "wypie") {
-      delete cfg.nodeTargetIp;
+  const sharedWypieKeys = [
+    "nodeTargetIp",
+    "connectMode",
+    "autoPreferredDirection",
+    "autoFailoverDelaySec",
+    "autoFailback",
+    "autoFailbackProbeSec",
+    "reverseTransportPort",
+  ] as const;
+  if (out.transport !== "wytunnel") {
+    for (const key of sharedWypieKeys) {
+      if (cfg[key] !== undefined) {
+        (wypieCfg as Record<string, unknown>)[key] = cfg[key];
+        if (out.transport === "wypie") {
+          delete cfg[key];
+        }
+      }
     }
   }
   if (Object.keys(cfg).length > 0) out.transportConfig = cfg;
@@ -1114,7 +1129,7 @@ function printRouteSetupCommands(route: NodeRouteView): void {
 
 export async function cmdBridgeAdd(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-add --name=<name> --ipv4=<public ipv4> [--control-port=7000] [--udp-start=41000] [--udp-end=41031] [--default-transport=frp_tcp|wytunnel] [--frps=on|off] --confirm";
+    "Usage: bridge-add --name=<name> --ipv4=<public ipv4> [--control-port=7000] [--udp-start=41000] [--udp-end=41031] [--default-transport=frp_tcp|wytunnel|wypie] [--frps=on|off] --confirm";
   assertStrictArgs(args, {
     positionals: 0,
     valueFlags: ["name", "ipv4", "control-port", "udp-start", "udp-end", "default-transport", "frps"],
@@ -1166,7 +1181,7 @@ export async function cmdBridgeAdd(api: BridgeApi, args: string[]): Promise<void
 
 export async function cmdBridgeUpdate(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-update <bridge-id> [--name=<name>] [--panel-dns=<hostname|none>] [--panel-door-mode=direct|tunnel|auto] [--panel-door-port=<1024..65535>] [--reachability=on|off] [--default-transport=frp_tcp|wytunnel] [--frps=on|off] [--json]";
+    "Usage: bridge-update <bridge-id> [--name=<name>] [--panel-dns=<hostname|none>] [--panel-door-mode=direct|tunnel|auto] [--panel-door-port=<1024..65535>] [--reachability=on|off] [--default-transport=frp_tcp|wytunnel|wypie] [--frps=on|off] [--json]";
   assertStrictArgs(args, {
     positionals: 1,
     valueFlags: [
@@ -1545,7 +1560,7 @@ export async function cmdBridgeRoutes(api: BridgeApi, args: string[]): Promise<v
 
 export async function cmdBridgeRoutePrepare(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-route-prepare <node-id> <bridge-id> [--port=<udp port>] [--transport=frp_tcp|wytunnel] [--transport-port=<port>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] --confirm";
+    "Usage: bridge-route-prepare <node-id> <bridge-id> [--port=<udp port>] [--transport=frp_tcp|wytunnel|wypie] [--transport-port=<port>] [--connect-mode=forward|reverse|auto] [--reverse-port=<port|auto>] [--preferred-direction=forward|reverse] [--auto-failover-delay=<5..300>] [--auto-failback=on|off] [--auto-failback-probe=<30..3600>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] --confirm";
   assertStrictArgs(args, { positionals: 2, valueFlags: ["port", ...WYTUNNEL_VALUE_FLAGS], usage });
   const [rawNode, rawBridge] = positionals(args);
   const nodeId = requireUuid(rawNode, "node-id", usage);
@@ -1625,7 +1640,7 @@ function printApplySteps(result: ApplyRouteTransportResultView): void {
 
 export async function cmdBridgeRouteTransport(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel] [--transport-port=<port>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] [--node-target-ip=<ipv4|clear>] [--apply] --confirm";
+    "Usage: bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel|wypie] [--transport-port=<port>] [--connect-mode=forward|reverse|auto] [--reverse-port=<port|auto>] [--preferred-direction=forward|reverse] [--auto-failover-delay=<5..300>] [--auto-failback=on|off] [--auto-failback-probe=<30..3600>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] [--node-target-ip=<ipv4|clear>] [--apply] --confirm";
   assertStrictArgs(args, {
     positionals: 1,
     valueFlags: WYTUNNEL_VALUE_FLAGS,

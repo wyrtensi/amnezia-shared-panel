@@ -174,6 +174,46 @@ describe("BridgeRouteTransportStrip & bidirectional helpers", () => {
     expect(html).toContain("v1.0.0 → v1.0.1");
   });
 
+  it("renders WyPie bidirectional direction, reserve warning, and failover/failback counters", () => {
+    const html = renderToStaticMarkup(
+      <BridgeRouteTransportStrip
+        transport="wypie"
+        transportPort={15104}
+        wypieConfig={{
+          connectMode: "auto",
+          autoPreferredDirection: "forward",
+          reverseTransportPort: 15204,
+          citadelSlots: 4,
+          workhorseSlots: 16,
+        }}
+        telemetry={{
+          version: "1.3.0",
+          connectMode: "auto",
+          activeDirection: "reverse",
+          citadelAlive: 4,
+          workhorseAlive: 16,
+          weatherMode: "Calm",
+          failoversTotal: 2,
+          failbacksTotal: 1,
+        }}
+        t={tFor("en")}
+      />,
+    );
+    expect(html).toContain("auto");
+    expect(html).toContain("←");
+    expect(html).toContain("reserve");
+    expect(html).toContain("fo 2");
+    expect(html).toContain("fb 1");
+
+    const dialogSrc = readFileSync(
+      fileURLToPath(new URL("./bridge-transport-dialog.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(dialogSrc).toContain("setWpConnectMode");
+    expect(dialogSrc).toContain('t("bridge.wypie.connectMode")');
+    expect(dialogSrc).toContain('t("bridge.wypie.reversePort")');
+  });
+
   it("exposes all three distinct transports (wypie, wytunnel, frp_tcp) across transport dialog, bridges tab, and node routes editor", () => {
     const dialogSrc = readFileSync(
       fileURLToPath(new URL("./bridge-transport-dialog.tsx", import.meta.url)),

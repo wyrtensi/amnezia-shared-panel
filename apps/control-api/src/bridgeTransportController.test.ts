@@ -1759,7 +1759,7 @@ describe("BridgeTransportController", () => {
       transportPskNonce: encPsk.nonce,
       transportPskAuthTag: encPsk.authTag,
       transportPskKeyVersion: encPsk.keyVersion,
-      transportConfigJson: { enableEsp: true, nodeTargetIp: "203.0.113.10" },
+      transportConfigJson: { enableEsp: true, nodeTargetIp: "45.10.20.99" },
     });
 
     const bridgePayloads: Array<Record<string, unknown>> = [];
@@ -1927,6 +1927,12 @@ describe("BridgeTransportController", () => {
       sha256Amd64: shaAmd64,
       sha256Arm64: shaArm64,
     });
+    expect(nodePayloads.find((p) => p.action === "stage_wypie")).toMatchObject({
+      action: "stage_wypie",
+      nodePrimaryIp: "45.10.20.99",
+    });
+    // Legacy bridge-agent without wypie.bidirectional.v1 must NOT receive bridgeIp (strict schema compat).
+    expect(bridgePayloads.find((p) => p.action === "apply_wypie")).not.toHaveProperty("bridgeIp");
     // Competing transports stopped cleanly before bridge apply_wypie.
     expect(bridgePayloads.map((p) => p.action)).toEqual([
       "stage_wypie",
@@ -2161,5 +2167,214 @@ describe("BridgeTransportController", () => {
     await expect(
       controllerFor(dbWpOff, wpOffFetch).applyBridgeFrps(admin, bridgeId, false),
     ).rejects.toMatchObject({ statusCode: 409, code: "BRIDGE_FRPS_IN_USE" });
+  });
+
+  it("gates WyPie reverse/auto on wypie.bidirectional.v1 and >= v1.3.0, and forwards bidirectional fields to node & bridge", async () => {
+    const pskHex = "3".repeat(64);
+    const encPsk = makeEncrypted(pskHex);
+
+    const makeSetup = (opts: {
+      bridgeCaps: string[];
+      nodeCaps: string[];
+      wypieTag: string;
+    }) => {
+      const { db, baseRow } = makeFakeDb({});
+      Object.assign(baseRow, {
+        routeTransport: "wypie",
+        transportPort: 15104,
+        reverseTransportPort: 15204,
+        frpsEnabled: false,
+        transportPskCiphertext: encPsk.ciphertext,
+        transportPskNonce: encPsk.nonce,
+        transportPskAuthTag: encPsk.authTag,
+        transportPskKeyVersion: encPsk.keyVersion,
+        transportConfigJson: {
+          nodeTargetIp: "45.10.20.99",
+          connectMode: "auto",
+          autoPreferredDirection: "reverse",
+          autoFailoverDelaySec: 25,
+          autoFailback: false,
+          autoFailbackProbeSec: 240,
+          reverseTransportPort: 15204,
+        },
+      });
+      const bridgePayloads: Array<Record<string, unknown>> = [];
+      const nodePayloads: Array<Record<string, unknown>> = [];
+      let currentBridgeOpId = "";
+      let lastBridgeAction = "";
+      const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/server/transport") && method === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                available: true,
+                capabilities: opts.nodeCaps,
+                id: "op-node-bidir",
+                state: "succeeded",
+                message: "ok",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/server/transport") && method === "POST") {
+          nodePayloads.push(parseJsonBody(init));
+          return Promise.resolve(
+            new Response(JSON.stringify({ id: "op-node-bidir", accepted: true }), { status: 202 }),
+          );
+        }
+        if (url.endsWith("/v1/identity")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                bridgeId,
+                agentVersion: "0.6.0",
+                apiVersion: 1,
+                capabilities: opts.bridgeCaps,
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/v1/transport") && method === "POST") {
+          const body = parseJsonBody(init);
+          currentBridgeOpId = String(body.operationId);
+          lastBridgeAction = String(body.action);
+          bridgePayloads.push(body);
+          return Promise.resolve(
+            new Response(JSON.stringify({ accepted: true, operationId: currentBridgeOpId }), {
+              status: 202,
+            }),
+          );
+        }
+        if (url.includes("/v1/transport?operationId=")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                state: "succeeded",
+                operationId: currentBridgeOpId,
+                action: lastBridgeAction,
+                message: "ok",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/v1/status")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                bridgeId,
+                agentVersion: "0.6.0",
+                apiVersion: 1,
+                observedAt: "2026-12-30T00:00:00Z",
+                frps: { enabled: false, reachable: false, version: null },
+                applied: { controlTcpPort: 7000, udpPortStart: 41000, udpPortEnd: 41031 },
+                proxies: [],
+                wypie: [
+                  {
+                    routeId,
+                    remotePort: 41000,
+                    online: true,
+                    registrationMarker: "wp-bidir-1",
+                    telemetry: {
+                      version: "1.3.0",
+                      mode: "udp_relay",
+                      connectMode: "auto",
+                      activeDirection: "reverse",
+                      failoversTotal: 1,
+                      failbacksTotal: 0,
+                    },
+                  },
+                ],
+                errors: [],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 503 }));
+      }) as unknown as typeof fetch;
+
+      const controller = new BridgeTransportController({
+        db,
+        keyring,
+        managementHosts: ["host.docker.internal"],
+        wypieRelease: () =>
+          Promise.resolve({
+            repository: "wyrtensi/wypie",
+            tag: opts.wypieTag,
+            version: opts.wypieTag.replace(/^v/, ""),
+            htmlUrl: `https://github.com/wyrtensi/wypie/releases/tag/${opts.wypieTag}`,
+            publishedAt: null,
+            source: "local_dir" as const,
+            isPrivate: true,
+            assets: { amd64: null, arm64: null },
+          }),
+        fetchImpl,
+        pollIntervalMs: 0,
+        postApplyPollDelayMs: 0,
+      });
+      return { controller, bridgePayloads, nodePayloads };
+    };
+
+    const noBridgeBidir = makeSetup({
+      bridgeCaps: ["status.v1", "transport.v1", "wypie.v1"],
+      nodeCaps: ["wypie.v1", "wypie.bidirectional.v1"],
+      wypieTag: "v1.3.0",
+    });
+    await expect(
+      noBridgeBidir.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "BRIDGE_TRANSPORT_UNSUPPORTED" });
+
+    const noNodeBidir = makeSetup({
+      bridgeCaps: ["status.v1", "transport.v1", "wypie.v1", "wypie.bidirectional.v1"],
+      nodeCaps: ["wypie.v1"],
+      wypieTag: "v1.3.0",
+    });
+    await expect(
+      noNodeBidir.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "NODE_TRANSPORT_UNSUPPORTED" });
+
+    const oldVersion = makeSetup({
+      bridgeCaps: ["status.v1", "transport.v1", "wypie.v1", "wypie.bidirectional.v1"],
+      nodeCaps: ["wypie.v1", "wypie.bidirectional.v1"],
+      wypieTag: "v1.2.0",
+    });
+    await expect(
+      oldVersion.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "WYPIE_VERSION_UNSUPPORTED" });
+
+    const okSetup = makeSetup({
+      bridgeCaps: ["status.v1", "transport.v1", "wypie.v1", "wypie.bidirectional.v1"],
+      nodeCaps: ["wypie.v1", "wypie.bidirectional.v1"],
+      wypieTag: "v1.3.0",
+    });
+    const res = await okSetup.controller.applyRouteTransport(admin, routeId, { mode: "apply" });
+    expect(res.ok).toBe(true);
+    expect(res.connected).toBe(true);
+    expect(okSetup.nodePayloads.find((p) => p.action === "stage_wypie")).toMatchObject({
+      action: "stage_wypie",
+      nodePrimaryIp: "45.10.20.99",
+      connectMode: "auto",
+      reverseTransportPort: 15204,
+      autoPreferredDirection: "reverse",
+      autoFailoverDelaySec: 25,
+      autoFailback: false,
+      autoFailbackProbeSec: 240,
+    });
+    expect(okSetup.bridgePayloads.find((p) => p.action === "apply_wypie")).toMatchObject({
+      action: "apply_wypie",
+      nodeIp: "45.10.20.99",
+      bridgeIp: "45.10.20.10",
+      connectMode: "auto",
+      reverseTransportPort: 15204,
+      autoPreferredDirection: "reverse",
+      autoFailoverDelaySec: 25,
+      autoFailback: false,
+      autoFailbackProbeSec: 240,
+    });
   });
 });

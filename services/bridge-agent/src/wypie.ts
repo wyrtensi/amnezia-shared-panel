@@ -35,6 +35,8 @@ type RawPeer = {
 type RawWypieMetrics = {
   version?: unknown;
   mode?: unknown;
+  connectMode?: unknown;
+  activeDirection?: unknown;
   uptimeSec?: unknown;
   activeSessions?: unknown;
   handshakeComplete?: unknown;
@@ -48,6 +50,8 @@ type RawWypieMetrics = {
   chiralShifts?: unknown;
   seedCoordCount?: unknown;
   silentDrops?: unknown;
+  failoversTotal?: unknown;
+  failbacksTotal?: unknown;
   txPackets?: unknown;
   rxPackets?: unknown;
   peers?: unknown;
@@ -176,6 +180,14 @@ export const parseWypieTelemetry = (raw: RawWypieMetrics): WypieTelemetry => {
   return {
     ...(typeof raw.version === "string" && raw.version.length <= 64 ? { version: raw.version } : {}),
     ...(raw.mode === "udp_relay" || raw.mode === "fabric" ? { mode: raw.mode } : {}),
+    ...(raw.connectMode === "forward" || raw.connectMode === "reverse" || raw.connectMode === "auto"
+      ? { connectMode: raw.connectMode }
+      : {}),
+    ...(raw.activeDirection === "forward" ||
+    raw.activeDirection === "reverse" ||
+    raw.activeDirection === "none"
+      ? { activeDirection: raw.activeDirection }
+      : {}),
     ...(hs !== undefined ? { handshakeComplete: hs } : {}),
     ...(isWeatherMode(raw.weatherMode) ? { weatherMode: raw.weatherMode } : {}),
     ...(nonNegInt(raw.uptimeSec) !== undefined ? { uptimeSec: nonNegInt(raw.uptimeSec) } : {}),
@@ -189,6 +201,8 @@ export const parseWypieTelemetry = (raw: RawWypieMetrics): WypieTelemetry => {
     ...(nonNegInt(raw.chiralShifts) !== undefined ? { chiralShifts: nonNegInt(raw.chiralShifts) } : {}),
     ...(nonNegInt(raw.seedCoordCount) !== undefined ? { seedCoordCount: nonNegInt(raw.seedCoordCount) } : {}),
     ...(nonNegInt(raw.silentDrops) !== undefined ? { silentDrops: nonNegInt(raw.silentDrops) } : {}),
+    ...(nonNegInt(raw.failoversTotal) !== undefined ? { failoversTotal: nonNegInt(raw.failoversTotal) } : {}),
+    ...(nonNegInt(raw.failbacksTotal) !== undefined ? { failbacksTotal: nonNegInt(raw.failbacksTotal) } : {}),
     ...(nonNegInt(raw.txPackets) !== undefined ? { txPackets: nonNegInt(raw.txPackets) } : {}),
     ...(nonNegInt(raw.rxPackets) !== undefined ? { rxPackets: nonNegInt(raw.rxPackets) } : {}),
     ...(carriers ? { carriers } : {}),

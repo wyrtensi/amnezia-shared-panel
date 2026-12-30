@@ -352,6 +352,7 @@ for req in "${REQUESTS_DIR}"/*.json; do
       ROUTE_ID="$(json_str routeId)"
       REMOTE_PORT="$(json_num remotePort)"
       NODE_IP="$(json_str nodeIp)"
+      BRIDGE_IP="$(json_str bridgeIp)"
       TRANSPORT_PORT="$(json_num transportPort)"
       PSK="$(json_str psk)"
       ENABLE_ESP="$(json_bool enableEsp)"
@@ -365,13 +366,31 @@ for req in "${REQUESTS_DIR}"/*.json; do
       ENABLE_CANARY="$(json_bool enableCanary)"
       CANARY_INTERVAL="$(json_num canaryIntervalMs)"
       GRANT_PPS="$(json_num grantPps)"
+      CONNECT_MODE="$(json_str connectMode)"
+      REVERSE_PORT="$(json_num reverseTransportPort)"
+      AUTO_PREFERRED="$(json_str autoPreferredDirection)"
+      AUTO_FAILOVER_DELAY="$(json_num autoFailoverDelaySec)"
+      AUTO_FAILBACK="$(json_bool autoFailback)"
+      AUTO_FAILBACK_PROBE="$(json_num autoFailbackProbeSec)"
       VERSION="$(json_str version)"
       REPO="$(json_str repo)"
       if [[ ! "$ROUTE_ID" =~ $UUID_RE ]] || ! is_port "$REMOTE_PORT" || ! is_ipv4 "$NODE_IP" || ! is_port "$TRANSPORT_PORT"; then
         OUT_MSG="invalid route/port/nodeIp fields"
         RC=2
+      elif [ -n "$BRIDGE_IP" ] && ! is_ipv4 "$BRIDGE_IP"; then
+        OUT_MSG="invalid bridgeIp"
+        RC=2
       elif [ -z "$PSK" ] || [[ ! "$PSK" =~ $PSK_RE ]]; then
         OUT_MSG="invalid psk"
+        RC=2
+      elif [ -n "$CONNECT_MODE" ] && [ "$CONNECT_MODE" != "forward" ] && [ "$CONNECT_MODE" != "reverse" ] && [ "$CONNECT_MODE" != "auto" ]; then
+        OUT_MSG="invalid connectMode"
+        RC=2
+      elif [ -n "$REVERSE_PORT" ] && ! is_port "$REVERSE_PORT"; then
+        OUT_MSG="invalid reverseTransportPort"
+        RC=2
+      elif [ -n "$AUTO_PREFERRED" ] && [ "$AUTO_PREFERRED" != "forward" ] && [ "$AUTO_PREFERRED" != "reverse" ]; then
+        OUT_MSG="invalid autoPreferredDirection"
         RC=2
       else
         PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
@@ -387,6 +406,7 @@ for req in "${REQUESTS_DIR}"/*.json; do
             --transport-port "$TRANSPORT_PORT"
             --psk-file "$PSK_PATH"
           )
+          [ -n "$BRIDGE_IP" ] && cmd+=(--bridge-ip "$BRIDGE_IP")
           [ "$ENABLE_ESP" = "true" ] && cmd+=(--enable-esp)
           [ "$ENABLE_TCP2" = "true" ] && cmd+=(--enable-tcp2)
           [ -n "$TCP2_START" ] && cmd+=(--tcp2-port-start "$TCP2_START")
@@ -398,6 +418,18 @@ for req in "${REQUESTS_DIR}"/*.json; do
           [ "$ENABLE_CANARY" = "false" ] && cmd+=(--no-canary)
           [ -n "$CANARY_INTERVAL" ] && cmd+=(--canary-interval-ms "$CANARY_INTERVAL")
           [ -n "$GRANT_PPS" ] && cmd+=(--grant-pps "$GRANT_PPS")
+          if [ -n "$CONNECT_MODE" ] && [ "$CONNECT_MODE" != "forward" ]; then
+            cmd+=(--connect-mode "$CONNECT_MODE")
+            [ -n "$REVERSE_PORT" ] && cmd+=(--reverse-port "$REVERSE_PORT")
+            [ -n "$AUTO_PREFERRED" ] && cmd+=(--preferred-direction "$AUTO_PREFERRED")
+            [ -n "$AUTO_FAILOVER_DELAY" ] && cmd+=(--auto-failover-delay "$AUTO_FAILOVER_DELAY")
+            if [ "$AUTO_FAILBACK" = "false" ]; then
+              cmd+=(--no-auto-failback)
+            elif [ "$AUTO_FAILBACK" = "true" ]; then
+              cmd+=(--auto-failback)
+            fi
+            [ -n "$AUTO_FAILBACK_PROBE" ] && cmd+=(--auto-failback-probe "$AUTO_FAILBACK_PROBE")
+          fi
           [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
           [ -n "$REPO" ] && cmd+=(--repo "$REPO")
           OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?

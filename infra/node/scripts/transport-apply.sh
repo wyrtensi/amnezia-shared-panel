@@ -377,6 +377,7 @@ case "$ACTION" in
   stage_wypie)
     [ -f "${NODE_DIR}/scripts/install-wypie-node.sh" ] || fail_out "missing scripts/install-wypie-node.sh"
     BRIDGE_IP="$(json_string bridgeIp)"
+    NODE_PRIMARY_IP="$(json_string nodePrimaryIp)"
     REMOTE_PORT="$(json_number remotePort)"
     TRANSPORT_PORT="$(json_number transportPort)"
     PSK="$(json_string psk)"
@@ -391,12 +392,30 @@ case "$ACTION" in
     ENABLE_CANARY="$(json_bool enableCanary)"
     CANARY_INTERVAL="$(json_number canaryIntervalMs)"
     GRANT_PPS="$(json_number grantPps)"
+    CONNECT_MODE="$(json_string connectMode)"
+    REVERSE_PORT="$(json_number reverseTransportPort)"
+    AUTO_PREFERRED="$(json_string autoPreferredDirection)"
+    AUTO_FAILOVER_DELAY="$(json_number autoFailoverDelaySec)"
+    AUTO_FAILBACK="$(json_bool autoFailback)"
+    AUTO_FAILBACK_PROBE="$(json_number autoFailbackProbeSec)"
     VERSION="$(json_string version)"
     REPO="$(json_string repo)"
     is_ipv4 "$BRIDGE_IP" || fail_out "invalid bridgeIp"
+    if [ -n "$NODE_PRIMARY_IP" ]; then
+      is_ipv4 "$NODE_PRIMARY_IP" || fail_out "invalid nodePrimaryIp"
+    fi
     is_port "$TRANSPORT_PORT" || fail_out "invalid transportPort"
     if [ -z "$PSK" ] || [[ ! "$PSK" =~ $PSK_RE ]]; then
       fail_out "invalid psk"
+    fi
+    if [ -n "$CONNECT_MODE" ] && [ "$CONNECT_MODE" != "forward" ] && [ "$CONNECT_MODE" != "reverse" ] && [ "$CONNECT_MODE" != "auto" ]; then
+      fail_out "invalid connectMode"
+    fi
+    if [ -n "$REVERSE_PORT" ]; then
+      is_port "$REVERSE_PORT" || fail_out "invalid reverseTransportPort"
+    fi
+    if [ -n "$AUTO_PREFERRED" ] && [ "$AUTO_PREFERRED" != "forward" ] && [ "$AUTO_PREFERRED" != "reverse" ]; then
+      fail_out "invalid autoPreferredDirection"
     fi
     mkdir -p "$WYPIE_ETC_DIR" || fail_out "failed to create ${WYPIE_ETC_DIR}"
     PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
@@ -413,6 +432,9 @@ case "$ACTION" in
       --psk-file "$PSK_PATH"
       --keep-frpc
     )
+    if [ -n "$NODE_PRIMARY_IP" ] && command -v ip >/dev/null 2>&1 && ip -4 addr show 2>/dev/null | grep -Fq "inet ${NODE_PRIMARY_IP}/"; then
+      cmd+=(--bind-ip "$NODE_PRIMARY_IP")
+    fi
     [ -n "$REMOTE_PORT" ] && cmd+=(--remote-port "$REMOTE_PORT")
     [ "$ENABLE_ESP" = "true" ] && cmd+=(--enable-esp)
     [ "$ENABLE_TCP2" = "true" ] && cmd+=(--enable-tcp2)
@@ -425,6 +447,18 @@ case "$ACTION" in
     [ "$ENABLE_CANARY" = "false" ] && cmd+=(--no-canary)
     [ -n "$CANARY_INTERVAL" ] && cmd+=(--canary-interval-ms "$CANARY_INTERVAL")
     [ -n "$GRANT_PPS" ] && cmd+=(--grant-pps "$GRANT_PPS")
+    if [ -n "$CONNECT_MODE" ] && [ "$CONNECT_MODE" != "forward" ]; then
+      cmd+=(--connect-mode "$CONNECT_MODE")
+      [ -n "$REVERSE_PORT" ] && cmd+=(--reverse-port "$REVERSE_PORT")
+      [ -n "$AUTO_PREFERRED" ] && cmd+=(--preferred-direction "$AUTO_PREFERRED")
+      [ -n "$AUTO_FAILOVER_DELAY" ] && cmd+=(--auto-failover-delay "$AUTO_FAILOVER_DELAY")
+      if [ "$AUTO_FAILBACK" = "false" ]; then
+        cmd+=(--no-auto-failback)
+      elif [ "$AUTO_FAILBACK" = "true" ]; then
+        cmd+=(--auto-failback)
+      fi
+      [ -n "$AUTO_FAILBACK_PROBE" ] && cmd+=(--auto-failback-probe "$AUTO_FAILBACK_PROBE")
+    fi
     [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
     [ -n "$REPO" ] && cmd+=(--repo "$REPO")
     if ! "${cmd[@]}" >>"$LOG" 2>&1; then

@@ -294,3 +294,238 @@ echo "staged-ok"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("install-wypie-bridge supports bidirectional reverse/auto flags and fw.sh reverse UDP rule", () => {
+  const rev = run([
+    "--route-id", ROUTE_ID,
+    "--node-ip", "198.51.100.10",
+    "--remote-port", "41004",
+    "--transport-port", "15104",
+    "--connect-mode", "reverse",
+    "--reverse-port", "15204",
+    "--dry-run",
+  ]);
+  assert.equal(rev.status, 0, rev.stderr);
+  assert.match(rev.stdout, /connect_mode\s+=\s+reverse/);
+  assert.match(rev.stdout, /reverse_bind\s+=\s+0\.0\.0\.0:15204/);
+  assert.match(rev.stdout, /--connect-mode reverse --reverse-bind 0\.0\.0\.0:15204/);
+
+  const auto = run([
+    "--route-id", ROUTE_ID,
+    "--node-ip", "198.51.100.10",
+    "--remote-port", "41004",
+    "--transport-port", "15104",
+    "--connect-mode", "auto",
+    "--reverse-port", "15205",
+    "--preferred-direction", "reverse",
+    "--auto-failover-delay", "25",
+    "--no-auto-failback",
+    "--auto-failback-probe", "240",
+    "--dry-run",
+  ]);
+  assert.equal(auto.status, 0, auto.stderr);
+  assert.match(auto.stdout, /connect_mode\s+=\s+auto/);
+  assert.match(auto.stdout, /--connect-mode auto --reverse-bind 0\.0\.0\.0:15205/);
+  assert.match(auto.stdout, /--preferred-direction reverse/);
+  assert.match(auto.stdout, /--auto-failover-delay-secs 25/);
+  assert.match(auto.stdout, /--auto-failback-probe-secs 240/);
+  assert.match(auto.stdout, /--no-auto-failback/);
+
+  // Reject invalid bidirectional inputs.
+  assert.notEqual(
+    run([
+      "--route-id", ROUTE_ID,
+      "--node-ip", "198.51.100.10",
+      "--remote-port", "41004",
+      "--transport-port", "15104",
+      "--connect-mode", "invalid",
+      "--dry-run",
+    ]).status,
+    0,
+  );
+  assert.notEqual(
+    run([
+      "--route-id", ROUTE_ID,
+      "--node-ip", "198.51.100.10",
+      "--remote-port", "41004",
+      "--transport-port", "15104",
+      "--auto-failover-delay", "4",
+      "--dry-run",
+    ]).status,
+    0,
+  );
+
+  // Verify fw.sh opens reverse UDP INPUT rule when connect_mode != forward.
+  const src = readFileSync(SCRIPT, "utf8");
+  assert.match(
+    src,
+    /filter INPUT -i \$\{wan_if\} -s \$\{node_ip\}\/32 -p udp --dport \$\{reverse_port\} -j ACCEPT/,
+  );
+});
+
+test("bridge transport-apply.sh apply_wypie forwards bidirectional flags", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-br-bidir-apply-"));
+  try {
+    const scriptsDir = join(dir, "bridge/scripts");
+    const reqDir = join(dir, "spool/requests");
+    const resDir = join(dir, "spool/results");
+    const lockDir = join(dir, "lock");
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(reqDir, { recursive: true });
+    mkdirSync(resDir, { recursive: true });
+
+    const captureFile = join(dir, "capture.txt");
+    writeFileSync(
+      join(scriptsDir, "install-wypie-bridge.sh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > ${JSON.stringify(captureFile)}
+echo "bridge-applied-ok"
+`,
+      { mode: 0o755 },
+    );
+
+    const opId = "bbbbbbbb-1111-4222-8333-444444444444";
+    writeFileSync(
+      join(reqDir, `${opId}.json`),
+      JSON.stringify({
+        operationId: opId,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        bridgeIp: "203.0.113.7",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        connectMode: "auto",
+        reverseTransportPort: 15204,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 25,
+        autoFailback: false,
+        autoFailbackProbeSec: 240,
+      }),
+    );
+
+    const res = spawnSync("bash", [TRANSPORT_APPLY], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AMNEZIA_BRIDGE_DIR: join(dir, "bridge"),
+        BRIDGE_TRANSPORT_SPOOL_DIR: join(dir, "spool"),
+        BRIDGE_TRANSPORT_LOCK_DIR: lockDir,
+        WYPIE_ETC_DIR: join(dir, "etc"),
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const captured = readFileSync(captureFile, "utf8");
+    assert.match(captured, /--bridge-ip 203\.0\.113\.7/);
+    assert.match(captured, /--connect-mode auto/);
+    assert.match(captured, /--reverse-port 15204/);
+    assert.match(captured, /--preferred-direction reverse/);
+    assert.match(captured, /--auto-failover-delay 25/);
+    assert.match(captured, /--no-auto-failback/);
+    assert.match(captured, /--auto-failback-probe 240/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("install-wypie-bridge gates --bridge-ip binding on local NIC presence and resolves multi-IP WAN_IF", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-br-bindip-"));
+  try {
+    const mockBinLocal = join(dir, "bin-local");
+    const mockBinAddrFallback = join(dir, "bin-addr");
+    const mockBinNat = join(dir, "bin-nat");
+    mkdirSync(mockBinLocal, { recursive: true });
+    mkdirSync(mockBinAddrFallback, { recursive: true });
+    mkdirSync(mockBinNat, { recursive: true });
+
+    writeFileSync(
+      join(mockBinLocal, "ip"),
+      `#!/usr/bin/env bash
+if [ "$1" = "-4" ] && [ "$2" = "-o" ] && [ "$3" = "addr" ] && [ "$4" = "show" ] && [ "$5" = "to" ] && [ "$6" = "203.0.113.7/32" ]; then
+  echo "3: eth1    inet 203.0.113.7/24 scope global eth1"
+  exit 0
+fi
+if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ] && [ "$5" = "from" ] && [ "$6" = "203.0.113.7" ]; then
+  echo "198.51.100.10 from 203.0.113.7 via 203.0.113.1 dev eth1 src 203.0.113.7"
+  exit 0
+fi
+echo "198.51.100.10 via 192.0.2.1 dev eth0 src 192.0.2.10"
+`,
+      { mode: 0o755 },
+    );
+
+    writeFileSync(
+      join(mockBinAddrFallback, "ip"),
+      `#!/usr/bin/env bash
+if [ "$1" = "-4" ] && [ "$2" = "-o" ] && [ "$3" = "addr" ] && [ "$4" = "show" ] && [ "$5" = "to" ] && [ "$6" = "203.0.113.7/32" ]; then
+  echo "4: eth2@if9    inet 203.0.113.7/24 scope global eth2"
+  exit 0
+fi
+if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ] && [ "$5" = "from" ]; then
+  exit 1
+fi
+echo "198.51.100.10 via 192.0.2.1 dev eth0 src 192.0.2.10"
+`,
+      { mode: 0o755 },
+    );
+
+    writeFileSync(
+      join(mockBinNat, "ip"),
+      `#!/usr/bin/env bash
+if [ "$1" = "-4" ] && [ "$2" = "-o" ] && [ "$3" = "addr" ] && [ "$4" = "show" ] && [ "$5" = "to" ]; then
+  exit 0
+fi
+echo "198.51.100.10 via 192.0.2.1 dev eth0 src 10.0.0.5"
+`,
+      { mode: 0o755 },
+    );
+
+    const args = [
+      SCRIPT,
+      "--route-id", ROUTE_ID,
+      "--node-ip", "198.51.100.10",
+      "--bridge-ip", "203.0.113.7",
+      "--remote-port", "41004",
+      "--transport-port", "15104",
+      "--connect-mode", "auto",
+      "--reverse-port", "15204",
+      "--dry-run",
+    ];
+
+    const localRes = spawnSync("bash", args, {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${mockBinLocal}:${process.env.PATH}` },
+    });
+    assert.equal(localRes.status, 0, localRes.stderr);
+    assert.match(localRes.stdout, /bind_ip\s+=\s+203\.0\.113\.7/);
+    assert.match(localRes.stdout, /wan_if\s+=\s+eth1/);
+    assert.match(localRes.stdout, /--bind 203\.0\.113\.7:0/);
+    assert.match(localRes.stdout, /--reverse-bind 203\.0\.113\.7:15204/);
+
+    const fallbackRes = spawnSync("bash", args, {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${mockBinAddrFallback}:${process.env.PATH}` },
+    });
+    assert.equal(fallbackRes.status, 0, fallbackRes.stderr);
+    assert.match(fallbackRes.stdout, /bind_ip\s+=\s+203\.0\.113\.7/);
+    assert.match(fallbackRes.stdout, /wan_if\s+=\s+eth2/);
+
+    const natRes = spawnSync("bash", args, {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${mockBinNat}:${process.env.PATH}` },
+    });
+    assert.equal(natRes.status, 0, natRes.stderr);
+    assert.match(natRes.stdout, /bind_ip\s+=\s+0\.0\.0\.0/);
+    assert.match(natRes.stdout, /wan_if\s+=\s+eth0/);
+    assert.doesNotMatch(natRes.stdout, /--bind 203\.0\.113\.7:0/);
+    assert.match(natRes.stdout, /--reverse-bind 0\.0\.0\.0:15204/);
+
+    // Shared systemd ExecStart template stays backward-compatible without requiring ${BIND_IP}.
+    const src = readFileSync(SCRIPT, "utf8");
+    assert.doesNotMatch(src, /ExecStart=.*\$\{BIND_IP\}/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

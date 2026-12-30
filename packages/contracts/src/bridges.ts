@@ -85,6 +85,8 @@ export const BRIDGE_WYPIE_DEFAULT_PORT_BASE = 15100;
 export const WYPIE_DEFAULT_REPO = "wyrtensi/wypie";
 export const WYPIE_FALLBACK_TAG = "v1.0.1";
 export const WYPIE_CAPABILITY = "wypie.v1";
+export const WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
+export const WYPIE_BIDIRECTIONAL_MIN_VERSION = "1.3.0";
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START = 41100;
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END = 41131;
 export const BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS = 4;
@@ -93,6 +95,22 @@ export const BRIDGE_WYPIE_DEFAULT_DUTY_QUANTUM_BYTES = 4_194_304;
 export const BRIDGE_WYPIE_DEFAULT_RATCHET_INTERVAL_SEC = 600;
 export const BRIDGE_WYPIE_DEFAULT_CANARY_INTERVAL_MS = 1000;
 export const BRIDGE_WYPIE_DEFAULT_GRANT_PPS = 20_000;
+export const BRIDGE_WYPIE_DEFAULT_AUTO_FAILOVER_DELAY_SEC = 15;
+export const BRIDGE_WYPIE_DEFAULT_AUTO_FAILBACK_PROBE_SEC = 120;
+
+export const WYPIE_CONNECT_MODES = ["forward", "reverse", "auto"] as const;
+export const wypieConnectModeSchema = z.enum(WYPIE_CONNECT_MODES);
+export type WypieConnectMode = z.infer<typeof wypieConnectModeSchema>;
+
+export const WYPIE_AUTO_DIRECTIONS = ["forward", "reverse"] as const;
+export const wypieAutoDirectionSchema = z.enum(WYPIE_AUTO_DIRECTIONS);
+export type WypieAutoDirection = z.infer<typeof wypieAutoDirectionSchema>;
+
+export const WYPIE_ACTIVE_DIRECTIONS = ["forward", "reverse", "none"] as const;
+export const wypieActiveDirectionSchema = z.enum(WYPIE_ACTIVE_DIRECTIONS);
+export type WypieActiveDirection = z.infer<typeof wypieActiveDirectionSchema>;
+
+const portSchema = z.int().min(1).max(65_535);
 
 export const WYPIE_WEATHER_MODES = [
   "Calm",
@@ -183,6 +201,18 @@ const wypieTransportConfigFields = {
   grantPps: z.int().min(100).max(655_350),
   /** Optional node public IPv4 override for bridge -> node traffic. */
   nodeTargetIp: publicIpv4Schema.nullable().optional(),
+  /** WyPie initiation mode: `forward` (bridge -> node), `reverse` (node -> bridge), or `auto` (bidirectional). */
+  connectMode: wypieConnectModeSchema,
+  /** Preferred initiation direction when `connectMode === "auto"`. */
+  autoPreferredDirection: wypieAutoDirectionSchema,
+  /** Seconds without peer RX before reserve direction initiates in `auto` mode (`5..300`). */
+  autoFailoverDelaySec: z.int().min(5).max(300),
+  /** Whether `auto` mode probes and fails back to the preferred direction. */
+  autoFailback: z.boolean(),
+  /** Interval in seconds between DirProbe failback checks in `auto` mode (`30..3600`). */
+  autoFailbackProbeSec: z.int().min(30).max(3600),
+  /** Optional inbound UDP port on the bridge for `reverse`/`auto` (`null`/`undefined` = same as `transportPort`). */
+  reverseTransportPort: portSchema.nullable().optional(),
 };
 
 export const wypieTransportConfigBaseSchema = z.object({
@@ -212,6 +242,15 @@ export const wypieTransportConfigBaseSchema = z.object({
     BRIDGE_WYPIE_DEFAULT_CANARY_INTERVAL_MS,
   ),
   grantPps: wypieTransportConfigFields.grantPps.default(BRIDGE_WYPIE_DEFAULT_GRANT_PPS),
+  connectMode: wypieTransportConfigFields.connectMode.default("forward"),
+  autoPreferredDirection: wypieTransportConfigFields.autoPreferredDirection.default("forward"),
+  autoFailoverDelaySec: wypieTransportConfigFields.autoFailoverDelaySec.default(
+    BRIDGE_WYPIE_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
+  ),
+  autoFailback: wypieTransportConfigFields.autoFailback.default(true),
+  autoFailbackProbeSec: wypieTransportConfigFields.autoFailbackProbeSec.default(
+    BRIDGE_WYPIE_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
+  ),
 });
 
 export const wypieTransportConfigPatchSchema = z
@@ -240,6 +279,10 @@ export type WypieTransportConfig = z.infer<typeof wypieTransportConfigSchema>;
 
 export const DEFAULT_WYPIE_TRANSPORT_CONFIG: WypieTransportConfig =
   wypieTransportConfigSchema.parse({});
+
+export const wypieConfigNeedsReversePort = (
+  cfg: Pick<WypieTransportConfig, "connectMode">,
+): boolean => cfg.connectMode !== "forward";
 
 export const normalizeWypieTransportConfig = (input: unknown): WypieTransportConfig => {
   const parsed = wypieTransportConfigSchema.safeParse(input ?? {});
@@ -730,7 +773,6 @@ export const bridgeRouteTelemetrySchema = z.object({
 });
 export type BridgeRouteTelemetry = z.infer<typeof bridgeRouteTelemetrySchema>;
 
-const portSchema = z.int().min(1).max(65_535);
 const bridgeNameSchema = z.string().trim().min(1).max(120);
 
 const PANEL_DNS_HOSTNAME_RE =
@@ -1474,6 +1516,7 @@ export const BRIDGE_ERROR_CODES = [
   "NODE_TRANSPORT_UNSUPPORTED",
   "NODE_TRANSPORT_FAILED",
   "WYTUNNEL_VERSION_UNSUPPORTED",
+  "WYPIE_VERSION_UNSUPPORTED",
   "BRIDGE_REVERSE_PORT_CONFLICT",
   "BRIDGE_PANEL_DOOR_PORT_CONFLICT",
 ] as const;

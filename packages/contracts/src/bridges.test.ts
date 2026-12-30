@@ -30,7 +30,12 @@ import {
   updateBridgeRequestSchema,
   updateBridgeRouteTransportRequestSchema,
   updateNodeRequestSchema,
+  WYPIE_BIDIRECTIONAL_CAPABILITY,
+  WYPIE_BIDIRECTIONAL_MIN_VERSION,
   WYTUNNEL_DEFAULT_REPO,
+  normalizeWypieTransportConfig,
+  wypieConfigNeedsReversePort,
+  wypieTransportConfigSchema,
   wytunnelReleaseSchema,
   wytunnelTransportConfigSchema,
 } from "./index.js";
@@ -712,5 +717,59 @@ describe("wytunnel ESP/L2TPv3 wire transport and fallback contracts", () => {
     expect(tel.activeRxTransport).toBe("l2tpv3");
     expect(tel.transportFailoversTotal).toBe(2);
     expect(tel.transportFailbacksTotal).toBe(1);
+  });
+});
+
+describe("bidirectional wypie contracts", () => {
+  it("exports capability and min version constants and defaults connectMode to forward", () => {
+    expect(WYPIE_BIDIRECTIONAL_CAPABILITY).toBe("wypie.bidirectional.v1");
+    expect(WYPIE_BIDIRECTIONAL_MIN_VERSION).toBe("1.3.0");
+    const def = normalizeWypieTransportConfig({});
+    expect(def.connectMode).toBe("forward");
+    expect(def.autoPreferredDirection).toBe("forward");
+    expect(def.autoFailoverDelaySec).toBe(15);
+    expect(def.autoFailback).toBe(true);
+    expect(def.autoFailbackProbeSec).toBe(120);
+    expect(def.reverseTransportPort).toBeUndefined();
+    expect(wypieConfigNeedsReversePort(def)).toBe(false);
+    expect(wypieConfigNeedsReversePort({ connectMode: "reverse" })).toBe(true);
+    expect(wypieConfigNeedsReversePort({ connectMode: "auto" })).toBe(true);
+  });
+
+  it("validates bidirectional WyPie config fields and telemetry", () => {
+    expect(
+      wypieTransportConfigSchema.safeParse({
+        connectMode: "auto",
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 20,
+        autoFailback: false,
+        autoFailbackProbeSec: 180,
+        reverseTransportPort: 15210,
+      }).success,
+    ).toBe(true);
+    expect(
+      wypieTransportConfigSchema.safeParse({ autoFailoverDelaySec: 4 }).success,
+    ).toBe(false);
+    expect(
+      wypieTransportConfigSchema.safeParse({ autoFailbackProbeSec: 29 }).success,
+    ).toBe(false);
+    expect(
+      wypieTransportConfigSchema.safeParse({ reverseTransportPort: 70000 }).success,
+    ).toBe(false);
+
+    const tel = bridgeRouteTelemetrySchema.parse({
+      version: "1.3.0",
+      mode: "udp_relay",
+      connectMode: "auto",
+      activeDirection: "reverse",
+      failoversTotal: 3,
+      failbacksTotal: 1,
+      citadelAlive: 4,
+      workhorseAlive: 16,
+    });
+    expect(tel.connectMode).toBe("auto");
+    expect(tel.activeDirection).toBe("reverse");
+    expect(tel.failoversTotal).toBe(3);
+    expect(tel.failbacksTotal).toBe(1);
   });
 });

@@ -14,6 +14,8 @@ export const WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
 export const WYTUNNEL_RAW_TRANSPORTS_CAPABILITY = "wytunnel.raw_transports.v1";
 /** Reported when bridge-agent + host scripts support WyPie v1 UDP relay transport. */
 export const WYPIE_CAPABILITY = "wypie.v1";
+/** Reported when bridge-agent + host scripts support bidirectional WyPie (`reverse`/`auto`, `>= 1.3.0`). */
+export const WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 
 /** Fixed enum: the panel keys behavior off these, never off the message text. */
 export const ERROR_CODES = [
@@ -124,6 +126,8 @@ export type WypieCarriers = {
 export type WypieTelemetry = {
   version?: string;
   mode?: "udp_relay" | "fabric";
+  connectMode?: "forward" | "reverse" | "auto";
+  activeDirection?: "forward" | "reverse" | "none";
   handshakeComplete?: boolean;
   weatherMode?: WypieWeatherMode;
   uptimeSec?: number;
@@ -137,6 +141,8 @@ export type WypieTelemetry = {
   chiralShifts?: number;
   seedCoordCount?: number;
   silentDrops?: number;
+  failoversTotal?: number;
+  failbacksTotal?: number;
   txPackets?: number;
   rxPackets?: number;
   carriers?: WypieCarriers;

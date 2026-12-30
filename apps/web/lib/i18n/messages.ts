@@ -2160,8 +2160,10 @@ const ru = {
     "Не удалось применить транспорт на хосте VPN-ноды.",
   "bridge.err.WYTUNNEL_VERSION_UNSUPPORTED":
     "Актуальная версия WyTunnel ниже v0.3.0 и не поддерживает режимы reverse/auto. Обновите релиз WyTunnel.",
+  "bridge.err.WYPIE_VERSION_UNSUPPORTED":
+    "Актуальная версия WyPie ниже v1.3.0 и не поддерживает режимы reverse/auto. Обновите релиз WyPie.",
   "bridge.err.BRIDGE_REVERSE_PORT_CONFLICT":
-    "Указанный обратный TCP-порт WyTunnel зарезервирован или уже занят другим маршрутом на этом мосту.",
+    "Указанный обратный порт транспорта зарезервирован или уже занят другим маршрутом на этом мосту.",
   "bridge.err.BRIDGE_PANEL_DOOR_PORT_CONFLICT":
     "Указанный локальный порт для домена панели конфликтует с зарезервированным портом моста.",
   "bridge.err.BRIDGE_JOBS_DISABLED":
@@ -2472,6 +2474,17 @@ const ru = {
   "bridge.wypie.workhorseSlots": "Слоты Workhorse",
   "bridge.wypie.ratchetInterval": "Интервал DH-ротации (с)",
   "bridge.wypie.enableCanary": "SiegeLock Canary и Fail-Open SeedCoord",
+  "bridge.wypie.connectMode": "Направление подключения (WyPie)",
+  "bridge.wypie.mode.autoDesc":
+    "Автоматически переключает инициатора на резервное направление и возвращается по DirProbe.",
+  "bridge.wypie.autoFailbackHint":
+    "Периодически проверяет основное направление через DirProbe и возвращает инициатора обратно.",
+  "bridge.wypie.reversePort": "Обратный UDP-порт на мосту",
+  "bridge.wypie.reversePortAuto": "Авто (= UDP-порт WyPie)",
+  "bridge.wypie.activeDirection": "Направление",
+  "bridge.wypie.direction.forward": "прямое (→)",
+  "bridge.wypie.direction.reverse": "обратное (←)",
+  "bridge.wypie.direction.none": "нет",
   "bridge.transport.defaultLabel": "Транспорт новых маршрутов",
   "bridge.transport.configure": "Транспорт",
   "bridge.transport.configureTip":
@@ -4744,8 +4757,10 @@ const en = {
     "Failed to apply transport configuration on the VPN node host.",
   "bridge.err.WYTUNNEL_VERSION_UNSUPPORTED":
     "The active WyTunnel release is older than v0.3.0 and does not support reverse or auto mode. Refresh or update the WyTunnel release.",
+  "bridge.err.WYPIE_VERSION_UNSUPPORTED":
+    "The active WyPie release is older than v1.3.0 and does not support reverse or auto mode. Refresh or update the WyPie release.",
   "bridge.err.BRIDGE_REVERSE_PORT_CONFLICT":
-    "That reverse WyTunnel TCP port is reserved or already used by another route on this bridge.",
+    "That reverse transport port is reserved or already used by another route on this bridge.",
   "bridge.err.BRIDGE_PANEL_DOOR_PORT_CONFLICT":
     "That panel door loopback port conflicts with a reserved bridge port.",
   "bridge.err.BRIDGE_JOBS_DISABLED":
@@ -5056,6 +5071,17 @@ const en = {
   "bridge.wypie.workhorseSlots": "Workhorse slots",
   "bridge.wypie.ratchetInterval": "DH ratchet interval (s)",
   "bridge.wypie.enableCanary": "SiegeLock Canary & Fail-Open SeedCoord",
+  "bridge.wypie.connectMode": "Connection direction (WyPie)",
+  "bridge.wypie.mode.autoDesc":
+    "Automatically switches initiator to the reserve direction and fails back via DirProbe.",
+  "bridge.wypie.autoFailbackHint":
+    "Periodically probes the preferred direction with DirProbe before failing back.",
+  "bridge.wypie.reversePort": "Bridge reverse UDP port",
+  "bridge.wypie.reversePortAuto": "Auto (= WyPie UDP port)",
+  "bridge.wypie.activeDirection": "Direction",
+  "bridge.wypie.direction.forward": "forward (→)",
+  "bridge.wypie.direction.reverse": "reverse (←)",
+  "bridge.wypie.direction.none": "none",
   "bridge.transport.defaultLabel": "Default route transport",
   "bridge.transport.configure": "Transport",
   "bridge.transport.configureTip":

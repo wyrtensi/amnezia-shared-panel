@@ -98,7 +98,11 @@ export function BridgeRouteFacts({
                   .filter(Boolean)
                   .join("+");
                 const slots = `C${cfg?.citadelSlots ?? 4}/W${cfg?.workhorseSlots ?? 16}`;
-                return `WyPie :${route.transportPort ?? "auto"} · ${carriers} · ${slots}`;
+                const modeTag =
+                  cfg?.connectMode && cfg.connectMode !== "forward"
+                    ? ` · ${cfg.connectMode}${cfg.reverseTransportPort ? ` :${cfg.reverseTransportPort}` : ""}`
+                    : "";
+                return `WyPie :${route.transportPort ?? "auto"}${modeTag} · ${carriers} · ${slots}`;
               })()}
             </dd>
             {route.telemetry ? (
@@ -112,6 +116,16 @@ export function BridgeRouteFacts({
                     </span>
                   ) : null}
                   {route.telemetry.weatherMode ? <span>{route.telemetry.weatherMode}</span> : null}
+                  {route.telemetry.activeDirection ? (
+                    <span>
+                      {t("bridge.wypie.activeDirection")}:{" "}
+                      {route.telemetry.activeDirection === "forward"
+                        ? t("bridge.wypie.direction.forward")
+                        : route.telemetry.activeDirection === "reverse"
+                          ? t("bridge.wypie.direction.reverse")
+                          : t("bridge.wypie.direction.none")}
+                    </span>
+                  ) : null}
                   {route.telemetry.activeEpoch !== undefined ? (
                     <span>E{route.telemetry.activeEpoch}</span>
                   ) : null}
@@ -120,6 +134,18 @@ export function BridgeRouteFacts({
                   ) : null}
                   {route.telemetry.gf256Recoveries !== undefined ? (
                     <span>gf256={route.telemetry.gf256Recoveries}</span>
+                  ) : null}
+                  {route.telemetry.failoversTotal !== undefined &&
+                  route.telemetry.failoversTotal > 0 ? (
+                    <span>
+                      {t("bridge.wytunnel.failovers")}: {route.telemetry.failoversTotal}
+                    </span>
+                  ) : null}
+                  {route.telemetry.failbacksTotal !== undefined &&
+                  route.telemetry.failbacksTotal > 0 ? (
+                    <span>
+                      {t("bridge.wytunnel.failbacks")}: {route.telemetry.failbacksTotal}
+                    </span>
                   ) : null}
                 </dd>
               </>

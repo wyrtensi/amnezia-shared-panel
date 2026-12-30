@@ -160,7 +160,7 @@ components:
         bridgeId: { type: string, format: uuid }
         agentVersion: { type: string }
         apiVersion: { type: integer, enum: [1] }
-        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1", "wypie.v1"] }
+        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1", "wypie.v1", "wypie.bidirectional.v1"] }
     UpdateRequest:
       type: object
       required: [operationId, imageRepository, imageDigest, notAfter]
@@ -183,6 +183,13 @@ components:
       properties:
         operationId: { type: string, format: uuid }
         action: { type: string, enum: [stage_wytunnel, apply_wytunnel, stop_wytunnel, stage_wypie, apply_wypie, stop_wypie, set_frps] }
+        bridgeIp: { type: string, format: ipv4 }
+        connectMode: { type: string, enum: [forward, reverse, auto] }
+        reverseTransportPort: { type: integer, minimum: 1, maximum: 65535 }
+        autoPreferredDirection: { type: string, enum: [forward, reverse] }
+        autoFailoverDelaySec: { type: integer, minimum: 5, maximum: 300 }
+        autoFailback: { type: boolean }
+        autoFailbackProbeSec: { type: integer, minimum: 30, maximum: 3600 }
     TransportStatus:
       type: object
       required: [operationId, state]
@@ -317,6 +324,8 @@ components:
                 properties:
                   version: { type: string, nullable: true, maxLength: 64 }
                   mode: { type: string, enum: [udp_relay, fabric] }
+                  connectMode: { type: string, enum: [forward, reverse, auto] }
+                  activeDirection: { type: string, enum: [forward, reverse, none] }
                   uptimeSec: { type: integer, minimum: 0 }
                   activeSessions: { type: integer, minimum: 0 }
                   handshakeComplete: { type: boolean }
@@ -328,6 +337,8 @@ components:
                   ratchetCount: { type: integer, minimum: 0 }
                   gf256Recoveries: { type: integer, minimum: 0 }
                   chiralShifts: { type: integer, minimum: 0 }
+                  failoversTotal: { type: integer, minimum: 0 }
+                  failbacksTotal: { type: integer, minimum: 0 }
                   rxPackets: { type: integer, minimum: 0 }
                   txPackets: { type: integer, minimum: 0 }
         errors:

@@ -754,6 +754,11 @@ describe("OverviewBridgesBlock", () => {
             canaryIntervalMs: 1000,
             grantPps: 20000,
             nodeTargetIp: null,
+            connectMode: "forward",
+            autoPreferredDirection: "forward",
+            autoFailoverDelaySec: 15,
+            autoFailback: true,
+            autoFailbackProbeSec: 120,
           },
           telemetry: {
             version: "1.0.1",

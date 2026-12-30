@@ -4079,4 +4079,106 @@ describe("host-IP discovery and attach CLI (node-host-ips, node-ip-attach)", () 
       wypieConfig: { nodeTargetIp: "203.0.113.10" },
     });
   });
+
+  it("wires bidirectional flags into wypieConfig on bridge-route-prepare and bridge-route-transport", async () => {
+    const NODE = "00000000-0000-4000-8000-000000000001";
+    const ROUTE = "11111111-1111-4111-8111-111111111111";
+    const BRIDGE = "22222222-2222-4222-8222-222222222222";
+    const calls = stubFetch([
+      {
+        body: {
+          created: true,
+          route: {
+            id: ROUTE,
+            bridgeId: BRIDGE,
+            publicUdpPort: 41005,
+            state: "draft",
+            transport: "wypie",
+            transportPort: 15105,
+            wypieConfig: { connectMode: "reverse", reverseTransportPort: 15205 },
+            registration: { status: "unknown" },
+            verification: { kind: "candidate", status: "none" },
+          },
+        },
+      },
+      {
+        body: {
+          id: ROUTE,
+          bridgeId: BRIDGE,
+          publicUdpPort: 41005,
+          state: "active",
+          transport: "wypie",
+          transportPort: 15105,
+          wypieConfig: {
+            connectMode: "auto",
+            reverseTransportPort: 15206,
+            autoPreferredDirection: "reverse",
+            autoFailoverDelaySec: 20,
+            autoFailback: false,
+            autoFailbackProbeSec: 180,
+          },
+          telemetry: {
+            connectMode: "auto",
+            activeDirection: "reverse",
+            citadelAlive: 4,
+            workhorseAlive: 16,
+            failoversTotal: 2,
+            failbacksTotal: 1,
+          },
+          registration: { status: "online" },
+          verification: { kind: "awg_path", status: "ok", checkedAt: null },
+        },
+      },
+    ]);
+
+    await run([
+      "bridge-route-prepare",
+      NODE,
+      BRIDGE,
+      "--transport=wypie",
+      "--connect-mode=reverse",
+      "--reverse-port=15205",
+      "--confirm",
+    ]);
+    expect(sentBody(calls[0]!)).toEqual({
+      bridgeId: BRIDGE,
+      transport: "wypie",
+      wypieConfig: {
+        connectMode: "reverse",
+        reverseTransportPort: 15205,
+      },
+    });
+
+    const out = await run([
+      "bridge-route-transport",
+      ROUTE,
+      "--transport=wypie",
+      "--connect-mode=auto",
+      "--reverse-port=15206",
+      "--preferred-direction=reverse",
+      "--auto-failover-delay=20",
+      "--auto-failback=off",
+      "--auto-failback-probe=180",
+      "--confirm",
+    ]);
+    expect(sentBody(calls[1]!)).toEqual({
+      transport: "wypie",
+      wypieConfig: {
+        connectMode: "auto",
+        reverseTransportPort: 15206,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 20,
+        autoFailback: false,
+        autoFailbackProbeSec: 180,
+      },
+    });
+    expect(out).toContain("auto");
+    expect(out).toContain("<-");
+    expect(out).toContain("fo=2");
+    expect(out).toContain("fb=1");
+
+    await expect(
+      run(["bridge-route-transport", ROUTE, "--transport=wypie", "--reverse-port=70000", "--confirm"]),
+    ).rejects.toThrow(/--reverse-port expects a port \(1-65535\) or auto/);
+  });
 });
