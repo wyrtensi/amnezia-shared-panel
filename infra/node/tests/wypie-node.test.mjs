@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = fileURLToPath(new URL("../scripts/install-wypie-node.sh", import.meta.url));
+const TRANSPORT_APPLY = fileURLToPath(new URL("../scripts/transport-apply.sh", import.meta.url));
+const ROUTE_ID = "11111111-2222-4333-8444-555555555555";
+
+const run = (args) =>
+  spawnSync("bash", [SCRIPT, ...args], { encoding: "utf8" });
+
+test("install-wypie-node dry-run prints exit plan", () => {
+  const res = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--local-udp-port", "51890",
+    "--enable-esp",
+    "--dry-run",
+  ]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /WyPie node exit install plan/);
+  assert.match(res.stdout, /listen_udp\s+=\s+0\.0\.0\.0:15104/);
+  assert.match(res.stdout, /udp_target\s+=\s+127\.0\.0\.1:51890/);
+  assert.match(res.stdout, /enable_esp\s+=\s+true/);
+});
+
+test("install-wypie-node download-only dry-run and remove dry-run", () => {
+  const dl = run(["--download-only", "--version", "v1.0.0", "--dry-run"]);
+  assert.equal(dl.status, 0, dl.stderr);
+  assert.match(dl.stdout, /stage wypie node version=v1\.0\.0/);
+
+  const rm = run(["--route-id", ROUTE_ID, "--remove", "--dry-run"]);
+  assert.equal(rm.status, 0, rm.stderr);
+  assert.match(rm.stdout, /amnezia-wypie-exit@/);
+});
+
+test("install-wypie-node rejects invalid inputs", () => {
+  assert.notEqual(run(["--route-id", "not-uuid", "--bridge-ip", "203.0.113.10", "--transport-port", "15104", "--dry-run"]).status, 0);
+  assert.notEqual(run(["--route-id", ROUTE_ID, "--bridge-ip", "bad", "--transport-port", "15104", "--dry-run"]).status, 0);
+  assert.notEqual(run(["--route-id", ROUTE_ID, "--bridge-ip", "203.0.113.10", "--transport-port", "99999", "--dry-run"]).status, 0);
+  assert.notEqual(run(["--route-id", ROUTE_ID, "--bridge-ip", "203.0.113.10", "--transport-port", "15104", "--tcp2-port-start", "65501", "--tcp2-port-end", "65510", "--dry-run"]).status, 0);
+  assert.notEqual(run(["--route-id", ROUTE_ID, "--bridge-ip", "203.0.113.10", "--transport-port", "15104", "--citadel-slots", "5", "--workhorse-slots", "16", "--dry-run"]).status, 0);
+});
+
+test("install-wypie-node propagates --bind-ip into dry-run, ENV_FILE, and shared systemd unit template", () => {
+  const res = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--bind-ip", "198.51.100.55",
+    "--transport-port", "15104",
+    "--dry-run",
+  ]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /listen_udp\s+=\s+198\.51\.100\.55:15104/);
+
+  // Verify shared template references ${BIND_IP} from EnvironmentFile rather than baking a single IP.
+  const src = readFileSync(SCRIPT, "utf8");
+  assert.match(src, /--bind \\\$\{BIND_IP\}:\\\$\{TRANSPORT_PORT\}/);
+  assert.match(src, /^BIND_IP=\$\{BIND_IP\}$/m);
+  assert.match(src, /active on \$\{BIND_IP\}:\$\{TRANSPORT_PORT\}\/udp/);
+});
+
+test("install-wypie-node supports --download-url + --download-token-file + --sha256 and rejects http/missing sha", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-node-dlurl-"));
+  try {
+    const httpRes = run([
+      "--download-only",
+      "--version", "v1.0.1",
+      "--download-url", "http://example.test/api/wypie/artifacts/v1.0.1/amd64",
+      "--sha256", "a".repeat(64),
+    ]);
+    assert.notEqual(httpRes.status, 0);
+    assert.match(httpRes.stderr, /https:\/\//i);
+
+    const noShaRes = run([
+      "--download-only",
+      "--version", "v1.0.1",
+      "--download-url", "https://example.test/api/wypie/artifacts/v1.0.1/amd64",
+    ]);
+    assert.notEqual(noShaRes.status, 0);
+    assert.match(noShaRes.stderr, /sha256/i);
+
+    const srcDir = join(dir, "src");
+    mkdirSync(srcDir, { recursive: true });
+    writeFileSync(join(srcDir, "wypie"), "#!/usr/bin/env bash\necho wypie-node\n", { mode: 0o755 });
+    const tarball = join(dir, "wypie.tar.gz");
+    const tarRes = spawnSync("tar", ["-czf", tarball, "-C", srcDir, "wypie"], { encoding: "utf8" });
+    assert.equal(tarRes.status, 0, tarRes.stderr);
+    const sha = createHash("sha256").update(readFileSync(tarball)).digest("hex");
+
+    const mockBin = join(dir, "mock-bin");
+    mkdirSync(mockBin, { recursive: true });
+    const curlLog = join(dir, "curl.log");
+    writeFileSync(
+      join(mockBin, "curl"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+out=""
+hdr=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -H)
+      case "$2" in
+        @*) hdr="$(cat "\${2#@}")" ;;
+      esac
+      shift 2
+      ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "$hdr" >> ${JSON.stringify(curlLog)}
+cp ${JSON.stringify(tarball)} "$out"
+`,
+      { mode: 0o755 },
+    );
+
+    const tokFile = join(dir, "dl.token");
+    const secretToken = "1.eyJ0YWciOiJ2MS4wLjEifQ.node_hmac_token_value";
+    writeFileSync(tokFile, `${secretToken}\n`, { mode: 0o600 });
+    chmodSync(tokFile, 0o600);
+
+    const env = {
+      ...process.env,
+      PATH: `${mockBin}:${process.env.PATH}`,
+      WYPIE_OPT_DIR: join(dir, "opt"),
+      WYPIE_BIN: join(dir, "bin/wypie"),
+      WYPIE_ETC_DIR: join(dir, "etc"),
+      WYPIE_RUN_DIR: join(dir, "run"),
+      WYPIE_FW_HELPER: join(dir, "libexec/fw.sh"),
+      WYPIE_SYSTEMD_DIR: join(dir, "systemd"),
+      WYPIE_TMPFILES_DIR: join(dir, "tmpfiles"),
+    };
+
+    const okRes = spawnSync(
+      "bash",
+      [
+        SCRIPT,
+        "--download-only",
+        "--version", "v1.0.1",
+        "--download-url", "https://direct.example.test/api/wypie/artifacts/v1.0.1/amd64",
+        "--download-token-file", tokFile,
+        "--sha256", sha,
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(okRes.status, 0, okRes.stderr);
+    assert.ok(existsSync(join(dir, "opt/v1.0.1/wypie")));
+    assert.match(readFileSync(curlLog, "utf8"), new RegExp(`Authorization: Bearer ${secretToken}`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("node transport-apply.sh forwards WyPie download grant via 0600 temp file, deletes it, and never logs token", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-node-apply-"));
+  try {
+    const scriptsDir = join(dir, "node/scripts");
+    const spoolDir = join(dir, "spool");
+    const lockDir = join(dir, "lock");
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(spoolDir, { recursive: true });
+
+    const captureFile = join(dir, "capture.txt");
+    const tokPathFile = join(dir, "tokpath.txt");
+    writeFileSync(
+      join(scriptsDir, "install-wypie-node.sh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > ${JSON.stringify(captureFile)}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --download-token-file)
+      printf '%s\n' "$2" > ${JSON.stringify(tokPathFile)}
+      mode="$(stat -c '%a' "$2")"
+      [ "$mode" = "600" ] || [ "$mode" = "400" ] || { echo "bad mode $mode" >&2; exit 1; }
+      cat "$2" >> ${JSON.stringify(captureFile)}
+      shift 2
+      ;;
+    *) shift ;;
+  esac
+done
+echo "node-staged-ok"
+`,
+      { mode: 0o755 },
+    );
+
+    const secretToken = "1.eyJ0YWciOiJ2MS4wLjEifQ.super_secret_node_tok";
+    writeFileSync(
+      join(spoolDir, "request.json"),
+      JSON.stringify({
+        id: "op-node-dl-1",
+        action: "download_wypie",
+        routeId: ROUTE_ID,
+        version: "v1.0.1",
+        downloadBaseUrl: "https://direct.example.test/api/wypie/artifacts/v1.0.1",
+        downloadToken: secretToken,
+        sha256Amd64: "a".repeat(64),
+        sha256Arm64: "b".repeat(64),
+      }),
+    );
+
+    const res = spawnSync("bash", [TRANSPORT_APPLY], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AMNEZIA_NODE_DIR: join(dir, "node"),
+        NODE_TRANSPORT_SPOOL_DIR: spoolDir,
+        NODE_TRANSPORT_STAGING_DIR: dir,
+        NODE_TRANSPORT_LOCK_DIR: lockDir,
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const resultJson = readFileSync(join(spoolDir, "result.json"), "utf8");
+    const applyLog = readFileSync(join(spoolDir, "apply.log"), "utf8");
+    assert.match(resultJson, /"ok":true/);
+    // Token must never appear in apply.log, result.json, stdout, or stderr.
+    assert.doesNotMatch(applyLog, new RegExp(secretToken));
+    assert.doesNotMatch(resultJson, new RegExp(secretToken));
+    assert.doesNotMatch(res.stdout, new RegExp(secretToken));
+    assert.doesNotMatch(res.stderr, new RegExp(secretToken));
+
+    const captured = readFileSync(captureFile, "utf8");
+    assert.match(captured, /--download-url https:\/\/direct\.example\.test\/api\/wypie\/artifacts\/v1\.0\.1\/(amd64|arm64)/);
+    assert.match(captured, new RegExp(secretToken));
+
+    const tokPath = readFileSync(tokPathFile, "utf8").trim();
+    assert.ok(tokPath.length > 0);
+    assert.equal(existsSync(tokPath), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

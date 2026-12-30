@@ -143,6 +143,7 @@ export function BridgeCardView({
   applyingRouteId,
   onApplyRouteTransport,
   latestWytunnelVersion,
+  latestWypieVersion,
   embedded,
 }: {
   bridge: Bridge;
@@ -158,6 +159,7 @@ export function BridgeCardView({
   applyingRouteId?: string | null;
   onApplyRouteTransport?: (routeId: string, mode: "apply" | "stop") => void;
   latestWytunnelVersion?: string | null;
+  latestWypieVersion?: string | null;
   /** Render card body directly without outer Card wrapper (for dialogs). */
   embedded?: boolean;
 }) {
@@ -178,7 +180,9 @@ export function BridgeCardView({
                 <Badge variant={STATUS_VARIANT[bridge.managementStatus]}>
                   {t(`bridge.status.${bridge.managementStatus}`)}
                 </Badge>
-                {bridge.defaultTransport === "wytunnel" ? (
+                {bridge.defaultTransport === "wypie" ? (
+                  <Badge variant="secondary">{t("bridge.transport.wypie")}</Badge>
+                ) : bridge.defaultTransport === "wytunnel" ? (
                   <Badge variant="secondary">{t("bridge.transport.wytunnel")}</Badge>
                 ) : null}
                 {bridge.frpsEnabled === false ? (
@@ -278,23 +282,29 @@ export function BridgeCardView({
                     transport={route.transport}
                     transportPort={route.transportPort}
                     transportConfig={route.transportConfig}
+                    wypieConfig={route.wypieConfig}
                     telemetry={route.telemetry}
                     latestWytunnelVersion={latestWytunnelVersion}
+                    latestWypieVersion={latestWypieVersion}
                     t={t}
                   />
-                  {/* Registration (frps or wytunnel) and the end-to-end AWG path are
+                  {/* Registration (frps, wytunnel, or wypie) and the end-to-end AWG path are
                       separate evidence from management reachability above. */}
                   <Badge
                     variant={registrationTone(route.registration.status)}
                     title={
-                      route.transport === "wytunnel"
-                        ? t("bridge.route.wytunnel")
-                        : t("bridge.route.frpc")
+                      route.transport === "wypie"
+                        ? t("bridge.route.wypie")
+                        : route.transport === "wytunnel"
+                          ? t("bridge.route.wytunnel")
+                          : t("bridge.route.frpc")
                     }
                   >
-                    {route.transport === "wytunnel"
-                      ? t("bridge.route.wytunnel")
-                      : t("bridge.route.frpc")}
+                    {route.transport === "wypie"
+                      ? t("bridge.route.wypie")
+                      : route.transport === "wytunnel"
+                        ? t("bridge.route.wytunnel")
+                        : t("bridge.route.frpc")}
                     : {t(`bridge.obs.${route.registration.status}`)}
                   </Badge>
                   <Badge variant={verificationTone(route.verification)}>
@@ -317,6 +327,7 @@ export function BridgeCardView({
                               transport: route.transport,
                               transportPort: route.transportPort,
                               transportConfig: route.transportConfig,
+                              wypieConfig: route.wypieConfig,
                               label: `${route.nodeName} :${route.publicUdpPort}`,
                             })
                           }
@@ -662,6 +673,16 @@ export function BridgeManagementView({
   const hasWytunnel =
     bridge.defaultTransport === "wytunnel" ||
     bridge.routes.some((r) => r.transport === "wytunnel");
+  const wypieVersions = Array.from(
+    new Set(
+      bridge.routes
+        .filter((r) => r.transport === "wypie" && r.telemetry?.version)
+        .map((r) => r.telemetry!.version!),
+    ),
+  );
+  const hasWypie =
+    bridge.defaultTransport === "wypie" ||
+    bridge.routes.some((r) => r.transport === "wypie");
   return (
     <dl className="space-y-1.5 text-xs text-muted-foreground">
       <div className="flex items-baseline justify-between gap-3 rounded-md border border-border/60 bg-well px-2 py-1 shadow-[var(--inset-shadow)]">
@@ -672,6 +693,16 @@ export function BridgeManagementView({
         <dt>{t("bridge.mgmt.frps")}</dt>
         <dd className="truncate text-right text-foreground">{frps}</dd>
       </div>
+      {hasWypie ? (
+        <div className="flex items-baseline justify-between gap-3 rounded-md border border-border/60 bg-well px-2 py-1 shadow-[var(--inset-shadow)]">
+          <dt>{t("bridge.transport.wypie")}</dt>
+          <dd className="truncate text-right font-mono text-foreground">
+            {wypieVersions.length > 0
+              ? wypieVersions.map((v) => (v.startsWith("v") ? v : `v${v}`)).join(", ")
+              : t("bridge.unknown")}
+          </dd>
+        </div>
+      ) : null}
       {hasWytunnel ? (
         <div className="flex items-baseline justify-between gap-3 rounded-md border border-border/60 bg-well px-2 py-1 shadow-[var(--inset-shadow)]">
           <dt>{t("bridge.mgmt.wytunnel")}</dt>
@@ -790,6 +821,7 @@ export function BridgesSection({ infra, reachabilityBusy, onSetReachability }: {
               t={t}
               lang={lang}
               latestWytunnelVersion={infra.wytunnelRelease?.version}
+              latestWypieVersion={infra.wypieRelease?.version}
               onRename={() => setRenaming(bridge)}
               onDelete={() => setDeleting(bridge)}
               onUpdateAgent={() => setUpdating(bridge)}
@@ -1105,6 +1137,7 @@ function AddBridgeDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="wypie">{t("bridge.transport.wypie")}</SelectItem>
                 <SelectItem value="wytunnel">{t("bridge.transport.wytunnel")}</SelectItem>
                 <SelectItem value="frp_tcp" disabled={!frpsEnabled}>
                   {t("bridge.transport.frp_tcp")}
@@ -1347,6 +1380,7 @@ function RenameBridgeDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="wypie">{t("bridge.transport.wypie")}</SelectItem>
                 <SelectItem value="wytunnel">{t("bridge.transport.wytunnel")}</SelectItem>
                 <SelectItem value="frp_tcp" disabled={!frpsEnabled}>
                   {t("bridge.transport.frp_tcp")}

@@ -10,6 +10,8 @@ import {
 } from "./panelSession.js";
 import { createDefaultControlApiService } from "./defaultService.js";
 import { PostgresControlRepository } from "./postgresRepository.js";
+import { createWypieArtifactService } from "./wypieArtifacts.js";
+import { createWypieReleaseResolver } from "./wypieReleases.js";
 import { createWytunnelReleaseResolver } from "./wytunnelReleases.js";
 
 const requiredEnv = (name: string): string => {
@@ -85,6 +87,20 @@ export const startServer = async () => {
     pinnedVersion: bridgeConfig.wytunnelReleaseVersion,
     githubToken: process.env.GITHUB_TOKEN,
   });
+  const wypieReleaseResolver = createWypieReleaseResolver({
+    repository: bridgeConfig.wypieReleaseRepo,
+    pinnedVersion: bridgeConfig.wypieReleaseVersion,
+    githubToken: bridgeConfig.wypieGithubToken,
+    artifactDir: bridgeConfig.wypieArtifactDir,
+  });
+  const wypieArtifacts = createWypieArtifactService({
+    keyring,
+    activeKeyVersion,
+    artifactDir: bridgeConfig.wypieArtifactDir,
+    artifactBaseUrl: bridgeConfig.wypieArtifactBaseUrl,
+    repository: bridgeConfig.wypieReleaseRepo,
+    githubToken: bridgeConfig.wypieGithubToken,
+  });
   const repository = new PostgresControlRepository({
     db: database.db,
     keyring,
@@ -96,6 +112,8 @@ export const startServer = async () => {
     bridgeManagementHosts: bridgeConfig.managementHosts,
     bridgeAgentImageRepository: bridgeConfig.agentImageRepository,
     wytunnelRelease: () => wytunnelReleaseResolver.get(),
+    wypieRelease: () => wypieReleaseResolver.get(),
+    wypieArtifacts,
   });
   const service = createDefaultControlApiService({ repository, keyring });
   // Identity methods, tried in order: Cloudflare Access JWT (edge login) then the
@@ -136,6 +154,8 @@ export const startServer = async () => {
     logger: true,
     allowDevIdentity,
     wytunnelReleaseResolver,
+    wypieReleaseResolver,
+    wypieArtifacts,
   });
 
   app.addHook("onClose", async () => {

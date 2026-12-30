@@ -1,11 +1,13 @@
 "use client";
 
 import * as React from "react";
-import type { Bridge, InfrastructureItem, WytunnelRelease } from "@amnezia/contracts";
+import type { Bridge, InfrastructureItem, WypieRelease, WytunnelRelease } from "@amnezia/contracts";
 import { useAdminData } from "@/components/admin/admin-data";
 import {
+  getWypieRelease,
   getWytunnelRelease,
   listInfrastructure,
+  refreshWypieRelease as requestRefreshWypieRelease,
   refreshWytunnelRelease as requestRefreshWytunnelRelease,
 } from "@/lib/bridge-api";
 import { bridgeEntry } from "@/lib/bridge-ui";
@@ -23,6 +25,8 @@ export type BridgeInfra = {
   routeByNode: Map<string, NodeRouteLabel>;
   wytunnelRelease?: WytunnelRelease | null;
   refreshWytunnelRelease?: () => Promise<WytunnelRelease | null>;
+  wypieRelease?: WypieRelease | null;
+  refreshWypieRelease?: () => Promise<WypieRelease | null>;
   loading: boolean;
   failed: boolean;
   reload: () => Promise<void>;
@@ -33,22 +37,37 @@ export function useBridgeInfra(): BridgeInfra {
   const { request } = useAdminData();
   const [items, setItems] = React.useState<InfrastructureItem[]>([]);
   const [wytunnelRelease, setWytunnelRelease] = React.useState<WytunnelRelease | null>(null);
+  const [wypieRelease, setWypieRelease] = React.useState<WypieRelease | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
 
   const reload = React.useCallback(async () => {
     try {
-      const [infra, wtRel] = await Promise.all([
+      const [infra, wtRel, wpRel] = await Promise.all([
         listInfrastructure(request),
         getWytunnelRelease(request).catch(() => null),
+        getWypieRelease(request).catch(() => null),
       ]);
       setItems(infra);
       if (wtRel) setWytunnelRelease(wtRel);
+      if (wpRel) setWypieRelease(wpRel);
       setFailed(false);
     } catch {
       setFailed(true);
     } finally {
       setLoading(false);
+    }
+  }, [request]);
+
+  const refreshWypieRelease = React.useCallback(async (): Promise<WypieRelease | null> => {
+    try {
+      const rel = await requestRefreshWypieRelease(request);
+      setWypieRelease(rel);
+      const infra = await listInfrastructure(request);
+      setItems(infra);
+      return rel;
+    } catch {
+      return null;
     }
   }, [request]);
 
@@ -88,9 +107,11 @@ export function useBridgeInfra(): BridgeInfra {
       routeByNode,
       wytunnelRelease,
       refreshWytunnelRelease,
+      wypieRelease,
+      refreshWypieRelease,
       loading,
       failed,
       reload,
     };
-  }, [items, wytunnelRelease, refreshWytunnelRelease, loading, failed, reload]);
+  }, [items, wytunnelRelease, refreshWytunnelRelease, wypieRelease, refreshWypieRelease, loading, failed, reload]);
 }

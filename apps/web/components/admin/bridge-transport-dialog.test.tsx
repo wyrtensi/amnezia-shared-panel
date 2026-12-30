@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { messages, type Lang } from "@/lib/i18n/messages";
@@ -138,5 +140,62 @@ describe("BridgeRouteTransportStrip & bidirectional helpers", () => {
     expect(html).toContain("ESP");
     expect(html).toContain("fallback");
     expect(html).toContain("32 ms");
+  });
+
+  it("renders WyPie telemetry strip with slots, weather, epoch, carriers, and version update badge", () => {
+    const html = renderToStaticMarkup(
+      <BridgeRouteTransportStrip
+        transport="wypie"
+        transportPort={15104}
+        wypieConfig={{
+          enableEsp: true,
+          enableTcp2: true,
+          citadelSlots: 4,
+          workhorseSlots: 16,
+        }}
+        telemetry={{
+          version: "1.0.0",
+          citadelAlive: 4,
+          workhorseAlive: 14,
+          weatherMode: "SiegeLock",
+          activeEpoch: 7,
+        }}
+        latestWypieVersion="1.0.1"
+        t={tFor("en")}
+      />,
+    );
+    expect(html).toContain("WyPie");
+    expect(html).toContain(":15104");
+    expect(html).toContain("C4/W14");
+    expect(html).toContain("SiegeLock");
+    expect(html).toContain("E7");
+    expect(html).toContain("ESP");
+    expect(html).toContain("TCP2");
+    expect(html).toContain("v1.0.0 → v1.0.1");
+  });
+
+  it("exposes all three distinct transports (wypie, wytunnel, frp_tcp) across transport dialog, bridges tab, and node routes editor", () => {
+    const dialogSrc = readFileSync(
+      fileURLToPath(new URL("./bridge-transport-dialog.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(dialogSrc).toContain('setTransport("wypie")');
+    expect(dialogSrc).toContain('setTransport("wytunnel")');
+    expect(dialogSrc).toContain('setTransport("frp_tcp")');
+    expect(dialogSrc).toContain('t("bridge.transport.wypie")');
+
+    const bridgesSrc = readFileSync(
+      fileURLToPath(new URL("./bridges-tab.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(bridgesSrc).toContain('value="wypie"');
+    expect(bridgesSrc).toContain('bridge.transport.wypie');
+
+    const routesSrc = readFileSync(
+      fileURLToPath(new URL("./node-routes-editor.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(routesSrc).toContain('value="wypie"');
+    expect(routesSrc).toContain('bridge.transport.wypie');
   });
 });

@@ -208,6 +208,63 @@ describe("bridge-agent transport spool", () => {
         body: JSON.stringify({ operationId: OP_1, action: "stage_wytunnel", version: "v0.3.0" }),
       });
       expect(afterRes.status).toBe(202);
+
+      // Mark OP_1 complete so the spool accepts the next stage_wypie operation.
+      writeFileSync(
+        join(resultsDir, `${OP_1}.json`),
+        JSON.stringify({ operationId: OP_1, action: "stage_wytunnel", state: "succeeded", ok: true }),
+      );
+
+      const sha = "a".repeat(64);
+      const wpStageRes = await fetch(`${baseUrl}/v1/transport`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          operationId: "22222222-2222-4222-8222-222222222222",
+          action: "stage_wypie",
+          version: "v1.0.1",
+          downloadBaseUrl: "https://direct.example.test/api/wypie/artifacts/v1.0.1",
+          downloadToken: "1.eyJ0YWciOiJ2MS4wLjEifQ.sig_0123456789abcdef",
+          sha256Amd64: sha,
+        }),
+      });
+      expect(wpStageRes.status).toBe(202);
+
+      const badUrlRes = await fetch(`${baseUrl}/v1/transport`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          operationId: "33333333-3333-4333-8333-333333333333",
+          action: "stage_wypie",
+          version: "v1.0.1",
+          downloadBaseUrl: "http://insecure.example.test/api/wypie/artifacts/v1.0.1",
+          downloadToken: "1.eyJ0YWciOiJ2MS4wLjEifQ.sig_0123456789abcdef",
+          sha256Amd64: sha,
+        }),
+      });
+      expect(badUrlRes.status).toBe(400);
+
+      const missingShaRes = await fetch(`${baseUrl}/v1/transport`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          operationId: "44444444-4444-4444-8444-444444444444",
+          action: "stage_wypie",
+          version: "v1.0.1",
+          downloadBaseUrl: "https://direct.example.test/api/wypie/artifacts/v1.0.1",
+          downloadToken: "1.eyJ0YWciOiJ2MS4wLjEifQ.sig_0123456789abcdef",
+        }),
+      });
+      expect(missingShaRes.status).toBe(400);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(dir, { recursive: true, force: true });

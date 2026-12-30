@@ -623,3 +623,18 @@ describe("0075_wytunnel_reverse_and_panel_door", () => {
     );
   });
 });
+
+describe("0077_bridge_wypie_transport", () => {
+  const sql = readFileSync(
+    fileURLToPath(new URL("../migrations/0077_bridge_wypie_transport.sql", import.meta.url)),
+    "utf8",
+  );
+
+  it("extends bridge transport checks to allow wypie and adds node UDP port uniqueness", () => {
+    expect(sql).toContain("CHECK (\"default_transport\" IN ('frp_tcp', 'wytunnel', 'wypie'))");
+    expect(sql).toContain("CHECK (\"transport\" IN ('frp_tcp', 'wytunnel', 'wypie'))");
+    expect(sql).toContain(
+      'CREATE UNIQUE INDEX "vpn_bridge_routes_node_wypie_port_unique" ON "vpn_bridge_routes" ("node_id", "transport_port") WHERE "transport" = \'wypie\' AND "transport_port" IS NOT NULL;',
+    );
+  });
+});

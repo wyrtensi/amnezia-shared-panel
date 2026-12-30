@@ -12,6 +12,8 @@ export const TRANSPORT_CAPABILITY = "transport.v1";
 export const WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
 /** Reported when bridge-agent + host scripts support ESP/L2TPv3 and asymmetric TX/RX WyTunnel (`>= 0.4.0`). */
 export const WYTUNNEL_RAW_TRANSPORTS_CAPABILITY = "wytunnel.raw_transports.v1";
+/** Reported when bridge-agent + host scripts support WyPie v1 UDP relay transport. */
+export const WYPIE_CAPABILITY = "wypie.v1";
 
 /** Fixed enum: the panel keys behavior off these, never off the message text. */
 export const ERROR_CODES = [
@@ -111,6 +113,43 @@ export type WytunnelInstanceStatus = {
   telemetry?: WytunnelTelemetry;
 };
 
+export type WypieWeatherMode = "Calm" | "Turbulent" | "SiegeLock" | "FailOpenHarvest";
+
+export type WypieCarriers = {
+  datagram?: { up: number; down: number };
+  rawEsp?: { up: number; down: number };
+  statefulTcpV2?: { up: number; down: number };
+};
+
+export type WypieTelemetry = {
+  version?: string;
+  mode?: "udp_relay" | "fabric";
+  handshakeComplete?: boolean;
+  weatherMode?: WypieWeatherMode;
+  uptimeSec?: number;
+  activeSessions?: number;
+  citadelAlive?: number;
+  workhorseAlive?: number;
+  quarantinedSlots?: number;
+  activeEpoch?: number;
+  ratchetCount?: number;
+  gf256Recoveries?: number;
+  chiralShifts?: number;
+  seedCoordCount?: number;
+  silentDrops?: number;
+  txPackets?: number;
+  rxPackets?: number;
+  carriers?: WypieCarriers;
+};
+
+export type WypieInstanceStatus = {
+  routeId: string;
+  remotePort: number | null;
+  online: boolean;
+  registrationMarker: string | null;
+  telemetry?: WypieTelemetry;
+};
+
 export type StatusResponse = {
   bridgeId: string;
   agentVersion: string;
@@ -123,6 +162,7 @@ export type StatusResponse = {
   applied: AppliedPorts;
   proxies: ProxyStatus[];
   wytunnel?: WytunnelInstanceStatus[];
+  wypie?: WypieInstanceStatus[];
   errors: StatusError[];
 };
 

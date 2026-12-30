@@ -33,6 +33,8 @@ import {
   BRIDGE_REGISTRATION_MARKER_HEADER,
   bridgeTestConfigQuerySchema,
   encodeRegistrationMarkerHeader,
+  parseWypieReleaseRepo,
+  parseWypieReleaseVersion,
   parseWytunnelReleaseRepo,
   parseWytunnelReleaseVersion,
   requestBridgeAgentUpdateSchema,
@@ -61,6 +63,16 @@ import {
   createClientReleaseResolver,
   type ClientReleaseResolver,
 } from "./clientReleases.js";
+import {
+  createWypieReleaseResolver,
+  type WypieReleaseResolver,
+} from "./wypieReleases.js";
+import {
+  isValidWypieArch,
+  isValidWypieTag,
+  type LoadedWypieArtifact,
+  type WypieArtifactService,
+} from "./wypieArtifacts.js";
 import {
   createWytunnelReleaseResolver,
   type WytunnelReleaseResolver,
@@ -113,6 +125,8 @@ export type BuildAppOptions = {
    * commands and update badges. Injectable for tests.
    */
   wytunnelReleaseResolver?: WytunnelReleaseResolver;
+  wypieReleaseResolver?: WypieReleaseResolver;
+  wypieArtifacts?: WypieArtifactService;
 };
 
 const idParamsSchema = z.object({ id: z.uuid() });
@@ -179,6 +193,8 @@ export const buildApp = async ({
   updateController,
   clientReleaseResolver,
   wytunnelReleaseResolver,
+  wypieReleaseResolver,
+  wypieArtifacts,
 }: BuildAppOptions) => {
   // `loggerInstance` and `logger` are mutually exclusive in Fastify 5, so an
   // injected logger replaces the flag rather than sitting beside it.
@@ -203,6 +219,14 @@ export const buildApp = async ({
       repository: parseWytunnelReleaseRepo(process.env.WYTUNNEL_RELEASE_REPO),
       pinnedVersion: parseWytunnelReleaseVersion(process.env.WYTUNNEL_RELEASE_VERSION),
       githubToken: process.env.GITHUB_TOKEN,
+    });
+  const wypieReleases =
+    wypieReleaseResolver ??
+    createWypieReleaseResolver({
+      repository: parseWypieReleaseRepo(process.env.WYPIE_RELEASE_REPO),
+      pinnedVersion: parseWypieReleaseVersion(process.env.WYPIE_RELEASE_VERSION),
+      githubToken: process.env.WYPIE_GITHUB_TOKEN?.trim() || process.env.GITHUB_TOKEN,
+      artifactDir: process.env.WYPIE_ARTIFACT_DIR?.trim() || undefined,
     });
 
   await app.register(helmet, { contentSecurityPolicy: false });
@@ -239,6 +263,14 @@ export const buildApp = async ({
 
   app.addHook("onRequest", async (request) => {
     if (request.url === "/healthz") return;
+    // Short-lived tag-scoped HMAC bearer tokens authenticate private WyPie
+    // artifact downloads directly in the route handler without admin sessions.
+    if (
+      request.method === "GET" &&
+      request.url.startsWith("/api/wypie/artifacts/")
+    ) {
+      return;
+    }
     // The dev header is a fallback, not a replacement: a request that carries
     // no dev header still reaches the real adapters, so Cloudflare Access and
     // panel-session logins stay exercisable in a dev build.
@@ -272,6 +304,38 @@ export const buildApp = async ({
   };
 
   app.get("/healthz", () => ({ ok: true }));
+  app.get("/api/wypie/artifacts/:tag/:arch", async (request, reply) => {
+    if (!wypieArtifacts || !wypieArtifacts.isAvailable()) {
+      throw new ApiError(404, "WyPie artifact delivery is not configured", "NOT_FOUND");
+    }
+    const params = request.params as { tag?: string; arch?: string };
+    const tag = params.tag ?? "";
+    const arch = params.arch ?? "";
+    if (!isValidWypieTag(tag) || !isValidWypieArch(arch)) {
+      throw new ApiError(400, "Invalid WyPie artifact tag or architecture", "VALIDATION_ERROR");
+    }
+    const headerValue = request.headers.authorization;
+    const match = typeof headerValue === "string" ? /^Bearer\s+(\S+)$/i.exec(headerValue.trim()) : null;
+    if (!match || !wypieArtifacts.verifyToken(match[1]!, tag)) {
+      throw new ApiError(401, "Invalid or expired WyPie artifact token", "UNAUTHENTICATED");
+    }
+    let artifact: LoadedWypieArtifact | null;
+    try {
+      artifact = await wypieArtifacts.loadArtifact(tag, arch);
+    } catch (error) {
+      request.log.error(error, "Failed to load WyPie artifact");
+      throw new ApiError(502, "Failed to load WyPie artifact", "WYPIE_ARTIFACT_ERROR");
+    }
+    if (!artifact) {
+      throw new ApiError(404, "WyPie artifact not found", "NOT_FOUND");
+    }
+    reply.header("cache-control", "private, no-store");
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("x-content-sha256", artifact.sha256);
+    reply.header("content-disposition", contentDispositionAttachment(artifact.filename));
+    reply.type("application/gzip");
+    return reply.send(artifact.bytes);
+  });
   app.get("/api/me", async (request) => service.getMe(actorFor(request)));
   app.get("/api/nodes", async (request) => service.listNodes(actorFor(request)));
   app.get("/api/traffic", async (request) => {
@@ -487,6 +551,14 @@ export const buildApp = async ({
   app.post("/api/admin/wytunnel/release/refresh", async (request) => {
     adminFor(request);
     return wytunnelReleases.refresh();
+  });
+  app.get("/api/admin/wypie/release", async (request) => {
+    adminFor(request);
+    return wypieReleases.get();
+  });
+  app.post("/api/admin/wypie/release/refresh", async (request) => {
+    adminFor(request);
+    return wypieReleases.refresh();
   });
   app.get("/api/admin/overview", async (request) =>
     service.getAdminOverview(adminFor(request)),

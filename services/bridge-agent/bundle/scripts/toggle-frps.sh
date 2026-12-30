@@ -65,7 +65,7 @@ if [ -f "$AGENT_ENV" ]; then
 fi
 
 if [ -f "$COMPOSE_FILE" ] && [ -f "$AGENT_ENV" ]; then
-  mkdir -p "${BRIDGE_WYTUNNEL_RUN_DIR:-/run/amnezia-wytunnel}"
+  mkdir -p "${BRIDGE_WYTUNNEL_RUN_DIR:-/run/amnezia-wytunnel}" "${BRIDGE_WYPIE_RUN_DIR:-/run/amnezia-wypie}"
   docker compose --project-name amnezia-bridge-agent --env-file "$AGENT_ENV" -f "$COMPOSE_FILE" up -d --force-recreate --no-deps bridge-agent
   port="$(sed -n 's/^BRIDGE_AGENT_PORT=//p' "$AGENT_ENV" 2>/dev/null | tail -n 1)"
   port="${port:-7600}"

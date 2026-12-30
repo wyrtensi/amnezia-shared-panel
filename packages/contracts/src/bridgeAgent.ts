@@ -35,6 +35,8 @@ export const BRIDGE_AGENT_TRANSPORT_CAPABILITY = "transport.v1";
 export const BRIDGE_AGENT_WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirectional.v1";
 /** Capability reported by bridge-agents and node-agents supporting ESP/L2TPv3 & asymmetric TX/RX WyTunnel (`>= 0.4.0`). */
 export const BRIDGE_AGENT_WYTUNNEL_RAW_TRANSPORTS_CAPABILITY = "wytunnel.raw_transports.v1";
+/** Capability reported by bridge-agents and node-agents supporting WyPie v1 UDP relay transport. */
+export const BRIDGE_AGENT_WYPIE_CAPABILITY = "wypie.v1";
 
 const wytunnelReleaseTagSchema = z.string().regex(/^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/);
 const wytunnelRepoSchema = z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/);
@@ -96,10 +98,49 @@ export const bridgeAgentTransportFrpsRequestSchema = z.strictObject({
   enabled: z.boolean(),
 });
 
+export const bridgeAgentTransportStageWypieRequestSchema = z.strictObject({
+  operationId: z.uuid(),
+  action: z.literal("stage_wypie"),
+  version: wytunnelReleaseTagSchema,
+  repo: wytunnelRepoSchema.optional(),
+});
+
+export const bridgeAgentTransportApplyWypieRequestSchema = z.strictObject({
+  operationId: z.uuid(),
+  action: z.literal("apply_wypie"),
+  routeId: z.uuid(),
+  remotePort: z.int().min(1).max(65_535),
+  nodeIp: publicIpv4Schema,
+  transportPort: z.int().min(1).max(65_535),
+  psk: z.string().regex(/^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/),
+  enableEsp: z.boolean().optional(),
+  enableTcp2: z.boolean().optional(),
+  tcp2PortStart: z.int().min(1).max(65_500).optional(),
+  tcp2PortEnd: z.int().min(1).max(65_535).optional(),
+  citadelSlots: z.int().min(1).max(8).optional(),
+  workhorseSlots: z.int().min(1).max(24).optional(),
+  dutyQuantumBytes: z.int().min(16_384).max(67_108_864).optional(),
+  ratchetIntervalSecs: z.int().min(0).max(86_400).optional(),
+  enableCanary: z.boolean().optional(),
+  canaryIntervalMs: z.int().min(200).max(60_000).optional(),
+  grantPps: z.int().min(100).max(655_350).optional(),
+  version: wytunnelReleaseTagSchema.optional(),
+  repo: wytunnelRepoSchema.optional(),
+});
+
+export const bridgeAgentTransportStopWypieRequestSchema = z.strictObject({
+  operationId: z.uuid(),
+  action: z.literal("stop_wypie"),
+  routeId: z.uuid(),
+});
+
 export const bridgeAgentTransportRequestSchema = z.discriminatedUnion("action", [
   bridgeAgentTransportStageRequestSchema,
   bridgeAgentTransportApplyRequestSchema,
   bridgeAgentTransportStopRequestSchema,
+  bridgeAgentTransportStageWypieRequestSchema,
+  bridgeAgentTransportApplyWypieRequestSchema,
+  bridgeAgentTransportStopWypieRequestSchema,
   bridgeAgentTransportFrpsRequestSchema,
 ]);
 export type BridgeAgentTransportRequest = z.infer<typeof bridgeAgentTransportRequestSchema>;
@@ -114,7 +155,17 @@ export type BridgeAgentTransportState = z.infer<typeof bridgeAgentTransportState
 
 export const bridgeAgentTransportStatusSchema = z.object({
   operationId: z.uuid(),
-  action: z.enum(["stage_wytunnel", "apply_wytunnel", "stop_wytunnel", "set_frps"]).optional(),
+  action: z
+    .enum([
+      "stage_wytunnel",
+      "apply_wytunnel",
+      "stop_wytunnel",
+      "stage_wypie",
+      "apply_wypie",
+      "stop_wypie",
+      "set_frps",
+    ])
+    .optional(),
   state: bridgeAgentTransportStateSchema,
   ok: z.boolean().optional(),
   message: z.string().max(500).optional(),
@@ -196,6 +247,9 @@ export const bridgeAgentWytunnelInstanceSchema = z.object({
 });
 export type BridgeAgentWytunnelInstance = z.infer<typeof bridgeAgentWytunnelInstanceSchema>;
 
+export const bridgeAgentWypieInstanceSchema = bridgeAgentWytunnelInstanceSchema;
+export type BridgeAgentWypieInstance = BridgeAgentWytunnelInstance;
+
 export const bridgeAgentStatusSchema = z.object({
   bridgeId: z.string().min(1).max(200),
   agentVersion: z.string().min(1).max(64),
@@ -222,6 +276,8 @@ export const bridgeAgentStatusSchema = z.object({
   proxies: z.array(z.unknown()).max(4_096),
   // Optional WyTunnel client instances discovered on the bridge host.
   wytunnel: z.array(z.unknown()).max(4_096).optional(),
+  // Optional WyPie bridge instances discovered on the bridge host.
+  wypie: z.array(z.unknown()).max(4_096).optional(),
   errors: z
     .array(z.object({ code: bridgeAgentErrorCodeSchema, message: z.string().max(500) }))
     .max(32),
@@ -248,6 +304,7 @@ export type BridgeAgentPollOutcome =
       frpsTls?: BridgeMetrics["frpsTls"];
       proxies: readonly BridgeAgentProxy[];
       wytunnelInstances?: readonly BridgeAgentWytunnelInstance[];
+      wypieInstances?: readonly BridgeAgentWypieInstance[];
       /**
        * Proxy names of entries that were reported but could not be read.
        * A route with one of these names is left unobserved (Unknown), never
@@ -256,7 +313,9 @@ export type BridgeAgentPollOutcome =
       unreadableProxyIds: readonly string[];
       /** Route UUIDs of malformed `wytunnel` entries kept Unknown instead of offline. */
       unreadableWytunnelRouteIds?: readonly string[];
-      /** `PROXY_ENTRY_INVALID` / `WYTUNNEL_ENTRY_INVALID` when entries were dropped, else the agent's first error. */
+      /** Route UUIDs of malformed `wypie` entries kept Unknown instead of offline. */
+      unreadableWypieRouteIds?: readonly string[];
+      /** `PROXY_ENTRY_INVALID` / `WYTUNNEL_ENTRY_INVALID` / `WYPIE_ENTRY_INVALID` when entries were dropped, else the agent's first error. */
       errorCode: string | null;
     }
   | { kind: "down"; errorCode: BridgeAgentPollError }
@@ -518,6 +577,7 @@ export const classifyBridgeAgentStatus = (
     ? readProxies(status.proxies)
     : { proxies: [], unreadableProxyIds: [], dropped: 0 };
   const wytunnelRead = readWytunnelInstances(status.wytunnel);
+  const wypieRead = readWytunnelInstances(status.wypie);
   return {
     kind: "ok",
     agentVersion: status.agentVersion,
@@ -532,16 +592,22 @@ export const classifyBridgeAgentStatus = (
     // dropped here so no caller can mistake it for "every route is gone".
     proxies: read.proxies,
     ...(status.wytunnel !== undefined ? { wytunnelInstances: wytunnelRead.instances } : {}),
+    ...(status.wypie !== undefined ? { wypieInstances: wypieRead.instances } : {}),
     unreadableProxyIds: read.unreadableProxyIds,
     ...(wytunnelRead.unreadableRouteIds.length > 0
       ? { unreadableWytunnelRouteIds: wytunnelRead.unreadableRouteIds }
+      : {}),
+    ...(wypieRead.unreadableRouteIds.length > 0
+      ? { unreadableWypieRouteIds: wypieRead.unreadableRouteIds }
       : {}),
     errorCode:
       read.dropped > 0
         ? "PROXY_ENTRY_INVALID"
         : wytunnelRead.dropped > 0
           ? "WYTUNNEL_ENTRY_INVALID"
-          : (status.errors[0]?.code ?? null),
+          : wypieRead.dropped > 0
+            ? "WYPIE_ENTRY_INVALID"
+            : (status.errors[0]?.code ?? null),
   };
 };
 

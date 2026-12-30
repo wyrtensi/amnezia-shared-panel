@@ -476,7 +476,7 @@ export const vpnBridges = pgTable(
     ),
     check(
       "vpn_bridges_default_transport_valid",
-      sql`${table.defaultTransport} in ('frp_tcp', 'wytunnel')`,
+      sql`${table.defaultTransport} in ('frp_tcp', 'wytunnel', 'wypie')`,
     ),
     check(
       "vpn_bridges_management_status_valid",
@@ -618,6 +618,10 @@ export const vpnBridgeRoutes = pgTable(
     uniqueIndex("vpn_bridge_routes_node_wytunnel_port_unique")
       .on(table.nodeId, table.transportPort)
       .where(sql`${table.transport} = 'wytunnel' and ${table.transportPort} is not null`),
+    // Distinct WyPie routes landing on the same VPN node must use distinct UDP transport ports.
+    uniqueIndex("vpn_bridge_routes_node_wypie_port_unique")
+      .on(table.nodeId, table.transportPort)
+      .where(sql`${table.transport} = 'wypie' and ${table.transportPort} is not null`),
     // Distinct reverse/auto WyTunnel routes on the same bridge must use distinct inbound reverse ports.
     uniqueIndex("vpn_bridge_routes_bridge_reverse_port_uidx")
       .on(table.bridgeId, table.reverseTransportPort)
@@ -630,7 +634,7 @@ export const vpnBridgeRoutes = pgTable(
     ),
     check(
       "vpn_bridge_routes_transport_valid",
-      sql`${table.transport} in ('frp_tcp', 'wytunnel')`,
+      sql`${table.transport} in ('frp_tcp', 'wytunnel', 'wypie')`,
     ),
     check(
       "vpn_bridge_routes_transport_port_range",

@@ -94,6 +94,7 @@ export type BridgeGraphNode = {
   wytunnelHealthyStreams: number;
   wytunnelTargetStreams: number;
   wytunnelAvgRttMs: number | null;
+  wypieRouteCount: number;
   onlinePeerCount: number;
   onlineByProtocol?: Record<string, number>;
   health: TopologyHealth;
@@ -497,6 +498,7 @@ export function buildFleetTopologyGraph({
         reachBridge?.frpsReachable ?? bridge.management?.frpsReachable ?? null;
       const activeRoutes = bridge.routes.filter((r) => r.state === "active");
       const wytunnelRoutes = activeRoutes.filter((r) => r.transport === "wytunnel");
+      const wypieRoutes = activeRoutes.filter((r) => r.transport === "wypie");
       let wytunnelHealthyStreams = 0;
       let wytunnelTargetStreams = 0;
       const rtts: number[] = [];
@@ -527,6 +529,7 @@ export function buildFleetTopologyGraph({
         wytunnelHealthyStreams,
         wytunnelTargetStreams,
         wytunnelAvgRttMs,
+        wypieRouteCount: wypieRoutes.length,
         onlinePeerCount: bridge.onlinePeerCount ?? 0,
         onlineByProtocol: bridge.onlineByProtocol,
         health: resolveBridgeHealth(bridge, reachBridge, frpsReachable),
@@ -1468,9 +1471,14 @@ export function FleetTopologyMap({
                                 ? `WyTunnel ${b.wytunnelHealthyStreams}/${b.wytunnelTargetStreams}`
                                 : "WyTunnel"
                               : null;
+                          const wypieSummary =
+                            b.wypieRouteCount > 0 ? `WyPie (${b.wypieRouteCount})` : null;
+                          const altSummary = [wypieSummary, wytunnelSummary]
+                            .filter(Boolean)
+                            .join(" · ");
                           const frpsLabel =
                             b.frpsEnabled === false
-                              ? (wytunnelSummary ?? "WyTunnel")
+                              ? altSummary || (b.defaultTransport === "wypie" ? "WyPie" : "WyTunnel")
                               : b.frpsReachable === null
                                 ? "frps ?"
                                 : b.frpsReachable
@@ -1479,8 +1487,8 @@ export function FleetTopologyMap({
                           const transportLine =
                             b.frpsEnabled === false
                               ? frpsLabel
-                              : wytunnelSummary
-                                ? `${frpsLabel} · ${wytunnelSummary}`
+                              : altSummary
+                                ? `${frpsLabel} · ${altSummary}`
                                 : `${frpsLabel} · :${b.controlTcpPort}`;
                           return (
                             <button
@@ -1878,16 +1886,18 @@ function describeSelectedItem(
       item.wytunnelRouteCount > 0
         ? `WyTunnel ${item.wytunnelHealthyStreams}/${item.wytunnelTargetStreams}${item.wytunnelAvgRttMs !== null ? ` (${Math.round(item.wytunnelAvgRttMs)} ms)` : ""}`
         : null;
+    const wpPart = item.wypieRouteCount > 0 ? `WyPie (${item.wypieRouteCount})` : null;
+    const altPart = [wpPart, wtPart].filter(Boolean).join(" · ");
     const frpsText =
       item.frpsEnabled === false
-        ? (wtPart ?? "WyTunnel")
+        ? altPart || (item.defaultTransport === "wypie" ? "WyPie" : "WyTunnel")
         : item.frpsReachable === null
           ? "frps ?"
           : item.frpsReachable
             ? "frps ok"
             : "frps down";
     const transportPart =
-      item.frpsEnabled !== false && wtPart ? `${frpsText} · ${wtPart}` : frpsText;
+      item.frpsEnabled !== false && altPart ? `${frpsText} · ${altPart}` : frpsText;
     return {
       summary: `${item.name} · ${item.publicIpv4} · ${onlineText} · ${transportPart} · ${t(`bridge.status.${item.managementStatus}`)}`,
       href: bridgeSectionHref,

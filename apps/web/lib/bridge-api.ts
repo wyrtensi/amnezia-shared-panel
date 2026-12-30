@@ -25,6 +25,7 @@ import {
   type NodePublicEndpointMutationResult,
   type UpdateNodeRequest,
   type DeleteBridgeResult,
+  type WypieRelease,
   type WytunnelRelease,
 } from "@amnezia/contracts";
 import { ApiClientError } from "@/lib/api";
@@ -265,3 +266,9 @@ export const getWytunnelRelease = (request: Requester) =>
 
 export const refreshWytunnelRelease = (request: Requester) =>
   request<WytunnelRelease>("/api/admin/wytunnel/release/refresh", { method: "POST" });
+
+export const getWypieRelease = (request: Requester) =>
+  request<WypieRelease>("/api/admin/wypie/release");
+
+export const refreshWypieRelease = (request: Requester) =>
+  request<WypieRelease>("/api/admin/wypie/release/refresh", { method: "POST" });

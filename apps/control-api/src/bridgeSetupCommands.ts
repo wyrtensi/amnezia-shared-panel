@@ -1,8 +1,11 @@
 import {
   BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT,
+  WYPIE_DEFAULT_REPO,
   WYTUNNEL_DEFAULT_REPO,
+  deriveWypieTransportPort,
   deriveWytunnelTransportPort,
   isSymmetricFaketcpConfig,
+  normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresRawTransports,
@@ -11,6 +14,7 @@ import {
   type BridgeRouteTransport,
   type BridgeSetupCommands,
   type RouteSetupCommands,
+  type WypieTransportConfig,
   type WytunnelTransportConfig,
 } from "@amnezia/contracts";
 
@@ -38,9 +42,11 @@ export const shellQuote = (value: string | number): string => {
 // hand (see infra/bridge/README.md).
 const BRIDGE_SCRIPT = "/opt/amnezia-bridge/install-bridge.sh";
 const BRIDGE_WYTUNNEL_SCRIPT = "/opt/amnezia-bridge/scripts/install-wytunnel-bridge.sh";
+const BRIDGE_WYPIE_SCRIPT = "/opt/amnezia-bridge/scripts/install-wypie-bridge.sh";
 const BRIDGE_TOGGLE_FRPS_SCRIPT = "/opt/amnezia-bridge/scripts/toggle-frps.sh";
 const FRPC_SCRIPT = "/opt/amnezia-panel-node/scripts/install-frpc.sh";
 const NODE_WYTUNNEL_SCRIPT = "/opt/amnezia-panel-node/scripts/install-wytunnel-node.sh";
+const NODE_WYPIE_SCRIPT = "/opt/amnezia-panel-node/scripts/install-wypie-node.sh";
 const PANEL_DOOR_TUNNEL_SCRIPT = "scripts/add-bridge-panel-door-tunnel.sh";
 
 const command = (
@@ -100,12 +106,80 @@ export type RouteSetupInput = {
   transport?: BridgeRouteTransport;
   transportPort?: number | null;
   transportConfig?: Partial<WytunnelTransportConfig> | null;
+  wypieConfig?: Partial<WypieTransportConfig> | null;
   bridgeFrpsEnabled?: boolean;
   wytunnelRepo?: string | null;
   wytunnelVersion?: string | null;
+  wypieRepo?: string | null;
+  wypieVersion?: string | null;
 };
 
 export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands => {
+  if (route.transport === "wypie") {
+    const cfg = normalizeWypieTransportConfig(route.wypieConfig);
+    const udpPoolStart = route.udpPortStart ?? 41000;
+    const transportPort =
+      route.transportPort ?? deriveWypieTransportPort(route.publicUdpPort, udpPoolStart);
+    const nodeTargetIp = cfg.nodeTargetIp?.trim() || route.nodePublicIp?.trim() || "<NODE_PUBLIC_IP>";
+    const wypieRepo = route.wypieRepo?.trim();
+    const wypieVersion = route.wypieVersion?.trim();
+    const commonArgs: Array<[string, string | number]> = [
+      ["--transport-port", transportPort],
+      ["--citadel-slots", cfg.citadelSlots],
+      ["--workhorse-slots", cfg.workhorseSlots],
+      ["--duty-quantum-bytes", cfg.dutyQuantumBytes],
+      ["--ratchet-interval-secs", cfg.ratchetIntervalSecs],
+      ["--grant-pps", cfg.grantPps],
+    ];
+    if (cfg.enableTcp2) {
+      commonArgs.push(
+        ["--tcp2-port-start", cfg.tcp2PortStart],
+        ["--tcp2-port-end", cfg.tcp2PortEnd],
+      );
+    }
+    if (cfg.enableCanary) {
+      commonArgs.push(["--canary-interval-ms", cfg.canaryIntervalMs]);
+    }
+    if (wypieRepo && wypieRepo !== WYPIE_DEFAULT_REPO) {
+      commonArgs.push(["--repo", wypieRepo]);
+    }
+    if (wypieVersion) {
+      commonArgs.push(["--version", wypieVersion]);
+    }
+    const commonFlags: string[] = [
+      ...(cfg.enableEsp ? ["--enable-esp"] : []),
+      ...(cfg.enableTcp2 ? ["--enable-tcp2"] : []),
+      ...(!cfg.enableCanary ? ["--no-canary"] : []),
+    ];
+    const nodeArgs: Array<[string, string | number]> = [
+      ["--route-id", route.id],
+      ["--bridge-ip", route.bridgePublicIpv4],
+      ["--remote-port", route.publicUdpPort],
+      ["--psk-file", `/etc/amnezia-node/wypie/${route.id}.psk`],
+      ...commonArgs,
+    ];
+    const bridgeArgs: Array<[string, string | number]> = [
+      ["--route-id", route.id],
+      ["--remote-port", route.publicUdpPort],
+      ["--node-ip", nodeTargetIp],
+      ["--psk-file", `/etc/amnezia-bridge/wypie/${route.id}.psk`],
+      ...commonArgs,
+    ];
+    const bridgeFlags: string[] = [
+      ...commonFlags,
+      ...(route.bridgeFrpsEnabled === false ? ["--disable-frps"] : []),
+    ];
+    return {
+      install: command(NODE_WYPIE_SCRIPT, nodeArgs, commonFlags, "bash"),
+      dryRun: command(NODE_WYPIE_SCRIPT, nodeArgs, [...commonFlags, "--dry-run"], "bash"),
+      remove: command(NODE_WYPIE_SCRIPT, [["--route-id", route.id]], ["--remove"], "bash"),
+      bridgeInstall: command(BRIDGE_WYPIE_SCRIPT, bridgeArgs, bridgeFlags, "bash"),
+      bridgeDryRun: command(BRIDGE_WYPIE_SCRIPT, bridgeArgs, [...bridgeFlags, "--dry-run"], "bash"),
+      bridgeRemove: command(BRIDGE_WYPIE_SCRIPT, [["--route-id", route.id]], ["--remove"], "bash"),
+      disableFrpc: `sudo systemctl disable --now ${shellQuote(`amnezia-frpc@${route.id}.service`)}`,
+      disableFrps: command(BRIDGE_TOGGLE_FRPS_SCRIPT, [], ["--disable"], "bash"),
+    };
+  }
   if (route.transport === "wytunnel") {
     const cfg = normalizeWytunnelTransportConfig(route.transportConfig);
     const udpPoolStart = route.udpPortStart ?? 41000;

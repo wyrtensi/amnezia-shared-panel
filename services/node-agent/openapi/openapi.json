@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Amnezia API",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "description": "Self-hosted REST API for automating Amnezia VPN servers.",
     "license": {
       "name": "MIT"
@@ -4980,9 +4980,12 @@
                       "enum": [
                         "download_wytunnel",
                         "stage_wytunnel",
+                        "download_wypie",
+                        "stage_wypie",
                         "stop_frpc",
                         "start_frpc",
                         "stop_wytunnel",
+                        "stop_wypie",
                         "stop_all",
                         null
                       ]
@@ -5080,6 +5083,9 @@
                     "enum": [
                       "download_wytunnel",
                       "stage_wytunnel",
+                      "download_wypie",
+                      "stage_wypie",
+                      "stop_wypie",
                       "stop_frpc",
                       "start_frpc",
                       "stop_wytunnel",
@@ -5288,8 +5294,80 @@
                     "type": "string",
                     "maxLength": 128
                   },
+                  "downloadBaseUrl": {
+                    "type": "string",
+                    "minLength": 10,
+                    "maxLength": 512
+                  },
+                  "downloadToken": {
+                    "type": "string",
+                    "minLength": 16,
+                    "maxLength": 512
+                  },
+                  "sha256Amd64": {
+                    "type": "string",
+                    "minLength": 64,
+                    "maxLength": 64
+                  },
+                  "sha256Arm64": {
+                    "type": "string",
+                    "minLength": 64,
+                    "maxLength": 64
+                  },
                   "removeWytunnel": {
                     "type": "boolean"
+                  },
+                  "removeWypie": {
+                    "type": "boolean"
+                  },
+                  "enableEsp": {
+                    "type": "boolean"
+                  },
+                  "enableTcp2": {
+                    "type": "boolean"
+                  },
+                  "tcp2PortStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65500
+                  },
+                  "tcp2PortEnd": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "citadelSlots": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  },
+                  "workhorseSlots": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 24
+                  },
+                  "dutyQuantumBytes": {
+                    "type": "integer",
+                    "minimum": 16384,
+                    "maximum": 67108864
+                  },
+                  "ratchetIntervalSecs": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 86400
+                  },
+                  "enableCanary": {
+                    "type": "boolean"
+                  },
+                  "canaryIntervalMs": {
+                    "type": "integer",
+                    "minimum": 200,
+                    "maximum": 60000
+                  },
+                  "grantPps": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 655350
                   }
                 }
               }

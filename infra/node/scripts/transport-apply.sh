@@ -15,12 +15,19 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
 PSK_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
 WYTUNNEL_ETC_DIR="${WYTUNNEL_ETC_DIR:-/etc/amnezia-node/wytunnel}"
+WYPIE_ETC_DIR="${WYPIE_ETC_DIR:-/etc/amnezia-node/wypie}"
 
 ID="unknown"
 ACTION="unknown"
 
 LOG="$(mktemp)"
-cleanup() { rm -f "$LOG"; }
+TOK_TMP=""
+cleanup() {
+  rm -f -- "$LOG"
+  if [ -n "$TOK_TMP" ] && [ -e "$TOK_TMP" ]; then
+    rm -f -- "$TOK_TMP"
+  fi
+}
 trap cleanup EXIT
 
 log() { printf '%s\n' "$*" >>"$LOG"; }
@@ -295,6 +302,7 @@ case "$ACTION" in
 
   start_frpc)
     REMOVE_WYTUNNEL="$(json_bool removeWytunnel)"
+    REMOVE_WYPIE="$(json_bool removeWypie)"
     if [ ! -f "/etc/amnezia-frpc/${ROUTE_ID}.toml" ] && ! systemctl cat "amnezia-frpc@${ROUTE_ID}.service" >/dev/null 2>&1; then
       fail_out "FRPC_UNIT_NOT_INSTALLED"
     fi
@@ -305,7 +313,135 @@ case "$ACTION" in
     if [ "$REMOVE_WYTUNNEL" = "true" ] && [ -f "${NODE_DIR}/scripts/install-wytunnel-node.sh" ]; then
       bash "${NODE_DIR}/scripts/install-wytunnel-node.sh" --route-id "$ROUTE_ID" --remove >>"$LOG" 2>&1 || true
     fi
+    if [ "$REMOVE_WYPIE" = "true" ] && [ -f "${NODE_DIR}/scripts/install-wypie-node.sh" ]; then
+      bash "${NODE_DIR}/scripts/install-wypie-node.sh" --route-id "$ROUTE_ID" --remove >>"$LOG" 2>&1 || true
+    fi
     write_result true "frpc route ${ROUTE_ID} active"
+    ;;
+
+  download_wypie)
+    [ -f "${NODE_DIR}/scripts/install-wypie-node.sh" ] || fail_out "missing scripts/install-wypie-node.sh"
+    VERSION="$(json_string version)"
+    REPO="$(json_string repo)"
+    DOWNLOAD_BASE_URL="$(json_string downloadBaseUrl)"
+    DOWNLOAD_TOKEN="$(json_string downloadToken)"
+    SHA256_AMD64="$(json_string sha256Amd64)"
+    SHA256_ARM64="$(json_string sha256Arm64)"
+    if [[ ! "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+      fail_out "invalid WyPie version"
+    fi
+    if [ -n "$REPO" ] && [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+      fail_out "invalid WyPie repo"
+    fi
+    if [ -n "$DOWNLOAD_BASE_URL" ] && [[ ! "$DOWNLOAD_BASE_URL" =~ ^https://[^[:space:]\"\'\<\>]+$ ]]; then
+      fail_out "invalid WyPie downloadBaseUrl"
+    fi
+    if [ -n "$DOWNLOAD_TOKEN" ] && [[ ! "$DOWNLOAD_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      fail_out "invalid WyPie downloadToken"
+    fi
+    cmd=(bash "${NODE_DIR}/scripts/install-wypie-node.sh" --download-only --version "$VERSION")
+    [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+    if [ -n "$DOWNLOAD_BASE_URL" ]; then
+      case "$(uname -m)" in
+        x86_64|amd64) ARCH="amd64"; EXPECTED_SHA="$SHA256_AMD64" ;;
+        aarch64|arm64) ARCH="arm64"; EXPECTED_SHA="$SHA256_ARM64" ;;
+        *) fail_out "unsupported host architecture $(uname -m)" ;;
+      esac
+      if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        fail_out "missing valid sha256 for host arch ${ARCH}"
+      fi
+      cmd+=(--download-url "${DOWNLOAD_BASE_URL%/}/${ARCH}" --sha256 "$EXPECTED_SHA")
+      if [ -n "$DOWNLOAD_TOKEN" ]; then
+        old_umask="$(umask)"
+        umask 077
+        TOK_TMP="$(mktemp)"
+        printf '%s\n' "$DOWNLOAD_TOKEN" >"$TOK_TMP"
+        chmod 0600 "$TOK_TMP"
+        umask "$old_umask"
+        cmd+=(--download-token-file "$TOK_TMP")
+      fi
+    fi
+    dl_rc=0
+    "${cmd[@]}" >>"$LOG" 2>&1 || dl_rc=$?
+    if [ -n "$TOK_TMP" ]; then
+      rm -f -- "$TOK_TMP"
+      TOK_TMP=""
+    fi
+    if [ "$dl_rc" -ne 0 ]; then
+      tail_msg="$(tail -n 5 "$LOG" 2>/dev/null | tr '\n' ' ')"
+      fail_out "${tail_msg:-install-wypie-node.sh --download-only failed}"
+    fi
+    write_result true "WyPie node binary ${VERSION} downloaded"
+    ;;
+
+  stage_wypie)
+    [ -f "${NODE_DIR}/scripts/install-wypie-node.sh" ] || fail_out "missing scripts/install-wypie-node.sh"
+    BRIDGE_IP="$(json_string bridgeIp)"
+    REMOTE_PORT="$(json_number remotePort)"
+    TRANSPORT_PORT="$(json_number transportPort)"
+    PSK="$(json_string psk)"
+    ENABLE_ESP="$(json_bool enableEsp)"
+    ENABLE_TCP2="$(json_bool enableTcp2)"
+    TCP2_START="$(json_number tcp2PortStart)"
+    TCP2_END="$(json_number tcp2PortEnd)"
+    CITADEL_SLOTS="$(json_number citadelSlots)"
+    WORKHORSE_SLOTS="$(json_number workhorseSlots)"
+    DUTY_QUANTUM="$(json_number dutyQuantumBytes)"
+    RATCHET_INTERVAL="$(json_number ratchetIntervalSecs)"
+    ENABLE_CANARY="$(json_bool enableCanary)"
+    CANARY_INTERVAL="$(json_number canaryIntervalMs)"
+    GRANT_PPS="$(json_number grantPps)"
+    VERSION="$(json_string version)"
+    REPO="$(json_string repo)"
+    is_ipv4 "$BRIDGE_IP" || fail_out "invalid bridgeIp"
+    is_port "$TRANSPORT_PORT" || fail_out "invalid transportPort"
+    if [ -z "$PSK" ] || [[ ! "$PSK" =~ $PSK_RE ]]; then
+      fail_out "invalid psk"
+    fi
+    mkdir -p "$WYPIE_ETC_DIR" || fail_out "failed to create ${WYPIE_ETC_DIR}"
+    PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
+    psk_tmp="$(mktemp "${WYPIE_ETC_DIR}/.${ROUTE_ID}.psk.XXXXXX")" || fail_out "failed to stage psk file"
+    if ! printf '%s\n' "$PSK" >"$psk_tmp" || ! chmod 0600 "$psk_tmp" || ! mv -f "$psk_tmp" "$PSK_PATH"; then
+      rm -f -- "$psk_tmp"
+      fail_out "failed to write psk file ${PSK_PATH}"
+    fi
+    cmd=(
+      bash "${NODE_DIR}/scripts/install-wypie-node.sh"
+      --route-id "$ROUTE_ID"
+      --bridge-ip "$BRIDGE_IP"
+      --transport-port "$TRANSPORT_PORT"
+      --psk-file "$PSK_PATH"
+      --keep-frpc
+    )
+    [ -n "$REMOTE_PORT" ] && cmd+=(--remote-port "$REMOTE_PORT")
+    [ "$ENABLE_ESP" = "true" ] && cmd+=(--enable-esp)
+    [ "$ENABLE_TCP2" = "true" ] && cmd+=(--enable-tcp2)
+    [ -n "$TCP2_START" ] && cmd+=(--tcp2-port-start "$TCP2_START")
+    [ -n "$TCP2_END" ] && cmd+=(--tcp2-port-end "$TCP2_END")
+    [ -n "$CITADEL_SLOTS" ] && cmd+=(--citadel-slots "$CITADEL_SLOTS")
+    [ -n "$WORKHORSE_SLOTS" ] && cmd+=(--workhorse-slots "$WORKHORSE_SLOTS")
+    [ -n "$DUTY_QUANTUM" ] && cmd+=(--duty-quantum-bytes "$DUTY_QUANTUM")
+    [ -n "$RATCHET_INTERVAL" ] && cmd+=(--ratchet-interval-secs "$RATCHET_INTERVAL")
+    [ "$ENABLE_CANARY" = "false" ] && cmd+=(--no-canary)
+    [ -n "$CANARY_INTERVAL" ] && cmd+=(--canary-interval-ms "$CANARY_INTERVAL")
+    [ -n "$GRANT_PPS" ] && cmd+=(--grant-pps "$GRANT_PPS")
+    [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
+    [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+    if ! "${cmd[@]}" >>"$LOG" 2>&1; then
+      tail_msg="$(tail -n 5 "$LOG" 2>/dev/null | tr '\n' ' ')"
+      fail_out "${tail_msg:-install-wypie-node.sh failed}"
+    fi
+    write_result true "WyPie node exit staged on port ${TRANSPORT_PORT}"
+    ;;
+
+  stop_wypie)
+    if [ -f "${NODE_DIR}/scripts/install-wypie-node.sh" ]; then
+      if ! bash "${NODE_DIR}/scripts/install-wypie-node.sh" --route-id "$ROUTE_ID" --remove >>"$LOG" 2>&1; then
+        tail_msg="$(tail -n 5 "$LOG" 2>/dev/null | tr '\n' ' ')"
+        fail_out "${tail_msg:-failed to remove WyPie exit}"
+      fi
+    fi
+    write_result true "WyPie exit ${ROUTE_ID} stopped"
     ;;
 
   stop_wytunnel)
@@ -322,6 +458,9 @@ case "$ACTION" in
     systemctl disable --now "amnezia-frpc@${ROUTE_ID}.service" >>"$LOG" 2>&1 || true
     if [ -f "${NODE_DIR}/scripts/install-wytunnel-node.sh" ]; then
       bash "${NODE_DIR}/scripts/install-wytunnel-node.sh" --route-id "$ROUTE_ID" --remove >>"$LOG" 2>&1 || true
+    fi
+    if [ -f "${NODE_DIR}/scripts/install-wypie-node.sh" ]; then
+      bash "${NODE_DIR}/scripts/install-wypie-node.sh" --route-id "$ROUTE_ID" --remove >>"$LOG" 2>&1 || true
     fi
     write_result true "route ${ROUTE_ID} stopped on node"
     ;;

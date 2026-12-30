@@ -894,6 +894,7 @@ function CurrentAssignment({
                     transport: active.transport,
                     transportPort: active.transportPort,
                     transportConfig: active.transportConfig,
+                    wypieConfig: active.wypieConfig,
                     label: `${active.bridgeName} :${active.publicUdpPort}`,
                   })
                 }
@@ -934,19 +935,28 @@ function CurrentAssignment({
               </>
             ) : null}
           </div>
-          {active.setupCommands && active.transport === "wytunnel" ? (
+          {active.setupCommands &&
+          (active.transport === "wytunnel" || active.transport === "wypie") ? (
             <details className="rounded-md border px-2 py-1.5">
               <summary className="cursor-pointer text-xs font-medium">
                 {t("bridge.manualCommandsFallback")}
               </summary>
               <div className="mt-2 space-y-2">
                 <CommandBlock
-                  label={t("bridge.wytunnel.nodeSetup")}
+                  label={
+                    active.transport === "wypie"
+                      ? t("bridge.transport.wypie")
+                      : t("bridge.wytunnel.nodeSetup")
+                  }
                   command={active.setupCommands.install}
                 />
                 {active.setupCommands.bridgeInstall ? (
                   <CommandBlock
-                    label={t("bridge.wytunnel.bridgeSetup")}
+                    label={
+                      active.transport === "wypie"
+                        ? `${t("bridge.transport.wypie")} (bridge)`
+                        : t("bridge.wytunnel.bridgeSetup")
+                    }
                     command={active.setupCommands.bridgeInstall}
                   />
                 ) : null}
@@ -1086,6 +1096,7 @@ function PrepareForm({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="wypie">{t("bridge.transport.wypie")}</SelectItem>
                     <SelectItem value="wytunnel">{t("bridge.transport.wytunnel")}</SelectItem>
                     <SelectItem value="frp_tcp">{t("bridge.transport.frp_tcp")}</SelectItem>
                   </SelectContent>
@@ -1217,14 +1228,22 @@ export function CandidateRoute({
 
   const setupNeeded = !retiring && !registered;
   const nodeSetup = route.setupCommands ? (
-    route.transport === "wytunnel" ? (
+    route.transport === "wytunnel" || route.transport === "wypie" ? (
       <div className="space-y-2">
-        <p className="text-xs font-medium">{t("bridge.wytunnel.nodeSetup")}</p>
+        <p className="text-xs font-medium">
+          {route.transport === "wypie"
+            ? t("bridge.transport.wypie")
+            : t("bridge.wytunnel.nodeSetup")}
+        </p>
         <CommandBlock label={t("bridge.dryRunCommand")} command={route.setupCommands.dryRun} />
         <CommandBlock label={t("bridge.installCommand")} command={route.setupCommands.install} />
         {route.setupCommands.bridgeInstall ? (
           <>
-            <p className="pt-1 text-xs font-medium">{t("bridge.wytunnel.bridgeSetup")}</p>
+            <p className="pt-1 text-xs font-medium">
+              {route.transport === "wypie"
+                ? `${t("bridge.transport.wypie")} (bridge)`
+                : t("bridge.wytunnel.bridgeSetup")}
+            </p>
             {route.setupCommands.bridgeDryRun ? (
               <CommandBlock
                 label={t("bridge.dryRunCommand")}
@@ -1312,7 +1331,7 @@ export function CandidateRoute({
   );
 
   const registrationRequiredKey =
-    route.transport === "wytunnel"
+    route.transport === "wytunnel" || route.transport === "wypie"
       ? retiring
         ? "bridge.retiringRegistrationRequiredWytunnel"
         : "bridge.draftRegistrationRequiredWytunnel"
@@ -1334,6 +1353,7 @@ export function CandidateRoute({
           transport={route.transport}
           transportPort={route.transportPort}
           transportConfig={route.transportConfig}
+          wypieConfig={route.wypieConfig}
           telemetry={route.telemetry}
           t={t}
         />
@@ -1357,6 +1377,7 @@ export function CandidateRoute({
                 transport: route.transport,
                 transportPort: route.transportPort,
                 transportConfig: route.transportConfig,
+                wypieConfig: route.wypieConfig,
                 label: `${route.bridgeName} :${route.publicUdpPort}`,
               })
             }

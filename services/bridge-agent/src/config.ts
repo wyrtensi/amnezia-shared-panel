@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 
 import type { AppliedPorts } from "./types.js";
 import { REPOSITORY, spoolOf, type UpdateSpool } from "./update.js";
+import { DEFAULT_WYPIE_RUN_DIR, DEFAULT_WYPIE_TIMEOUT_MS } from "./wypie.js";
 import { DEFAULT_WYTUNNEL_RUN_DIR, DEFAULT_WYTUNNEL_TIMEOUT_MS } from "./wytunnel.js";
 
 export const MIN_TOKEN_LENGTH = 32;
@@ -31,6 +32,10 @@ export type Config = {
     maxBytes: number;
   } | null;
   wytunnel: {
+    runDir: string;
+    timeoutMs: number;
+  };
+  wypie: {
     runDir: string;
     timeoutMs: number;
   };
@@ -225,6 +230,10 @@ export const loadConfig = (env: NodeJS.ProcessEnv): Config => {
   if (!isAbsolute(wytunnelRunDir)) {
     throw new Error("BRIDGE_WYTUNNEL_RUN_DIR must be an absolute path");
   }
+  const wypieRunDir = env.BRIDGE_WYPIE_RUN_DIR?.trim() || DEFAULT_WYPIE_RUN_DIR;
+  if (!isAbsolute(wypieRunDir)) {
+    throw new Error("BRIDGE_WYPIE_RUN_DIR must be an absolute path");
+  }
 
   return {
     bridgeId,
@@ -235,6 +244,10 @@ export const loadConfig = (env: NodeJS.ProcessEnv): Config => {
     wytunnel: {
       runDir: wytunnelRunDir,
       timeoutMs: positiveInt(env, "BRIDGE_WYTUNNEL_TIMEOUT_MS", DEFAULT_WYTUNNEL_TIMEOUT_MS, 10_000),
+    },
+    wypie: {
+      runDir: wypieRunDir,
+      timeoutMs: positiveInt(env, "BRIDGE_WYPIE_TIMEOUT_MS", DEFAULT_WYPIE_TIMEOUT_MS, 10_000),
     },
     applied,
     update: loadUpdateConfig(env),

@@ -2110,6 +2110,8 @@ const ru = {
     "На этом мосту не осталось свободных UDP-портов.",
   "bridge.err.BRIDGE_PORT_TAKEN":
     "Этот UDP-порт уже занят другим маршрутом.",
+  "bridge.err.BRIDGE_WYPIE_PORT_TAKEN":
+    "Этот транспортный UDP-порт WyPie уже занят другим маршрутом на ноде.",
   "bridge.err.BRIDGE_PORT_OUT_OF_RANGE":
     "Порт вне UDP-пула моста.",
   "bridge.err.BRIDGE_ROUTE_ACTIVE":
@@ -2457,6 +2459,19 @@ const ru = {
   "bridge.transport.label": "Транспорт",
   "bridge.transport.frp_tcp": "FRP (TCP)",
   "bridge.transport.wytunnel": "WyTunnel (FakeTCP)",
+  "bridge.transport.wypie": "WyPie (v1)",
+  "bridge.transport.wypieDesc":
+    "Приватный многонесущий протокол WyPie v1 (UDP Datagram + опционально ESP / StatefulTcpV2).",
+  "bridge.route.wypie": "WyPie",
+  "bridge.wypie.datagramAlwaysOn": "Datagram включён всегда",
+  "bridge.wypie.enableEsp": "Включить RawEsp (proto 50)",
+  "bridge.wypie.enableTcp2": "Включить StatefulTcpV2 (TCP raw + cBPF)",
+  "bridge.wypie.tcp2PortStart": "TCP2 порт (от)",
+  "bridge.wypie.tcp2PortEnd": "TCP2 порт (до)",
+  "bridge.wypie.citadelSlots": "Слоты Citadel",
+  "bridge.wypie.workhorseSlots": "Слоты Workhorse",
+  "bridge.wypie.ratchetInterval": "Интервал DH-ротации (с)",
+  "bridge.wypie.enableCanary": "SiegeLock Canary и Fail-Open SeedCoord",
   "bridge.transport.defaultLabel": "Транспорт новых маршрутов",
   "bridge.transport.configure": "Транспорт",
   "bridge.transport.configureTip":
@@ -4679,6 +4694,8 @@ const en = {
     "No free UDP port is left on this bridge.",
   "bridge.err.BRIDGE_PORT_TAKEN":
     "That UDP port is already held by another route.",
+  "bridge.err.BRIDGE_WYPIE_PORT_TAKEN":
+    "That WyPie UDP transport port is already used by another route on this node.",
   "bridge.err.BRIDGE_PORT_OUT_OF_RANGE":
     "That port is outside the bridge's UDP pool.",
   "bridge.err.BRIDGE_ROUTE_ACTIVE":
@@ -5026,6 +5043,19 @@ const en = {
   "bridge.transport.label": "Transport",
   "bridge.transport.frp_tcp": "FRP (TCP)",
   "bridge.transport.wytunnel": "WyTunnel (FakeTCP)",
+  "bridge.transport.wypie": "WyPie (v1)",
+  "bridge.transport.wypieDesc":
+    "Private multi-carrier WyPie v1 protocol (UDP Datagram + optional ESP / StatefulTcpV2).",
+  "bridge.route.wypie": "WyPie",
+  "bridge.wypie.datagramAlwaysOn": "Datagram always enabled",
+  "bridge.wypie.enableEsp": "Enable RawEsp (proto 50)",
+  "bridge.wypie.enableTcp2": "Enable StatefulTcpV2 (raw TCP + cBPF)",
+  "bridge.wypie.tcp2PortStart": "TCP2 port start",
+  "bridge.wypie.tcp2PortEnd": "TCP2 port end",
+  "bridge.wypie.citadelSlots": "Citadel slots",
+  "bridge.wypie.workhorseSlots": "Workhorse slots",
+  "bridge.wypie.ratchetInterval": "DH ratchet interval (s)",
+  "bridge.wypie.enableCanary": "SiegeLock Canary & Fail-Open SeedCoord",
   "bridge.transport.defaultLabel": "Default route transport",
   "bridge.transport.configure": "Transport",
   "bridge.transport.configureTip":

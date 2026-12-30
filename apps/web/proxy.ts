@@ -155,6 +155,11 @@ export type ProxyOptions = {
  */
 export const createProxy = (options: ProxyOptions = {}) =>
   async function proxy(request: NextRequest) {
+    // WyPie artifact downloads use tag-scoped HMAC bearer tokens verified by
+    // control-api and must never redirect to /login.
+    if (request.nextUrl.pathname.startsWith("/api/wypie/artifacts/")) {
+      return NextResponse.next();
+    }
     // Direct login is off unless a shared secret is configured. When off, don't
     // gate at all — Cloudflare Access (edge) and the control-api handle auth, so a
     // CF-only deployment is completely unaffected by this middleware.

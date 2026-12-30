@@ -14,6 +14,14 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
 PSK_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
 WYTUNNEL_ETC_DIR="${WYTUNNEL_ETC_DIR:-/etc/amnezia-bridge/wytunnel}"
+WYPIE_ETC_DIR="${WYPIE_ETC_DIR:-/etc/amnezia-bridge/wypie}"
+TOK_TMP=""
+cleanup_tmp() {
+  if [ -n "$TOK_TMP" ] && [ -e "$TOK_TMP" ]; then
+    rm -f -- "$TOK_TMP"
+  fi
+}
+trap cleanup_tmp EXIT
 
 log() { printf 'bridge-transport-apply: %s\n' "$*"; }
 
@@ -282,6 +290,128 @@ for req in "${REQUESTS_DIR}"/*.json; do
         RC=2
       else
         OUT_MSG="$(bash "${BRIDGE_DIR}/scripts/install-wytunnel-bridge.sh" --route-id "$ROUTE_ID" --remove 2>&1)" || RC=$?
+      fi
+      ;;
+
+    stage_wypie)
+      VERSION="$(json_str version)"
+      REPO="$(json_str repo)"
+      DOWNLOAD_BASE_URL="$(json_str downloadBaseUrl)"
+      DOWNLOAD_TOKEN="$(json_str downloadToken)"
+      SHA256_AMD64="$(json_str sha256Amd64)"
+      SHA256_ARM64="$(json_str sha256Arm64)"
+      if [[ ! "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+        OUT_MSG="invalid WyPie version"
+        RC=2
+      elif [ -n "$REPO" ] && [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+        OUT_MSG="invalid WyPie repo"
+        RC=2
+      elif [ -n "$DOWNLOAD_BASE_URL" ] && [[ ! "$DOWNLOAD_BASE_URL" =~ ^https://[^[:space:]\"\'\<\>]+$ ]]; then
+        OUT_MSG="invalid WyPie downloadBaseUrl"
+        RC=2
+      elif [ -n "$DOWNLOAD_TOKEN" ] && [[ ! "$DOWNLOAD_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        OUT_MSG="invalid WyPie downloadToken"
+        RC=2
+      else
+        cmd=(bash "${BRIDGE_DIR}/scripts/install-wypie-bridge.sh" --download-only --version "$VERSION")
+        [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+        TOK_TMP=""
+        if [ -n "$DOWNLOAD_BASE_URL" ]; then
+          case "$(uname -m)" in
+            x86_64|amd64) ARCH="amd64"; EXPECTED_SHA="$SHA256_AMD64" ;;
+            aarch64|arm64) ARCH="arm64"; EXPECTED_SHA="$SHA256_ARM64" ;;
+            *) ARCH=""; EXPECTED_SHA="" ;;
+          esac
+          if [ -z "$ARCH" ] || [[ ! "$EXPECTED_SHA" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            OUT_MSG="missing valid sha256 for host arch"
+            RC=2
+          else
+            cmd+=(--download-url "${DOWNLOAD_BASE_URL%/}/${ARCH}" --sha256 "$EXPECTED_SHA")
+            if [ -n "$DOWNLOAD_TOKEN" ]; then
+              old_umask="$(umask)"
+              umask 077
+              TOK_TMP="$(mktemp)"
+              printf '%s\n' "$DOWNLOAD_TOKEN" >"$TOK_TMP"
+              chmod 0600 "$TOK_TMP"
+              umask "$old_umask"
+              cmd+=(--download-token-file "$TOK_TMP")
+            fi
+          fi
+        fi
+        if [ "$RC" -eq 0 ]; then
+          OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?
+        fi
+        if [ -n "$TOK_TMP" ]; then
+          rm -f -- "$TOK_TMP"
+          TOK_TMP=""
+        fi
+      fi
+      ;;
+
+    apply_wypie)
+      ROUTE_ID="$(json_str routeId)"
+      REMOTE_PORT="$(json_num remotePort)"
+      NODE_IP="$(json_str nodeIp)"
+      TRANSPORT_PORT="$(json_num transportPort)"
+      PSK="$(json_str psk)"
+      ENABLE_ESP="$(json_bool enableEsp)"
+      ENABLE_TCP2="$(json_bool enableTcp2)"
+      TCP2_START="$(json_num tcp2PortStart)"
+      TCP2_END="$(json_num tcp2PortEnd)"
+      CITADEL_SLOTS="$(json_num citadelSlots)"
+      WORKHORSE_SLOTS="$(json_num workhorseSlots)"
+      DUTY_QUANTUM="$(json_num dutyQuantumBytes)"
+      RATCHET_INTERVAL="$(json_num ratchetIntervalSecs)"
+      ENABLE_CANARY="$(json_bool enableCanary)"
+      CANARY_INTERVAL="$(json_num canaryIntervalMs)"
+      GRANT_PPS="$(json_num grantPps)"
+      VERSION="$(json_str version)"
+      REPO="$(json_str repo)"
+      if [[ ! "$ROUTE_ID" =~ $UUID_RE ]] || ! is_port "$REMOTE_PORT" || ! is_ipv4 "$NODE_IP" || ! is_port "$TRANSPORT_PORT"; then
+        OUT_MSG="invalid route/port/nodeIp fields"
+        RC=2
+      elif [ -z "$PSK" ] || [[ ! "$PSK" =~ $PSK_RE ]]; then
+        OUT_MSG="invalid psk"
+        RC=2
+      else
+        PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
+        if ! mkdir -p "$WYPIE_ETC_DIR" || ! printf '%s\n' "$PSK" | atomic_write "$PSK_PATH" 0600; then
+          OUT_MSG="failed to stage psk file ${PSK_PATH}"
+          RC=1
+        else
+          cmd=(
+            bash "${BRIDGE_DIR}/scripts/install-wypie-bridge.sh"
+            --route-id "$ROUTE_ID"
+            --remote-port "$REMOTE_PORT"
+            --node-ip "$NODE_IP"
+            --transport-port "$TRANSPORT_PORT"
+            --psk-file "$PSK_PATH"
+          )
+          [ "$ENABLE_ESP" = "true" ] && cmd+=(--enable-esp)
+          [ "$ENABLE_TCP2" = "true" ] && cmd+=(--enable-tcp2)
+          [ -n "$TCP2_START" ] && cmd+=(--tcp2-port-start "$TCP2_START")
+          [ -n "$TCP2_END" ] && cmd+=(--tcp2-port-end "$TCP2_END")
+          [ -n "$CITADEL_SLOTS" ] && cmd+=(--citadel-slots "$CITADEL_SLOTS")
+          [ -n "$WORKHORSE_SLOTS" ] && cmd+=(--workhorse-slots "$WORKHORSE_SLOTS")
+          [ -n "$DUTY_QUANTUM" ] && cmd+=(--duty-quantum-bytes "$DUTY_QUANTUM")
+          [ -n "$RATCHET_INTERVAL" ] && cmd+=(--ratchet-interval-secs "$RATCHET_INTERVAL")
+          [ "$ENABLE_CANARY" = "false" ] && cmd+=(--no-canary)
+          [ -n "$CANARY_INTERVAL" ] && cmd+=(--canary-interval-ms "$CANARY_INTERVAL")
+          [ -n "$GRANT_PPS" ] && cmd+=(--grant-pps "$GRANT_PPS")
+          [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
+          [ -n "$REPO" ] && cmd+=(--repo "$REPO")
+          OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?
+        fi
+      fi
+      ;;
+
+    stop_wypie)
+      ROUTE_ID="$(json_str routeId)"
+      if [[ ! "$ROUTE_ID" =~ $UUID_RE ]]; then
+        OUT_MSG="invalid routeId"
+        RC=2
+      else
+        OUT_MSG="$(bash "${BRIDGE_DIR}/scripts/install-wypie-bridge.sh" --route-id "$ROUTE_ID" --remove 2>&1)" || RC=$?
       fi
       ;;
 

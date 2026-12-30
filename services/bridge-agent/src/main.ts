@@ -5,6 +5,7 @@ import { createHostMetricsSampler } from "./hostMetrics.js";
 import { createServer } from "./server.js";
 import { isTransportReady } from "./transport.js";
 import { readAgentVersion } from "./types.js";
+import { readWypieInstances } from "./wypie.js";
 import { readWytunnelInstances } from "./wytunnel.js";
 
 const log = (line: string): void => {
@@ -38,6 +39,8 @@ const main = (): void => {
         : undefined,
       sampleWytunnel: () => readWytunnelInstances(config.wytunnel.runDir, config.wytunnel.timeoutMs),
       hasWytunnelRunDir: () => existsSync(config.wytunnel.runDir),
+      sampleWypie: () => readWypieInstances(config.wypie.runDir, config.wypie.timeoutMs),
+      hasWypieRunDir: () => existsSync(config.wypie.runDir),
     },
     log,
   });

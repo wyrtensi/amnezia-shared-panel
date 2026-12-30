@@ -13,7 +13,7 @@
 set -euo pipefail
 
 WYTUNNEL_REPO="${WYTUNNEL_REPO:-wyrtensi/wytunnel}"
-WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.4.0}"
+WYTUNNEL_VERSION="${WYTUNNEL_VERSION:-v0.5.0}"
 WYTUNNEL_SHA256="${WYTUNNEL_SHA256:-}"
 WYTUNNEL_BIN="${WYTUNNEL_BIN:-/usr/local/bin/wytunnel_client}"
 WYTUNNEL_OPT_DIR="${WYTUNNEL_OPT_DIR:-/opt/amnezia-wytunnel}"
@@ -114,7 +114,7 @@ Options:
   --psk-file <path>               Path to 0600 pre-shared key file for raw/asymmetric transports
   --wan-if <iface>                Override detected outbound WAN interface
   --repo <owner/repo>             GitHub repository for releases (default: wyrtensi/wytunnel)
-  --version <tag>                 WyTunnel release tag (default: v0.4.0)
+  --version <tag>                 WyTunnel release tag (default: v0.5.0)
   --sha256 <hex>                  Expected SHA-256 of release tarball (else fetched from SHA256SUMS)
   --binary-dir <dir>              Install wytunnel_client from local directory
   --download-only                 Stage & verify wytunnel_client binary without touching units

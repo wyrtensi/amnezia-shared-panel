@@ -69,6 +69,7 @@ test("bridge-agent bundle files are byte-identical to infra/bridge", async () =>
   for (const [bundleRel, infraRel] of [
     ["../../../services/bridge-agent/bundle/compose.yaml", "../compose.yaml"],
     ["../../../services/bridge-agent/bundle/scripts/install-wytunnel-bridge.sh", "../scripts/install-wytunnel-bridge.sh"],
+    ["../../../services/bridge-agent/bundle/scripts/install-wypie-bridge.sh", "../scripts/install-wypie-bridge.sh"],
     ["../../../services/bridge-agent/bundle/scripts/toggle-frps.sh", "../scripts/toggle-frps.sh"],
     ["../../../services/bridge-agent/bundle/scripts/transport-apply.sh", "../scripts/transport-apply.sh"],
     ["../../../services/bridge-agent/bundle/systemd/amnezia-bridge-transport.service", "../systemd/amnezia-bridge-transport.service"],
