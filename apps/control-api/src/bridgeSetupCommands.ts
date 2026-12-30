@@ -7,6 +7,7 @@ import {
   isSymmetricFaketcpConfig,
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
+  wypieConfigNeedsReversePort,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresRawTransports,
   type BridgePanelDoorMode,
@@ -123,6 +124,8 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     const nodeTargetIp = cfg.nodeTargetIp?.trim() || route.nodePublicIp?.trim() || "<NODE_PUBLIC_IP>";
     const wypieRepo = route.wypieRepo?.trim();
     const wypieVersion = route.wypieVersion?.trim();
+    const isBidirectional = wypieConfigNeedsReversePort(cfg);
+    const effectiveReversePort = cfg.reverseTransportPort ?? transportPort;
     const commonArgs: Array<[string, string | number]> = [
       ["--transport-port", transportPort],
       ["--citadel-slots", cfg.citadelSlots],
@@ -131,6 +134,19 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--ratchet-interval-secs", cfg.ratchetIntervalSecs],
       ["--grant-pps", cfg.grantPps],
     ];
+    if (isBidirectional) {
+      commonArgs.push(
+        ["--connect-mode", cfg.connectMode],
+        ["--reverse-port", effectiveReversePort],
+      );
+      if (cfg.connectMode === "auto") {
+        commonArgs.push(
+          ["--preferred-direction", cfg.autoPreferredDirection],
+          ["--auto-failover-delay", cfg.autoFailoverDelaySec],
+          ["--auto-failback-probe", cfg.autoFailbackProbeSec],
+        );
+      }
+    }
     if (cfg.enableTcp2) {
       commonArgs.push(
         ["--tcp2-port-start", cfg.tcp2PortStart],
@@ -150,6 +166,9 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ...(cfg.enableEsp ? ["--enable-esp"] : []),
       ...(cfg.enableTcp2 ? ["--enable-tcp2"] : []),
       ...(!cfg.enableCanary ? ["--no-canary"] : []),
+      ...(isBidirectional && cfg.connectMode === "auto"
+        ? [cfg.autoFailback ? "--auto-failback" : "--no-auto-failback"]
+        : []),
     ];
     const nodeArgs: Array<[string, string | number]> = [
       ["--route-id", route.id],

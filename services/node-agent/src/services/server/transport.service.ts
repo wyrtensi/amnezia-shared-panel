@@ -39,6 +39,7 @@ const NODE_TRANSPORT_CAPABILITIES = [
   "wytunnel.bidirectional.v1",
   "wytunnel.raw_transports.v1",
   "wypie.v1",
+  "wypie.bidirectional.v1",
 ] as const;
 
 const VALID_ACTIONS = new Set<NodeTransportAction>([
@@ -247,6 +248,7 @@ export class TransportService {
     if (payload.action === "stage_wypie") {
       if (
         !isIpv4(payload.bridgeIp) ||
+        (payload.nodePrimaryIp !== undefined && !isIpv4(payload.nodePrimaryIp)) ||
         !isPort(payload.transportPort) ||
         (payload.remotePort !== undefined && !isPort(payload.remotePort)) ||
         !payload.psk ||
@@ -274,6 +276,46 @@ export class TransportService {
         payload.tcp2PortStart !== undefined &&
         payload.tcp2PortEnd !== undefined &&
         payload.tcp2PortStart > payload.tcp2PortEnd
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.connectMode !== undefined &&
+        !["forward", "reverse", "auto"].includes(payload.connectMode)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.reverseTransportPort !== undefined &&
+        !isPort(payload.reverseTransportPort)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.autoPreferredDirection !== undefined &&
+        !["forward", "reverse"].includes(payload.autoPreferredDirection)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.autoFailoverDelaySec !== undefined &&
+        (!Number.isInteger(payload.autoFailoverDelaySec) ||
+          payload.autoFailoverDelaySec < 5 ||
+          payload.autoFailoverDelaySec > 300)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.autoFailback !== undefined &&
+        typeof payload.autoFailback !== "boolean"
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.autoFailbackProbeSec !== undefined &&
+        (!Number.isInteger(payload.autoFailbackProbeSec) ||
+          payload.autoFailbackProbeSec < 30 ||
+          payload.autoFailbackProbeSec > 3600)
       ) {
         throw invalid();
       }

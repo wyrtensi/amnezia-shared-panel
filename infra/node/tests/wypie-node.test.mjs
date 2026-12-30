@@ -237,3 +237,204 @@ echo "node-staged-ok"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("node transport-apply.sh stage_wypie passes --bind-ip only when nodePrimaryIp is locally assigned", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-node-bindip-"));
+  try {
+    const scriptsDir = join(dir, "node/scripts");
+    const spoolDir = join(dir, "spool");
+    const lockDir = join(dir, "lock");
+    const mockBin = join(dir, "mock-bin");
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(spoolDir, { recursive: true });
+    mkdirSync(mockBin, { recursive: true });
+
+    const captureFile = join(dir, "capture.txt");
+    writeFileSync(
+      join(scriptsDir, "install-wypie-node.sh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > ${JSON.stringify(captureFile)}
+echo "node-staged-ok"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(mockBin, "ip"),
+      `#!/usr/bin/env bash
+echo "    inet 198.51.100.55/24 scope global eth0"
+`,
+      { mode: 0o755 },
+    );
+
+    const runStage = (nodePrimaryIp, id) => {
+      rmSync(lockDir, { recursive: true, force: true });
+      rmSync(join(spoolDir, "result.json"), { force: true });
+      writeFileSync(
+        join(spoolDir, "request.json"),
+        JSON.stringify({
+          id,
+          action: "stage_wypie",
+          routeId: ROUTE_ID,
+          bridgeIp: "203.0.113.10",
+          nodePrimaryIp,
+          remotePort: 41004,
+          transportPort: 15104,
+          psk: "a".repeat(64),
+        }),
+      );
+      const res = spawnSync("bash", [TRANSPORT_APPLY], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${mockBin}:${process.env.PATH}`,
+          AMNEZIA_NODE_DIR: join(dir, "node"),
+          NODE_TRANSPORT_SPOOL_DIR: spoolDir,
+          NODE_TRANSPORT_STAGING_DIR: dir,
+          NODE_TRANSPORT_LOCK_DIR: lockDir,
+          WYPIE_ETC_DIR: join(dir, "etc"),
+        },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return readFileSync(captureFile, "utf8");
+    };
+
+    const localArgs = runStage("198.51.100.55", "op-bind-local");
+    assert.match(localArgs, /--bind-ip 198\.51\.100\.55(\s|$)/);
+
+    const natArgs = runStage("198.51.100.99", "op-bind-nat");
+    assert.doesNotMatch(natArgs, /--bind-ip/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("install-wypie-node supports bidirectional reverse/auto flags, preserves --bind-ip, and gates inbound rule in reverse mode", () => {
+  const rev = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--bind-ip", "198.51.100.55",
+    "--transport-port", "15104",
+    "--connect-mode", "reverse",
+    "--reverse-port", "15204",
+    "--dry-run",
+  ]);
+  assert.equal(rev.status, 0, rev.stderr);
+  assert.match(rev.stdout, /listen_udp\s+=\s+198\.51\.100\.55:15104/);
+  assert.match(rev.stdout, /connect_mode\s+=\s+reverse/);
+  assert.match(rev.stdout, /reverse_peer\s+=\s+203\.0\.113\.10:15204/);
+  assert.match(rev.stdout, /--connect-mode reverse --peer 1:bridge=203\.0\.113\.10:15204/);
+
+  const auto = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--connect-mode", "auto",
+    "--reverse-port", "15205",
+    "--preferred-direction", "reverse",
+    "--auto-failover-delay", "25",
+    "--no-auto-failback",
+    "--auto-failback-probe", "240",
+    "--dry-run",
+  ]);
+  assert.equal(auto.status, 0, auto.stderr);
+  assert.match(auto.stdout, /connect_mode\s+=\s+auto/);
+  assert.match(auto.stdout, /--connect-mode auto --peer 1:bridge=203\.0\.113\.10:15205/);
+  assert.match(auto.stdout, /--preferred-direction reverse/);
+  assert.match(auto.stdout, /--auto-failover-delay-secs 25/);
+  assert.match(auto.stdout, /--auto-failback-probe-secs 240/);
+  assert.match(auto.stdout, /--no-auto-failback/);
+
+  assert.notEqual(
+    run([
+      "--route-id", ROUTE_ID,
+      "--bridge-ip", "203.0.113.10",
+      "--transport-port", "15104",
+      "--connect-mode", "bogus",
+      "--dry-run",
+    ]).status,
+    0,
+  );
+
+  const src = readFileSync(SCRIPT, "utf8");
+  assert.match(src, /if \[ "\$connect_mode" != "reverse" \]; then/);
+  assert.match(
+    src,
+    /filter INPUT -i \$\{wan_if\} -s \$\{bridge_ip\}\/32 -p udp --dport \$\{transport_port\} -j ACCEPT/,
+  );
+});
+
+test("node transport-apply.sh stage_wypie forwards bidirectional flags alongside --bind-ip", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-node-bidir-"));
+  try {
+    const scriptsDir = join(dir, "node/scripts");
+    const spoolDir = join(dir, "spool");
+    const lockDir = join(dir, "lock");
+    const mockBin = join(dir, "mock-bin");
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(spoolDir, { recursive: true });
+    mkdirSync(mockBin, { recursive: true });
+
+    const captureFile = join(dir, "capture.txt");
+    writeFileSync(
+      join(scriptsDir, "install-wypie-node.sh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > ${JSON.stringify(captureFile)}
+echo "node-staged-ok"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(mockBin, "ip"),
+      `#!/usr/bin/env bash
+echo "    inet 198.51.100.55/24 scope global eth0"
+`,
+      { mode: 0o755 },
+    );
+
+    writeFileSync(
+      join(spoolDir, "request.json"),
+      JSON.stringify({
+        id: "op-node-bidir",
+        action: "stage_wypie",
+        routeId: ROUTE_ID,
+        bridgeIp: "203.0.113.10",
+        nodePrimaryIp: "198.51.100.55",
+        remotePort: 41004,
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        connectMode: "auto",
+        reverseTransportPort: 15204,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 25,
+        autoFailback: false,
+        autoFailbackProbeSec: 240,
+      }),
+    );
+
+    const res = spawnSync("bash", [TRANSPORT_APPLY], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${mockBin}:${process.env.PATH}`,
+        AMNEZIA_NODE_DIR: join(dir, "node"),
+        NODE_TRANSPORT_SPOOL_DIR: spoolDir,
+        NODE_TRANSPORT_STAGING_DIR: dir,
+        NODE_TRANSPORT_LOCK_DIR: lockDir,
+        WYPIE_ETC_DIR: join(dir, "etc"),
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const captured = readFileSync(captureFile, "utf8");
+    assert.match(captured, /--bind-ip 198\.51\.100\.55(\s|$)/);
+    assert.match(captured, /--connect-mode auto/);
+    assert.match(captured, /--reverse-port 15204/);
+    assert.match(captured, /--preferred-direction reverse/);
+    assert.match(captured, /--auto-failover-delay 25/);
+    assert.match(captured, /--no-auto-failback/);
+    assert.match(captured, /--auto-failback-probe 240/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -294,3 +294,136 @@ echo "staged-ok"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("install-wypie-bridge supports bidirectional reverse/auto flags and fw.sh reverse UDP rule", () => {
+  const rev = run([
+    "--route-id", ROUTE_ID,
+    "--node-ip", "198.51.100.10",
+    "--remote-port", "41004",
+    "--transport-port", "15104",
+    "--connect-mode", "reverse",
+    "--reverse-port", "15204",
+    "--dry-run",
+  ]);
+  assert.equal(rev.status, 0, rev.stderr);
+  assert.match(rev.stdout, /connect_mode\s+=\s+reverse/);
+  assert.match(rev.stdout, /reverse_bind\s+=\s+0\.0\.0\.0:15204/);
+  assert.match(rev.stdout, /--connect-mode reverse --reverse-bind 0\.0\.0\.0:15204/);
+
+  const auto = run([
+    "--route-id", ROUTE_ID,
+    "--node-ip", "198.51.100.10",
+    "--remote-port", "41004",
+    "--transport-port", "15104",
+    "--connect-mode", "auto",
+    "--reverse-port", "15205",
+    "--preferred-direction", "reverse",
+    "--auto-failover-delay", "25",
+    "--no-auto-failback",
+    "--auto-failback-probe", "240",
+    "--dry-run",
+  ]);
+  assert.equal(auto.status, 0, auto.stderr);
+  assert.match(auto.stdout, /connect_mode\s+=\s+auto/);
+  assert.match(auto.stdout, /--connect-mode auto --reverse-bind 0\.0\.0\.0:15205/);
+  assert.match(auto.stdout, /--preferred-direction reverse/);
+  assert.match(auto.stdout, /--auto-failover-delay-secs 25/);
+  assert.match(auto.stdout, /--auto-failback-probe-secs 240/);
+  assert.match(auto.stdout, /--no-auto-failback/);
+
+  // Reject invalid bidirectional inputs.
+  assert.notEqual(
+    run([
+      "--route-id", ROUTE_ID,
+      "--node-ip", "198.51.100.10",
+      "--remote-port", "41004",
+      "--transport-port", "15104",
+      "--connect-mode", "invalid",
+      "--dry-run",
+    ]).status,
+    0,
+  );
+  assert.notEqual(
+    run([
+      "--route-id", ROUTE_ID,
+      "--node-ip", "198.51.100.10",
+      "--remote-port", "41004",
+      "--transport-port", "15104",
+      "--auto-failover-delay", "4",
+      "--dry-run",
+    ]).status,
+    0,
+  );
+
+  // Verify fw.sh opens reverse UDP INPUT rule when connect_mode != forward.
+  const src = readFileSync(SCRIPT, "utf8");
+  assert.match(
+    src,
+    /filter INPUT -i \$\{wan_if\} -s \$\{node_ip\}\/32 -p udp --dport \$\{reverse_port\} -j ACCEPT/,
+  );
+});
+
+test("bridge transport-apply.sh apply_wypie forwards bidirectional flags", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-br-bidir-apply-"));
+  try {
+    const scriptsDir = join(dir, "bridge/scripts");
+    const reqDir = join(dir, "spool/requests");
+    const resDir = join(dir, "spool/results");
+    const lockDir = join(dir, "lock");
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(reqDir, { recursive: true });
+    mkdirSync(resDir, { recursive: true });
+
+    const captureFile = join(dir, "capture.txt");
+    writeFileSync(
+      join(scriptsDir, "install-wypie-bridge.sh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > ${JSON.stringify(captureFile)}
+echo "bridge-applied-ok"
+`,
+      { mode: 0o755 },
+    );
+
+    const opId = "bbbbbbbb-1111-4222-8333-444444444444";
+    writeFileSync(
+      join(reqDir, `${opId}.json`),
+      JSON.stringify({
+        operationId: opId,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        connectMode: "auto",
+        reverseTransportPort: 15204,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 25,
+        autoFailback: false,
+        autoFailbackProbeSec: 240,
+      }),
+    );
+
+    const res = spawnSync("bash", [TRANSPORT_APPLY], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        AMNEZIA_BRIDGE_DIR: join(dir, "bridge"),
+        BRIDGE_TRANSPORT_SPOOL_DIR: join(dir, "spool"),
+        BRIDGE_TRANSPORT_LOCK_DIR: lockDir,
+        WYPIE_ETC_DIR: join(dir, "etc"),
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const captured = readFileSync(captureFile, "utf8");
+    assert.match(captured, /--connect-mode auto/);
+    assert.match(captured, /--reverse-port 15204/);
+    assert.match(captured, /--preferred-direction reverse/);
+    assert.match(captured, /--auto-failover-delay 25/);
+    assert.match(captured, /--no-auto-failback/);
+    assert.match(captured, /--auto-failback-probe 240/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

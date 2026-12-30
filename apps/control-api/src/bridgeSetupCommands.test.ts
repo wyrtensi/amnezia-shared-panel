@@ -9,6 +9,12 @@ const BRIDGE_WYTUNNEL_SCRIPT = fileURLToPath(
 const NODE_WYTUNNEL_SCRIPT = fileURLToPath(
   new URL("../../../infra/node/scripts/install-wytunnel-node.sh", import.meta.url),
 );
+const BRIDGE_WYPIE_SCRIPT = fileURLToPath(
+  new URL("../../../infra/bridge/scripts/install-wypie-bridge.sh", import.meta.url),
+);
+const NODE_WYPIE_SCRIPT = fileURLToPath(
+  new URL("../../../infra/node/scripts/install-wypie-node.sh", import.meta.url),
+);
 
 const splitArgsFromCommand = (cmd: string, scriptPath: string): string[] => {
   const idx = cmd.indexOf(scriptPath);
@@ -382,5 +388,86 @@ describe("bridge setup commands", () => {
     expect(cmd.install).toContain("--cipher none");
     expect(cmd.install).toContain(`--psk-file /etc/amnezia-node/wytunnel/${ROUTE_ID}.psk`);
     expect(cmd.install).toContain("--no-fallback-failback");
+  });
+
+  it("emits bidirectional WyPie flags for reverse and auto modes and validates via installer dry-run", () => {
+    const revCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41008,
+      udpPortStart: 41000,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      nodePublicIp: "203.0.113.12",
+      transport: "wypie",
+      transportPort: 15108,
+      wypieConfig: {
+        connectMode: "reverse",
+        reverseTransportPort: 15208,
+      },
+    });
+    expect(revCmd.install).toContain("--connect-mode reverse");
+    expect(revCmd.install).toContain("--reverse-port 15208");
+    expect(revCmd.bridgeInstall).toContain("--connect-mode reverse");
+    expect(revCmd.bridgeInstall).toContain("--reverse-port 15208");
+
+    const autoCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      udpPortStart: 41000,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      nodePublicIp: "203.0.113.12",
+      transport: "wypie",
+      transportPort: 15109,
+      wypieConfig: {
+        connectMode: "auto",
+        reverseTransportPort: 15209,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 20,
+        autoFailback: false,
+        autoFailbackProbeSec: 180,
+      },
+    });
+    expect(autoCmd.install).toContain("--connect-mode auto");
+    expect(autoCmd.install).toContain("--reverse-port 15209");
+    expect(autoCmd.install).toContain("--preferred-direction reverse");
+    expect(autoCmd.install).toContain("--auto-failover-delay 20");
+    expect(autoCmd.install).toContain("--auto-failback-probe 180");
+    expect(autoCmd.install).toContain("--no-auto-failback");
+    expect(autoCmd.bridgeInstall).toContain("--connect-mode auto");
+    expect(autoCmd.bridgeInstall).toContain("--reverse-port 15209");
+    expect(autoCmd.bridgeInstall).toContain("--no-auto-failback");
+
+    const nodeArgs = splitArgsFromCommand(
+      autoCmd.dryRun,
+      "/opt/amnezia-panel-node/scripts/install-wypie-node.sh",
+    );
+    const nodeOut = execFileSync("bash", [NODE_WYPIE_SCRIPT, ...nodeArgs, "--wan-if", "eth0"], {
+      encoding: "utf8",
+    });
+    expect(nodeOut).toContain("connect_mode    = auto");
+    expect(nodeOut).toContain("--peer 1:bridge=198.51.100.7:15209");
+    expect(nodeOut).toContain("--preferred-direction reverse");
+    expect(nodeOut).toContain("--auto-failover-delay-secs 20");
+    expect(nodeOut).toContain("--auto-failback-probe-secs 180");
+    expect(nodeOut).toContain("--no-auto-failback");
+
+    const bridgeArgs = splitArgsFromCommand(
+      autoCmd.bridgeDryRun ?? "",
+      "/opt/amnezia-bridge/scripts/install-wypie-bridge.sh",
+    );
+    const bridgeOut = execFileSync(
+      "bash",
+      [BRIDGE_WYPIE_SCRIPT, ...bridgeArgs, "--wan-if", "eth0"],
+      { encoding: "utf8" },
+    );
+    expect(bridgeOut).toContain("connect_mode    = auto");
+    expect(bridgeOut).toContain("--reverse-bind 0.0.0.0:15209");
+    expect(bridgeOut).toContain("--preferred-direction reverse");
+    expect(bridgeOut).toContain("--auto-failover-delay-secs 20");
+    expect(bridgeOut).toContain("--auto-failback-probe-secs 180");
+    expect(bridgeOut).toContain("--no-auto-failback");
   });
 });

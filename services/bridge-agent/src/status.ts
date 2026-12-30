@@ -5,6 +5,7 @@ import {
   STATUS_CAPABILITY,
   TRANSPORT_CAPABILITY,
   UPDATE_CAPABILITY,
+  WYPIE_BIDIRECTIONAL_CAPABILITY,
   WYPIE_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_CAPABILITY,
@@ -65,7 +66,9 @@ export const identity = (ctx: AgentContext): IdentityResponse => {
       ...(ctx.sampleWytunnel && (ctx.hasWytunnelRunDir ? ctx.hasWytunnelRunDir() : true)
         ? [WYTUNNEL_CAPABILITY]
         : []),
-      ...(transportReady && wypieDirReady ? [WYPIE_CAPABILITY] : []),
+      ...(transportReady && wypieDirReady
+        ? [WYPIE_CAPABILITY, WYPIE_BIDIRECTIONAL_CAPABILITY]
+        : []),
     ],
   };
 };

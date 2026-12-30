@@ -122,20 +122,7 @@ type BridgeRouteSummary = {
   transport?: RouteTransport;
   transportPort?: number | null;
   transportConfig?: WytunnelConfigView;
-  wypieConfig?: {
-    enableEsp?: boolean;
-    enableTcp2?: boolean;
-    tcp2PortStart?: number;
-    tcp2PortEnd?: number;
-    citadelSlots?: number;
-    workhorseSlots?: number;
-    dutyQuantumBytes?: number;
-    ratchetIntervalSecs?: number;
-    enableCanary?: boolean;
-    canaryIntervalMs?: number;
-    grantPps?: number;
-    nodeTargetIp?: string | null;
-  };
+  wypieConfig?: WypieConfigView;
   telemetry?: RouteTelemetryView | null;
   registration?: { status: string; marker?: string | null; observedAt?: string | null };
   verification?: RouteVerificationView;
@@ -231,20 +218,7 @@ export type NodeRouteView = {
   transport?: RouteTransport;
   transportPort?: number | null;
   transportConfig?: WytunnelConfigView;
-  wypieConfig?: {
-    enableEsp?: boolean;
-    enableTcp2?: boolean;
-    tcp2PortStart?: number;
-    tcp2PortEnd?: number;
-    citadelSlots?: number;
-    workhorseSlots?: number;
-    dutyQuantumBytes?: number;
-    ratchetIntervalSecs?: number;
-    enableCanary?: boolean;
-    canaryIntervalMs?: number;
-    grantPps?: number;
-    nodeTargetIp?: string | null;
-  };
+  wypieConfig?: WypieConfigView;
   telemetry?: RouteTelemetryView | null;
   bridgeName?: string;
   bridgePublicIpv4?: string;
@@ -631,8 +605,10 @@ const BRIDGE_ERROR_HINTS: Record<string, string> = {
   NODE_TRANSPORT_FAILED: "The remote node transport operation failed on the VPN node host.",
   WYTUNNEL_VERSION_UNSUPPORTED:
     "The resolved WyTunnel release does not meet the required minimum version (v0.3.0+ for reverse/auto, v0.4.0+ for ESP/L2TPv3/asymmetric transports).",
+  WYPIE_VERSION_UNSUPPORTED:
+    "The resolved WyPie release does not meet the required minimum version (v1.3.0+ for reverse/auto bidirectional mode).",
   BRIDGE_REVERSE_PORT_CONFLICT:
-    "That reverse WyTunnel TCP port is reserved or already used by another route on this bridge.",
+    "That reverse transport port is reserved or already used by another route on this bridge.",
   BRIDGE_PANEL_DOOR_PORT_CONFLICT:
     "That panel door loopback port conflicts with a reserved bridge port.",
 };
@@ -674,14 +650,26 @@ function describeRoute(route: NodeRouteView): string {
     route.transport === "wypie"
       ? (() => {
           const tel = route.telemetry;
+          const wpCfg = route.wypieConfig;
           const portPart = route.transportPort ? `:${route.transportPort}` : "";
+          const connectMode = tel?.connectMode ?? wpCfg?.connectMode ?? "forward";
+          const modePart =
+            connectMode === "reverse" ? " rev" : connectMode === "auto" ? " auto" : "";
+          const dirPart =
+            tel?.activeDirection === "reverse"
+              ? " <-"
+              : tel?.activeDirection === "forward" && connectMode !== "forward"
+                ? " ->"
+                : "";
           const slots =
             tel?.citadelAlive !== undefined || tel?.workhorseAlive !== undefined
               ? ` C${tel.citadelAlive ?? 0}/W${tel.workhorseAlive ?? 0}`
               : "";
           const weather = tel?.weatherMode ? ` ${tel.weatherMode}` : "";
           const epoch = tel?.activeEpoch !== undefined ? ` E${tel.activeEpoch}` : "";
-          return `wypie${portPart}${slots}${weather}${epoch}`;
+          const fo = tel?.failoversTotal ? ` fo=${tel.failoversTotal}` : "";
+          const fb = tel?.failbacksTotal ? ` fb=${tel.failbacksTotal}` : "";
+          return `wypie${portPart}${modePart}${dirPart}${slots}${weather}${epoch}${fo}${fb}`;
         })()
       : route.transport === "wytunnel"
       ? (() => {
@@ -876,6 +864,12 @@ type WypieConfigView = {
   canaryIntervalMs?: number;
   grantPps?: number;
   nodeTargetIp?: string | null;
+  connectMode?: WytunnelConnectMode;
+  autoPreferredDirection?: WytunnelAutoDirection;
+  autoFailoverDelaySec?: number;
+  autoFailback?: boolean;
+  autoFailbackProbeSec?: number;
+  reverseTransportPort?: number | null;
 };
 
 function parseWytunnelOptions(args: string[], usage: string): {
@@ -1072,10 +1066,23 @@ function parseWytunnelOptions(args: string[], usage: string): {
     }
     cfg.cipher = norm;
   }
-  if (cfg.nodeTargetIp !== undefined && out.transport !== "wytunnel") {
-    wypieCfg.nodeTargetIp = cfg.nodeTargetIp;
-    if (out.transport === "wypie") {
-      delete cfg.nodeTargetIp;
+  const sharedWypieKeys = [
+    "nodeTargetIp",
+    "connectMode",
+    "autoPreferredDirection",
+    "autoFailoverDelaySec",
+    "autoFailback",
+    "autoFailbackProbeSec",
+    "reverseTransportPort",
+  ] as const;
+  if (out.transport !== "wytunnel") {
+    for (const key of sharedWypieKeys) {
+      if (cfg[key] !== undefined) {
+        (wypieCfg as Record<string, unknown>)[key] = cfg[key];
+        if (out.transport === "wypie") {
+          delete cfg[key];
+        }
+      }
     }
   }
   if (Object.keys(cfg).length > 0) out.transportConfig = cfg;

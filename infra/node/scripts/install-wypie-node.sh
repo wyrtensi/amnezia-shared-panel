@@ -41,6 +41,12 @@ RATCHET_INTERVAL_SECS=600
 ENABLE_CANARY="true"
 CANARY_INTERVAL_MS=1000
 GRANT_PPS=20000
+CONNECT_MODE="forward"
+REVERSE_PORT=""
+PREFERRED_DIRECTION="forward"
+AUTO_FAILOVER_DELAY=15
+AUTO_FAILBACK="true"
+AUTO_FAILBACK_PROBE=120
 WAN_IF=""
 BINARY_DIR=""
 DOWNLOAD_URL=""
@@ -90,6 +96,13 @@ Options:
   --no-canary                     Disable SiegeLock Canary probing
   --canary-interval-ms <ms>       Canary probe interval in ms (default: 1000)
   --grant-pps <pps>               Inbound rate ceiling in pps (default: 20000)
+  --connect-mode <mode>           Initiation mode: forward|reverse|auto (default: forward)
+  --reverse-port <port>           Bridge UDP reverse listen port (default: transport-port)
+  --preferred-direction <dir>     Preferred auto direction: forward|reverse (default: forward)
+  --auto-failover-delay <sec>     Auto failover delay in seconds, 5..300 (default: 15)
+  --auto-failback                 Enable auto failback probing (default)
+  --no-auto-failback              Disable auto failback probing
+  --auto-failback-probe <sec>     Auto failback probe interval in seconds, 30..3600 (default: 120)
   --wan-if <iface>                Override detected WAN interface
   --keep-frpc                     Do not stop/disable amnezia-frpc@<route-id>.service
   --repo <owner/repo>             Private GitHub repository (default: wyrtensi/wypie)
@@ -134,6 +147,13 @@ while [ "$#" -gt 0 ]; do
     --no-canary) ENABLE_CANARY="false"; shift ;;
     --canary-interval-ms) need_val "$@"; CANARY_INTERVAL_MS="$2"; shift 2 ;;
     --grant-pps) need_val "$@"; GRANT_PPS="$2"; shift 2 ;;
+    --connect-mode) need_val "$@"; CONNECT_MODE="$2"; shift 2 ;;
+    --reverse-port) need_val "$@"; REVERSE_PORT="$2"; shift 2 ;;
+    --preferred-direction) need_val "$@"; PREFERRED_DIRECTION="$2"; shift 2 ;;
+    --auto-failover-delay) need_val "$@"; AUTO_FAILOVER_DELAY="$2"; shift 2 ;;
+    --auto-failback) AUTO_FAILBACK="true"; shift ;;
+    --no-auto-failback) AUTO_FAILBACK="false"; shift ;;
+    --auto-failback-probe) need_val "$@"; AUTO_FAILBACK_PROBE="$2"; shift 2 ;;
     --wan-if) need_val "$@"; WAN_IF="$2"; shift 2 ;;
     --keep-frpc) DISABLE_FRPC=0; shift ;;
     --repo) need_val "$@"; WYPIE_REPO="$2"; shift 2 ;;
@@ -236,6 +256,23 @@ else
   if ! [[ "$GRANT_PPS" =~ ^[0-9]+$ ]] || [ "$GRANT_PPS" -lt 100 ] || [ "$GRANT_PPS" -gt 655350 ]; then
     echo "Error: --grant-pps must be 100..655350" >&2; exit 2
   fi
+  if [ "$CONNECT_MODE" != "forward" ] && [ "$CONNECT_MODE" != "reverse" ] && [ "$CONNECT_MODE" != "auto" ]; then
+    echo "Error: --connect-mode must be forward, reverse, or auto" >&2; exit 2
+  fi
+  if [ "$PREFERRED_DIRECTION" != "forward" ] && [ "$PREFERRED_DIRECTION" != "reverse" ]; then
+    echo "Error: --preferred-direction must be forward or reverse" >&2; exit 2
+  fi
+  if ! [[ "$AUTO_FAILOVER_DELAY" =~ ^[0-9]+$ ]] || [ "$AUTO_FAILOVER_DELAY" -lt 5 ] || [ "$AUTO_FAILOVER_DELAY" -gt 300 ]; then
+    echo "Error: --auto-failover-delay must be 5..300" >&2; exit 2
+  fi
+  if ! [[ "$AUTO_FAILBACK_PROBE" =~ ^[0-9]+$ ]] || [ "$AUTO_FAILBACK_PROBE" -lt 30 ] || [ "$AUTO_FAILBACK_PROBE" -gt 3600 ]; then
+    echo "Error: --auto-failback-probe must be 30..3600" >&2; exit 2
+  fi
+  if [ -n "$REVERSE_PORT" ]; then
+    is_port "$REVERSE_PORT" || { echo "Error: --reverse-port must be 1..65535" >&2; exit 2; }
+  else
+    REVERSE_PORT="$TRANSPORT_PORT"
+  fi
   if [ -z "$PSK_FILE" ]; then
     PSK_FILE="${ETC_DIR}/${ROUTE_ID}.psk"
   fi
@@ -263,6 +300,13 @@ else
   if [ "$ENABLE_CANARY" = "true" ]; then
     EXTRA_ARGS="${EXTRA_ARGS} --enable-canary --canary-interval-ms ${CANARY_INTERVAL_MS}"
   fi
+  if [ "$CONNECT_MODE" != "forward" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --connect-mode ${CONNECT_MODE} --peer 1:bridge=${BRIDGE_IP}:${REVERSE_PORT}"
+    if [ "$CONNECT_MODE" = "auto" ]; then
+      EXTRA_ARGS="${EXTRA_ARGS} --preferred-direction ${PREFERRED_DIRECTION} --auto-failover-delay-secs ${AUTO_FAILOVER_DELAY} --auto-failback-probe-secs ${AUTO_FAILBACK_PROBE}"
+      [ "$AUTO_FAILBACK" = "false" ] && EXTRA_ARGS="${EXTRA_ARGS} --no-auto-failback"
+    fi
+  fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
     cat <<EOF
@@ -271,6 +315,8 @@ else
   bridge_ip       = ${BRIDGE_IP}
   listen_udp      = ${BIND_IP}:${TRANSPORT_PORT}
   udp_target      = ${LOCAL_IP}:${LOCAL_UDP_PORT}
+  connect_mode    = ${CONNECT_MODE}
+  reverse_peer    = $([ "$CONNECT_MODE" != "forward" ] && printf '%s:%s' "$BRIDGE_IP" "$REVERSE_PORT" || printf 'disabled')
   wan_if          = ${WAN_IF}
   enable_esp      = ${ENABLE_ESP}
   enable_tcp2     = ${ENABLE_TCP2} (${TCP2_PORT_START}:${TCP2_PORT_END})
@@ -566,8 +612,10 @@ del_rule() {
 }
 
 route_rules() {
-  local bridge_ip="$1" transport_port="$2" wan_if="$3" enable_esp="$4" enable_tcp2="$5" tcp2_start="$6" tcp2_end="$7"
-  echo "filter INPUT -i ${wan_if} -s ${bridge_ip}/32 -p udp --dport ${transport_port} -j ACCEPT -m comment --comment ${COMMENT}"
+  local bridge_ip="$1" transport_port="$2" wan_if="$3" enable_esp="$4" enable_tcp2="$5" tcp2_start="$6" tcp2_end="$7" connect_mode="${8:-forward}"
+  if [ "$connect_mode" != "reverse" ]; then
+    echo "filter INPUT -i ${wan_if} -s ${bridge_ip}/32 -p udp --dport ${transport_port} -j ACCEPT -m comment --comment ${COMMENT}"
+  fi
   if [ "$enable_esp" = "true" ]; then
     echo "filter INPUT -i ${wan_if} -s ${bridge_ip}/32 -p 50 -j ACCEPT -m comment --comment ${COMMENT}"
     echo "filter OUTPUT -o ${wan_if} -d ${bridge_ip}/32 -p icmp --icmp-type protocol-unreachable -j DROP -m comment --comment ${COMMENT}"
@@ -579,9 +627,9 @@ route_rules() {
 }
 
 if [ "$ACTION" = "prune" ]; then
-  [ "$#" -eq 14 ] || exit 2
-  old_rules="$(route_rules "${@:1:7}")"
-  current="$(route_rules "${@:8:7}")"
+  [ "$#" -eq 16 ] || exit 2
+  old_rules="$(route_rules "${@:1:8}")"
+  current="$(route_rules "${@:9:8}")"
   while IFS= read -r rule; do
     [ -n "$rule" ] || continue
     if ! grep -Fxq -e "$rule" <<<"$current"; then
@@ -592,7 +640,7 @@ if [ "$ACTION" = "prune" ]; then
   exit 0
 fi
 
-[ "$#" -eq 7 ] || exit 2
+[ "$#" -eq 7 ] || [ "$#" -eq 8 ] || exit 2
 while IFS= read -r rule; do
   [ -n "$rule" ] || continue
   read -ra args <<<"$rule"
@@ -619,9 +667,9 @@ Type=simple
 EnvironmentFile=${ETC_DIR}/%i.env
 RuntimeDirectory=amnezia-wypie
 RuntimeDirectoryPreserve=yes
-ExecStartPre=${FW_HELPER} up %i \${BRIDGE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END}
+ExecStartPre=${FW_HELPER} up %i \${BRIDGE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE}
 ExecStart=${WYPIE_BIN} --role exit --node-id 1 --bind \${BIND_IP}:\${TRANSPORT_PORT} --udp-target \${LOCAL_IP}:\${LOCAL_UDP_PORT} --psk-file \${PSK_FILE} --control-sock ${RUN_DIR}/exit-%i.sock \$EXTRA_ARGS
-ExecStopPost=-${FW_HELPER} down %i \${BRIDGE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END}
+ExecStopPost=-${FW_HELPER} down %i \${BRIDGE_IP} \${TRANSPORT_PORT} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE}
 ExecStopPost=-/bin/rm -f ${RUN_DIR}/exit-%i.sock
 Restart=always
 RestartSec=2
@@ -646,6 +694,8 @@ ENABLE_ESP=${ENABLE_ESP}
 ENABLE_TCP2=${ENABLE_TCP2}
 TCP2_PORT_START=${TCP2_PORT_START}
 TCP2_PORT_END=${TCP2_PORT_END}
+CONNECT_MODE=${CONNECT_MODE}
+REVERSE_PORT=${REVERSE_PORT}
 EXTRA_ARGS=${EXTRA_ARGS}
 EOF
 
@@ -671,6 +721,8 @@ prune_rules() {
       [ -n "$value" ] || return 0
       settings+=("$value")
     done
+    value="$(sed -n "s/^CONNECT_MODE=//p" "$file" | tail -n 1)"
+    settings+=("${value:-forward}")
   done
   "$FW_HELPER" prune "$ROUTE_ID" "${settings[@]}" || true
 }

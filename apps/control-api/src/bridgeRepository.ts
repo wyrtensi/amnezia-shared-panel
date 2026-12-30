@@ -15,6 +15,7 @@ import {
   probeCapabilityInputOf,
   probeLevelsSchema,
   probeSupportsBridgeMeasurement,
+  wypieConfigNeedsReversePort,
   wypieTransportConfigSchema,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresPsk,
@@ -188,7 +189,7 @@ const assertReverseTransportPortAllowed = (port: number, controlTcpPort: number)
   if (port === 22 || port === controlTcpPort) {
     throw new ApiError(
       409,
-      `Reverse WyTunnel port ${port} conflicts with a reserved bridge port`,
+      `Reverse transport port ${port} conflicts with a reserved bridge port`,
       "BRIDGE_REVERSE_PORT_CONFLICT",
     );
   }
@@ -280,7 +281,7 @@ export const mapBridgeConstraintError = (error: unknown): unknown => {
       case "vpn_bridge_routes_bridge_reverse_port_uidx":
         return new ApiError(
           409,
-          "This bridge reverse WyTunnel TCP port is already held by another route",
+          "This bridge reverse transport port is already held by another route",
           "BRIDGE_REVERSE_PORT_CONFLICT",
         );
       default:
@@ -1192,7 +1193,7 @@ export class PostgresBridgeRepository {
           if (reverseConflict) {
             throw new ApiError(
               409,
-              `Panel door local port ${nextDoorPort} conflicts with an existing reverse WyTunnel route port on this bridge`,
+              `Panel door local port ${nextDoorPort} conflicts with an existing reverse transport route port on this bridge`,
               "BRIDGE_PANEL_DOOR_PORT_CONFLICT",
             );
           }
@@ -1623,7 +1624,9 @@ export class PostgresBridgeRepository {
         const reverseTransportPort =
           validatedConfig && wytunnelConfigNeedsReversePort(validatedConfig)
             ? (validatedConfig.reverseTransportPort ?? transportPort)
-            : null;
+            : validatedWypieConfig && wypieConfigNeedsReversePort(validatedWypieConfig)
+              ? (validatedWypieConfig.reverseTransportPort ?? transportPort)
+              : null;
         if (reverseTransportPort !== null) {
           assertReverseTransportPortAllowed(reverseTransportPort, bridge.controlTcpPort);
           if (
@@ -1632,7 +1635,7 @@ export class PostgresBridgeRepository {
           ) {
             throw new ApiError(
               409,
-              `Reverse WyTunnel port ${reverseTransportPort} conflicts with this bridge's panel door port`,
+              `Reverse transport port ${reverseTransportPort} conflicts with this bridge's panel door port`,
               "BRIDGE_REVERSE_PORT_CONFLICT",
             );
           }
@@ -1650,7 +1653,7 @@ export class PostgresBridgeRepository {
           if (reverseConflict) {
             throw new ApiError(
               409,
-              `Bridge already uses reverse WyTunnel TCP port ${reverseTransportPort} on another route`,
+              `Bridge already uses reverse transport port ${reverseTransportPort} on another route`,
               "BRIDGE_REVERSE_PORT_CONFLICT",
             );
           }
@@ -1831,7 +1834,9 @@ export class PostgresBridgeRepository {
         const nextReverseTransportPort =
           validatedNextConfig && wytunnelConfigNeedsReversePort(validatedNextConfig)
             ? (validatedNextConfig.reverseTransportPort ?? nextTransportPort)
-            : null;
+            : validatedNextWypieConfig && wypieConfigNeedsReversePort(validatedNextWypieConfig)
+              ? (validatedNextWypieConfig.reverseTransportPort ?? nextTransportPort)
+              : null;
         if (nextReverseTransportPort !== null) {
           assertReverseTransportPortAllowed(nextReverseTransportPort, bridge.controlTcpPort);
           if (
@@ -1840,7 +1845,7 @@ export class PostgresBridgeRepository {
           ) {
             throw new ApiError(
               409,
-              `Reverse WyTunnel port ${nextReverseTransportPort} conflicts with this bridge's panel door port`,
+              `Reverse transport port ${nextReverseTransportPort} conflicts with this bridge's panel door port`,
               "BRIDGE_REVERSE_PORT_CONFLICT",
             );
           }
@@ -1859,7 +1864,7 @@ export class PostgresBridgeRepository {
           if (reverseConflict) {
             throw new ApiError(
               409,
-              `Bridge already uses reverse WyTunnel TCP port ${nextReverseTransportPort} on another route`,
+              `Bridge already uses reverse transport port ${nextReverseTransportPort} on another route`,
               "BRIDGE_REVERSE_PORT_CONFLICT",
             );
           }

@@ -4,6 +4,8 @@ import * as React from "react";
 import { SlidersHorizontal, Zap } from "lucide-react";
 import { toast } from "sonner";
 import {
+  BRIDGE_WYPIE_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
+  BRIDGE_WYPIE_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
   BRIDGE_WYPIE_DEFAULT_CANARY_INTERVAL_MS,
   BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS,
   BRIDGE_WYPIE_DEFAULT_DUTY_QUANTUM_BYTES,
@@ -31,6 +33,8 @@ import {
   type ApplyBridgeRouteTransportResult,
   type BridgeRouteTelemetry,
   type BridgeRouteTransport,
+  type WypieAutoDirection,
+  type WypieConnectMode,
   type WypieTransportConfig,
   type WytunnelAutoDirection,
   type WytunnelCipher,
@@ -128,6 +132,21 @@ export function BridgeRouteTransportStrip({
   if (transport === "wypie") {
     const wpCfg = normalizeWypieTransportConfig(wypieConfig);
     const outdated = isWypieVersionOutdated(telemetry?.version, latestWypieVersion);
+    const wpConnectMode = telemetry?.connectMode ?? wpCfg.connectMode;
+    const modeShort =
+      wpConnectMode === "reverse" ? "rev" : wpConnectMode === "auto" ? "auto" : null;
+    const activeDirArrow =
+      telemetry?.activeDirection === "reverse"
+        ? "←"
+        : telemetry?.activeDirection === "forward" && wpConnectMode !== "forward"
+          ? "→"
+          : null;
+    const onReserveDirection =
+      wpConnectMode === "auto" &&
+      telemetry?.activeDirection != null &&
+      telemetry.activeDirection !== "none" &&
+      telemetry.activeDirection !== "mixed" &&
+      telemetry.activeDirection !== wpCfg.autoPreferredDirection;
     const slotsLabel =
       telemetry?.citadelAlive !== undefined || telemetry?.workhorseAlive !== undefined
         ? `C${telemetry.citadelAlive ?? 0}/W${telemetry.workhorseAlive ?? 0}`
@@ -138,11 +157,22 @@ export function BridgeRouteTransportStrip({
           <Zap className="size-3 text-primary" />
           WyPie
           {transportPort ? ` :${transportPort}` : ""}
+          {modeShort ? ` · ${modeShort}` : ""}
+          {activeDirArrow ? ` ${activeDirArrow}` : ""}
           {" · "}
           {slotsLabel}
           {telemetry?.weatherMode ? ` · ${telemetry.weatherMode}` : ""}
           {telemetry?.activeEpoch !== undefined ? ` · E${telemetry.activeEpoch}` : ""}
         </Badge>
+        {onReserveDirection ? (
+          <Badge
+            variant="warning"
+            className="font-mono text-[10px]"
+            title={t("bridge.wytunnel.reserveDirectionHint")}
+          >
+            {t("bridge.wytunnel.reserveDirectionBadge")}
+          </Badge>
+        ) : null}
         {wpCfg.enableEsp ? (
           <Badge variant="outline" className="font-mono text-[10px]">
             ESP
@@ -157,6 +187,22 @@ export function BridgeRouteTransportStrip({
           <Badge variant="warning" className="font-mono text-[10px]">
             v{telemetry.version} → v{latestWypieVersion}
           </Badge>
+        ) : null}
+        {telemetry?.failoversTotal ? (
+          <span
+            className="text-[11px] text-warning tabular"
+            title={t("bridge.wytunnel.failovers")}
+          >
+            fo {telemetry.failoversTotal}
+          </span>
+        ) : null}
+        {telemetry?.failbacksTotal ? (
+          <span
+            className="text-[11px] text-muted-foreground tabular"
+            title={t("bridge.wytunnel.failbacks")}
+          >
+            fb {telemetry.failbacksTotal}
+          </span>
         ) : null}
       </span>
     );
@@ -409,6 +455,17 @@ export function BridgeTransportDialog({
     BRIDGE_WYPIE_DEFAULT_DUTY_QUANTUM_BYTES,
   );
   const [wpGrantPps, setWpGrantPps] = React.useState(BRIDGE_WYPIE_DEFAULT_GRANT_PPS);
+  const [wpConnectMode, setWpConnectMode] = React.useState<WypieConnectMode>("forward");
+  const [wpAutoPreferredDirection, setWpAutoPreferredDirection] =
+    React.useState<WypieAutoDirection>("forward");
+  const [wpAutoFailoverDelaySec, setWpAutoFailoverDelaySec] = React.useState(
+    BRIDGE_WYPIE_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
+  );
+  const [wpAutoFailback, setWpAutoFailback] = React.useState(true);
+  const [wpAutoFailbackProbeSec, setWpAutoFailbackProbeSec] = React.useState(
+    BRIDGE_WYPIE_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
+  );
+  const [wpReverseTransportPort, setWpReverseTransportPort] = React.useState("");
   const [busyMode, setBusyMode] = React.useState<"save" | "apply" | null>(null);
   const [applyResult, setApplyResult] = React.useState<ApplyBridgeRouteTransportResult | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -455,6 +512,14 @@ export function BridgeTransportDialog({
     setWpCanaryIntervalMs(wpCfg.canaryIntervalMs);
     setWpDutyQuantumBytes(wpCfg.dutyQuantumBytes);
     setWpGrantPps(wpCfg.grantPps);
+    setWpConnectMode(wpCfg.connectMode);
+    setWpAutoPreferredDirection(wpCfg.autoPreferredDirection);
+    setWpAutoFailoverDelaySec(wpCfg.autoFailoverDelaySec);
+    setWpAutoFailback(wpCfg.autoFailback);
+    setWpAutoFailbackProbeSec(wpCfg.autoFailbackProbeSec);
+    setWpReverseTransportPort(
+      wpCfg.reverseTransportPort ? String(wpCfg.reverseTransportPort) : "",
+    );
     if (route.transport === "wypie" && wpCfg.nodeTargetIp) {
       setNodeTargetIp(wpCfg.nodeTargetIp);
     }
@@ -527,6 +592,13 @@ export function BridgeTransportDialog({
         setError("Ratchet interval must be 0..86400 seconds.");
         return;
       }
+      if (wpConnectMode !== "forward" && wpReverseTransportPort.trim() !== "") {
+        const revPort = Number(wpReverseTransportPort);
+        if (!Number.isInteger(revPort) || revPort < 1 || revPort > 65535) {
+          setError("Reverse UDP port must be 1..65535.");
+          return;
+        }
+      }
     }
     setBusyMode(andApply ? "apply" : "save");
     setError(null);
@@ -543,6 +615,8 @@ export function BridgeTransportDialog({
       const parsedPort = transportPort.trim() === "" ? null : Number(transportPort);
       const parsedReversePort =
         reverseTransportPort.trim() === "" ? null : Number(reverseTransportPort);
+      const parsedWpReversePort =
+        wpReverseTransportPort.trim() === "" ? null : Number(wpReverseTransportPort);
       const effectivePoolSize = symmetricFaketcp
         ? hasFallbacks && poolSize === 0
           ? BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE
@@ -567,6 +641,12 @@ export function BridgeTransportDialog({
                 canaryIntervalMs: wpCanaryIntervalMs,
                 grantPps: wpGrantPps,
                 nodeTargetIp: trimmedTargetIp || null,
+                connectMode: wpConnectMode,
+                autoPreferredDirection: wpAutoPreferredDirection,
+                autoFailoverDelaySec: wpAutoFailoverDelaySec,
+                autoFailback: wpAutoFailback,
+                autoFailbackProbeSec: wpAutoFailbackProbeSec,
+                reverseTransportPort: wpConnectMode !== "forward" ? parsedWpReversePort : null,
               },
             }
           : transport === "wytunnel"
@@ -841,6 +921,111 @@ export function BridgeTransportDialog({
                 <span>{t("bridge.wypie.enableCanary")}</span>
                 <Switch checked={wpEnableCanary} onCheckedChange={setWpEnableCanary} />
               </label>
+
+              <div className="space-y-2">
+                <Label className="text-xs">{t("bridge.wypie.connectMode")}</Label>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(["forward", "reverse", "auto"] as const).map((modeOption) => (
+                    <button
+                      key={modeOption}
+                      type="button"
+                      onClick={() => setWpConnectMode(modeOption)}
+                      className={cn(
+                        "flex flex-col gap-0.5 rounded-md border p-2 text-left transition-colors",
+                        wpConnectMode === modeOption
+                          ? "border-primary bg-primary/[0.08] ring-1 ring-primary/40"
+                          : "border-border bg-card hover:bg-accent/40",
+                      )}
+                    >
+                      <span className="text-xs font-medium">
+                        {t(`bridge.wytunnel.mode.${modeOption}`)}
+                      </span>
+                      <span className="text-[11px] leading-snug text-muted-foreground">
+                        {modeOption === "auto"
+                          ? t("bridge.wypie.mode.autoDesc")
+                          : t(`bridge.wytunnel.mode.${modeOption}Desc`)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {wpConnectMode === "auto" ? (
+                <div className="space-y-3 rounded-md border bg-card p-2.5">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">{t("bridge.wytunnel.autoPreferred")}</Label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(["forward", "reverse"] as const).map((dir) => (
+                        <button
+                          key={dir}
+                          type="button"
+                          onClick={() => setWpAutoPreferredDirection(dir)}
+                          className={cn(
+                            "rounded border px-2 py-1 text-xs transition-colors",
+                            wpAutoPreferredDirection === dir
+                              ? "border-primary bg-primary/10 font-medium text-primary"
+                              : "border-border bg-card text-muted-foreground hover:bg-accent",
+                          )}
+                        >
+                          {t(
+                            dir === "forward"
+                              ? "bridge.wytunnel.autoPreferredForward"
+                              : "bridge.wytunnel.autoPreferredReverse",
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-failover-delay" className="text-xs">
+                        {t("bridge.wytunnel.autoFailoverDelay")}
+                      </Label>
+                      <Input
+                        id="wp-failover-delay"
+                        type="number"
+                        min={5}
+                        max={300}
+                        className="h-8 text-xs"
+                        value={wpAutoFailoverDelaySec}
+                        onChange={(e) =>
+                          setWpAutoFailoverDelaySec(
+                            Math.max(5, Math.min(300, Number(e.target.value) || 15)),
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-failback-probe" className="text-xs">
+                        {t("bridge.wytunnel.autoFailbackProbe")}
+                      </Label>
+                      <Input
+                        id="wp-failback-probe"
+                        type="number"
+                        min={30}
+                        max={3600}
+                        className="h-8 text-xs"
+                        value={wpAutoFailbackProbeSec}
+                        onChange={(e) =>
+                          setWpAutoFailbackProbeSec(
+                            Math.max(30, Math.min(3600, Number(e.target.value) || 120)),
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-start justify-between gap-2 text-xs">
+                    <span className="space-y-0.5">
+                      <span className="block font-medium">{t("bridge.wytunnel.autoFailback")}</span>
+                      <span className="block text-[11px] text-muted-foreground">
+                        {t("bridge.wypie.autoFailbackHint")}
+                      </span>
+                    </span>
+                    <Switch checked={wpAutoFailback} onCheckedChange={setWpAutoFailback} />
+                  </label>
+                </div>
+              ) : null}
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label htmlFor="wp-port" className="text-xs">
@@ -857,6 +1042,23 @@ export function BridgeTransportDialog({
                     onChange={(e) => setTransportPort(e.target.value)}
                   />
                 </div>
+                {wpConnectMode !== "forward" ? (
+                  <div className="space-y-1">
+                    <Label htmlFor="wp-reverse-port" className="text-xs">
+                      {t("bridge.wypie.reversePort")}
+                    </Label>
+                    <Input
+                      id="wp-reverse-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      placeholder={t("bridge.wypie.reversePortAuto")}
+                      className="h-8 text-xs"
+                      value={wpReverseTransportPort}
+                      onChange={(e) => setWpReverseTransportPort(e.target.value)}
+                    />
+                  </div>
+                ) : null}
                 <div className="space-y-1">
                   <Label htmlFor="wp-node-ip" className="text-xs">
                     {t("bridge.wytunnel.nodeTargetIp")}

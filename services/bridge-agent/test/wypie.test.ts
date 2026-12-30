@@ -153,8 +153,59 @@ describe("wypie status reader & transport schema", () => {
       hasWypieRunDir: () => false,
     };
     expect(identity(baseCtx).capabilities).not.toContain("wypie.v1");
-    expect(identity({ ...baseCtx, hasWypieRunDir: () => true }).capabilities).toContain(
-      "wypie.v1",
-    );
+    expect(identity(baseCtx).capabilities).not.toContain("wypie.bidirectional.v1");
+    const readyCaps = identity({ ...baseCtx, hasWypieRunDir: () => true }).capabilities;
+    expect(readyCaps).toContain("wypie.v1");
+    expect(readyCaps).toContain("wypie.bidirectional.v1");
+  });
+
+  it("parses bidirectional WyPie telemetry and validates bidirectional apply_wypie fields", () => {
+    const t = parseWypieTelemetry({
+      version: "1.3.0",
+      mode: "udp_relay",
+      connectMode: "auto",
+      activeDirection: "reverse",
+      handshakeComplete: true,
+      citadelAlive: 4,
+      workhorseAlive: 16,
+      failoversTotal: 2,
+      failbacksTotal: 1,
+    });
+    expect(t.connectMode).toBe("auto");
+    expect(t.activeDirection).toBe("reverse");
+    expect(t.failoversTotal).toBe(2);
+    expect(t.failbacksTotal).toBe(1);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        connectMode: "auto",
+        reverseTransportPort: 15204,
+        autoPreferredDirection: "reverse",
+        autoFailoverDelaySec: 20,
+        autoFailback: false,
+        autoFailbackProbeSec: 180,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        connectMode: "auto",
+        autoFailoverDelaySec: 2,
+      }).success,
+    ).toBe(false);
   });
 });

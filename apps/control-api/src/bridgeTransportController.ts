@@ -5,6 +5,8 @@ import {
   BRIDGE_AGENT_WYPIE_CAPABILITY,
   BRIDGE_DEFAULT_UDP_PORT_START,
   BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
+  WYPIE_BIDIRECTIONAL_CAPABILITY,
+  WYPIE_BIDIRECTIONAL_MIN_VERSION,
   WYPIE_FALLBACK_TAG,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_MIN_VERSION,
@@ -18,10 +20,12 @@ import {
   isAllowedBridgeManagementUrl,
   isPureRawWytunnelConfig,
   isSymmetricFaketcpConfig,
+  isWypieVersionOutdated,
   isWytunnelFecSupported,
   isWytunnelVersionOutdated,
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
+  wypieConfigNeedsReversePort,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresPsk,
   wytunnelConfigRequiresRawTransports,
@@ -690,6 +694,10 @@ export class BridgeTransportController {
     const bridgeRawTransports = bridgeCap.capabilities.includes(WYTUNNEL_RAW_TRANSPORTS_CAPABILITY);
     const nodeWypieCapable = nodeCap.capabilities.includes(BRIDGE_AGENT_WYPIE_CAPABILITY);
     const bridgeWypieCapable = bridgeCap.capabilities.includes(BRIDGE_AGENT_WYPIE_CAPABILITY);
+    const nodeWypieBidirectional = nodeCap.capabilities.includes(WYPIE_BIDIRECTIONAL_CAPABILITY);
+    const bridgeWypieBidirectional = bridgeCap.capabilities.includes(
+      WYPIE_BIDIRECTIONAL_CAPABILITY,
+    );
 
     const cfg = normalizeWytunnelTransportConfig(ctx.route.transportConfigJson);
     const wypieCfg = normalizeWypieTransportConfig(ctx.route.transportConfigJson);
@@ -768,10 +776,36 @@ export class BridgeTransportController {
         : null;
       const version = wpRelease?.tag ?? WYPIE_FALLBACK_TAG;
       const repo = wpRelease?.repository;
+      const isWypieBidirectional = wypieConfigNeedsReversePort(wypieCfg);
+      if (isWypieBidirectional) {
+        if (!bridgeWypieBidirectional) {
+          throw new ApiError(
+            409,
+            "Bridge agent does not support bidirectional WyPie (wypie.bidirectional.v1); update bridge-agent first",
+            "BRIDGE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (!nodeWypieBidirectional) {
+          throw new ApiError(
+            409,
+            "Node agent does not support bidirectional WyPie (wypie.bidirectional.v1); update node-agent first",
+            "NODE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (isWypieVersionOutdated(version, WYPIE_BIDIRECTIONAL_MIN_VERSION)) {
+          throw new ApiError(
+            409,
+            `WyPie ${version} does not support ${wypieCfg.connectMode} mode; requires >= v${WYPIE_BIDIRECTIONAL_MIN_VERSION}`,
+            "WYPIE_VERSION_UNSUPPORTED",
+          );
+        }
+      }
       const udpPoolStart = ctx.bridge.udpPortStart || BRIDGE_DEFAULT_UDP_PORT_START;
       const transportPort =
         ctx.route.transportPort ??
         deriveWypieTransportPort(ctx.route.publicUdpPort, udpPoolStart);
+      const effectiveReversePort =
+        wypieCfg.reverseTransportPort ?? ctx.route.reverseTransportPort ?? transportPort;
 
       let routePsk: string;
       if (
@@ -818,6 +852,16 @@ export class BridgeTransportController {
         enableCanary: wypieCfg.enableCanary,
         canaryIntervalMs: wypieCfg.canaryIntervalMs,
         grantPps: wypieCfg.grantPps,
+        ...(isWypieBidirectional
+          ? {
+              connectMode: wypieCfg.connectMode,
+              reverseTransportPort: effectiveReversePort,
+              autoPreferredDirection: wypieCfg.autoPreferredDirection,
+              autoFailoverDelaySec: wypieCfg.autoFailoverDelaySec,
+              autoFailback: wypieCfg.autoFailback,
+              autoFailbackProbeSec: wypieCfg.autoFailbackProbeSec,
+            }
+          : {}),
         psk: routePsk,
         version,
         ...(repo ? { repo } : {}),
@@ -862,6 +906,7 @@ export class BridgeTransportController {
             action: "stage_wypie",
             routeId: ctx.route.id,
             bridgeIp: ctx.bridge.publicIpv4,
+            nodePrimaryIp: nodeTargetIp,
             remotePort: ctx.route.publicUdpPort,
             transportPort,
             ...commonWypieFields,

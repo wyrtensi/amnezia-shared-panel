@@ -226,6 +226,12 @@ export const applyWypieSchema = z
     enableCanary: z.boolean().optional(),
     canaryIntervalMs: z.number().int().min(200).max(60_000).optional(),
     grantPps: z.number().int().min(100).max(655_350).optional(),
+    connectMode: z.enum(["forward", "reverse", "auto"]).optional(),
+    reverseTransportPort: portSchema.optional(),
+    autoPreferredDirection: z.enum(["forward", "reverse"]).optional(),
+    autoFailoverDelaySec: z.number().int().min(5).max(300).optional(),
+    autoFailback: z.boolean().optional(),
+    autoFailbackProbeSec: z.number().int().min(30).max(3600).optional(),
     version: z.string().regex(VERSION_TAG).optional(),
     repo: z.string().regex(REPO).optional(),
   })

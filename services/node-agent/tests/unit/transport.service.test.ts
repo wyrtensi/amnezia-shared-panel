@@ -247,6 +247,7 @@ describe("TransportService", () => {
       action: "stage_wypie",
       routeId: ROUTE_ID,
       bridgeIp: "198.51.100.10",
+      nodePrimaryIp: "203.0.113.20",
       remotePort: 41004,
       transportPort: 15104,
       psk,
@@ -270,6 +271,17 @@ describe("TransportService", () => {
         action: "stage_wypie",
         routeId: ROUTE_ID,
         bridgeIp: "198.51.100.10",
+        nodePrimaryIp: "not-an-ip",
+        transportPort: 15104,
+        psk,
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wypie",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
         transportPort: 15104,
         psk: "bad",
       }),
@@ -280,5 +292,59 @@ describe("TransportService", () => {
       routeId: ROUTE_ID,
     });
     expect(stopped.action).toBe("stop_wypie");
+  });
+
+  it("advertises wypie.bidirectional.v1 and validates bidirectional stage_wypie fields", async () => {
+    const svc = new TransportService({ spoolDir });
+    const st = await svc.getStatus();
+    expect(st.capabilities).toContain("wypie.bidirectional.v1");
+
+    const psk = "d".repeat(64);
+    const staged = await svc.requestTransport({
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "198.51.100.10",
+      nodePrimaryIp: "203.0.113.20",
+      remotePort: 41004,
+      transportPort: 15104,
+      psk,
+      connectMode: "auto",
+      reverseTransportPort: 15204,
+      autoPreferredDirection: "reverse",
+      autoFailoverDelaySec: 20,
+      autoFailback: false,
+      autoFailbackProbeSec: 180,
+      version: "v1.3.0",
+    });
+    expect(staged.action).toBe("stage_wypie");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({ id: staged.id, action: "stage_wypie", ok: true, message: "ok" }),
+    );
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wypie",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk,
+        connectMode: "auto",
+        autoFailoverDelaySec: 4,
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wypie",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk,
+        connectMode: "reverse",
+        reverseTransportPort: 70000,
+      }),
+    ).rejects.toBeInstanceOf(APIError);
   });
 });

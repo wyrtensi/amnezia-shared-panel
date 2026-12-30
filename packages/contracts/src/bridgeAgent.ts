@@ -7,6 +7,8 @@ import {
   bridgeRouteTelemetrySchema,
   bridgeTrafficTodaySchema,
   publicIpv4Schema,
+  wypieAutoDirectionSchema,
+  wypieConnectModeSchema,
   wytunnelAutoDirectionSchema,
   wytunnelCipherSchema,
   wytunnelConnectModeSchema,
@@ -37,6 +39,8 @@ export const BRIDGE_AGENT_WYTUNNEL_BIDIRECTIONAL_CAPABILITY = "wytunnel.bidirect
 export const BRIDGE_AGENT_WYTUNNEL_RAW_TRANSPORTS_CAPABILITY = "wytunnel.raw_transports.v1";
 /** Capability reported by bridge-agents and node-agents supporting WyPie v1 UDP relay transport. */
 export const BRIDGE_AGENT_WYPIE_CAPABILITY = "wypie.v1";
+/** Capability reported by bridge-agents and node-agents supporting bidirectional WyPie (`reverse`/`auto`, `>= 1.3.0`). */
+export const BRIDGE_AGENT_WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 
 const wytunnelReleaseTagSchema = z.string().regex(/^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/);
 const wytunnelRepoSchema = z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/);
@@ -124,6 +128,12 @@ export const bridgeAgentTransportApplyWypieRequestSchema = z.strictObject({
   enableCanary: z.boolean().optional(),
   canaryIntervalMs: z.int().min(200).max(60_000).optional(),
   grantPps: z.int().min(100).max(655_350).optional(),
+  connectMode: wypieConnectModeSchema.optional(),
+  reverseTransportPort: z.int().min(1).max(65_535).optional(),
+  autoPreferredDirection: wypieAutoDirectionSchema.optional(),
+  autoFailoverDelaySec: z.int().min(5).max(300).optional(),
+  autoFailback: z.boolean().optional(),
+  autoFailbackProbeSec: z.int().min(30).max(3600).optional(),
   version: wytunnelReleaseTagSchema.optional(),
   repo: wytunnelRepoSchema.optional(),
 });
