@@ -237,6 +237,10 @@ export type NodeTransportRequestPayload = {
   ebpfEnabled?: boolean;
   version?: string;
   repo?: string;
+  downloadBaseUrl?: string;
+  downloadToken?: string;
+  sha256Amd64?: string;
+  sha256Arm64?: string;
   removeWytunnel?: boolean;
   removeWypie?: boolean;
   enableEsp?: boolean;

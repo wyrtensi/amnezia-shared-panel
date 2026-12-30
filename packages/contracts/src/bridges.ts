@@ -135,7 +135,7 @@ export const wypieReleaseSchema = z.object({
   version: z.string().min(1).max(64),
   htmlUrl: z.url(),
   publishedAt: z.string().nullable(),
-  source: z.enum(["github", "pinned_env", "fallback"]),
+  source: z.enum(["github", "local_dir", "pinned_env", "fallback"]),
   isPrivate: z.boolean().optional(),
   assets: z.object({
     amd64: wypieReleaseAssetSchema.nullable(),
@@ -264,7 +264,7 @@ export const BRIDGE_WYTUNNEL_DEFAULT_KEEPALIVE_SEC = 25;
 export const WYTUNNEL_HANDSHAKE_MAX_BYTES = 600;
 export const WYTUNNEL_HANDSHAKE_DEFAULT_WS_PATH = "/ws";
 export const WYTUNNEL_DEFAULT_REPO = "wyrtensi/wytunnel";
-export const WYTUNNEL_FALLBACK_TAG = "v0.3.0";
+export const WYTUNNEL_FALLBACK_TAG = "v0.5.0";
 
 const WYTUNNEL_RELEASE_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const WYTUNNEL_RELEASE_VERSION_RE = /^v?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)$/;
@@ -286,7 +286,7 @@ export const wytunnelReleaseSchema = z.object({
   version: z.string().min(1).max(64),
   htmlUrl: z.url(),
   publishedAt: z.string().nullable(),
-  source: z.enum(["github", "pinned_env", "fallback"]),
+  source: z.enum(["github", "local_dir", "pinned_env", "fallback"]),
   assets: z.object({
     amd64: wytunnelReleaseAssetSchema.nullable(),
     arm64: wytunnelReleaseAssetSchema.nullable(),

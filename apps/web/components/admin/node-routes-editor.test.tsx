@@ -89,6 +89,19 @@ describe("CandidateRoute", () => {
     expect(html).not.toContain(copy["bridge.retiringRegistrationRequired"]);
   });
 
+  it("renders WyPie candidate route with WyPie transport badge and apply/stop controls", () => {
+    const html = render({
+      transport: "wypie",
+      transportPort: 15104,
+      state: "draft",
+      registration: { status: "online", marker: "wp-marker-1", observedAt },
+    });
+    expect(html).toContain("WyPie");
+    expect(html).toContain(":15104");
+    expect(html).toContain(copy["bridge.transport.applyNow"]);
+    expect(html).toContain(copy["bridge.transport.stopNow"]);
+  });
+
   it("allows activating an online candidate route directly with a non-blocking unverified warning", () => {
     const html = render();
     const details = html.match(/<details[^>]*>[\s\S]*?<\/details>/)?.[0];

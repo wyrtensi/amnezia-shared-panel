@@ -30,6 +30,9 @@ const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
 const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
 const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
+const SHA256_RE = /^[0-9a-fA-F]{64}$/;
+const DOWNLOAD_BASE_URL_RE = /^https:\/\/[^\s"'<>]{1,500}$/;
+const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
 const WIRE_TRANSPORTS = new Set(["faketcp", "esp", "l2tpv3"]);
 
 const NODE_TRANSPORT_CAPABILITIES = [
@@ -206,6 +209,36 @@ export class TransportService {
         throw invalid();
       }
       if (payload.repo !== undefined && !REPO_RE.test(payload.repo)) {
+        throw invalid();
+      }
+      if (payload.action === "download_wypie") {
+        if (
+          payload.downloadBaseUrl !== undefined &&
+          !DOWNLOAD_BASE_URL_RE.test(payload.downloadBaseUrl)
+        ) {
+          throw invalid();
+        }
+        if (
+          payload.downloadToken !== undefined &&
+          (!DOWNLOAD_TOKEN_RE.test(payload.downloadToken) || !payload.downloadBaseUrl)
+        ) {
+          throw invalid();
+        }
+        if (payload.sha256Amd64 !== undefined && !SHA256_RE.test(payload.sha256Amd64)) {
+          throw invalid();
+        }
+        if (payload.sha256Arm64 !== undefined && !SHA256_RE.test(payload.sha256Arm64)) {
+          throw invalid();
+        }
+        if (payload.downloadBaseUrl && !payload.sha256Amd64 && !payload.sha256Arm64) {
+          throw invalid();
+        }
+      } else if (
+        payload.downloadBaseUrl !== undefined ||
+        payload.downloadToken !== undefined ||
+        payload.sha256Amd64 !== undefined ||
+        payload.sha256Arm64 !== undefined
+      ) {
         throw invalid();
       }
       return;

@@ -50,6 +50,7 @@ import {
 } from "@amnezia/db";
 
 import { ApiError, type Actor } from "./service.js";
+import type { WypieArtifactService } from "./wypieArtifacts.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 400;
 const DEFAULT_OPERATION_TIMEOUT_MS = 180_000;
@@ -70,6 +71,7 @@ export type BridgeTransportControllerOptions = {
   managementHosts: readonly string[];
   wytunnelRelease?: () => Promise<WytunnelRelease>;
   wypieRelease?: () => Promise<WypieRelease>;
+  wypieArtifacts?: WypieArtifactService;
   fetchImpl?: typeof fetch;
   pollIntervalMs?: number;
   operationTimeoutMs?: number;
@@ -821,11 +823,24 @@ export class BridgeTransportController {
         ...(repo ? { repo } : {}),
       };
 
+      const downloadGrant = this.options.wypieArtifacts
+        ? await this.options.wypieArtifacts.createDownloadGrant(version, wpRelease)
+        : null;
+      const downloadFields: Record<string, unknown> = downloadGrant
+        ? {
+            downloadBaseUrl: downloadGrant.downloadBaseUrl,
+            downloadToken: downloadGrant.downloadToken,
+            ...(downloadGrant.sha256Amd64 ? { sha256Amd64: downloadGrant.sha256Amd64 } : {}),
+            ...(downloadGrant.sha256Arm64 ? { sha256Arm64: downloadGrant.sha256Arm64 } : {}),
+          }
+        : {};
+
       // Phase 1: pre-stage WyPie binaries on both hosts before disrupting active traffic.
       const bridgeStage = await this.dispatchBridgeTransport(bridgeEndpoint, {
         action: "stage_wypie",
         version,
         ...(repo ? { repo } : {}),
+        ...downloadFields,
       });
       steps.push({ target: "bridge", action: "stage_wypie", ...bridgeStage });
       if (!bridgeStage.ok) {
@@ -836,6 +851,7 @@ export class BridgeTransportController {
           routeId: ctx.route.id,
           version,
           ...(repo ? { repo } : {}),
+          ...downloadFields,
         });
         steps.push({ target: "node", action: "download_wypie", ...nodeDownload });
         if (!nodeDownload.ok) {

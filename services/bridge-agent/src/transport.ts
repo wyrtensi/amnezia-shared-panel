@@ -35,6 +35,9 @@ const SNI_RE =
 const PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
 const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
 const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
+const SHA256_RE = /^[0-9a-fA-F]{64}$/;
+const DOWNLOAD_BASE_URL_RE = /^https:\/\/[^\s"'<>]{1,500}$/;
+const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
 const wireTransportSchema = z.enum(["faketcp", "esp", "l2tpv3"]);
 const cipherSchema = z.enum(["chacha20poly1305", "none"]);
 
@@ -180,8 +183,28 @@ export const stageWypieSchema = z
     action: z.literal("stage_wypie"),
     version: z.string().regex(VERSION_TAG),
     repo: z.string().regex(REPO).optional(),
+    downloadBaseUrl: z.string().regex(DOWNLOAD_BASE_URL_RE).optional(),
+    downloadToken: z.string().regex(DOWNLOAD_TOKEN_RE).optional(),
+    sha256Amd64: z.string().regex(SHA256_RE).optional(),
+    sha256Arm64: z.string().regex(SHA256_RE).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.downloadToken && !v.downloadBaseUrl) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["downloadBaseUrl"],
+        message: "downloadToken requires downloadBaseUrl",
+      });
+    }
+    if (v.downloadBaseUrl && !v.sha256Amd64 && !v.sha256Arm64) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["sha256Amd64"],
+        message: "downloadBaseUrl requires at least one architecture sha256",
+      });
+    }
+  });
 
 export const applyWypieSchema = z
   .object({

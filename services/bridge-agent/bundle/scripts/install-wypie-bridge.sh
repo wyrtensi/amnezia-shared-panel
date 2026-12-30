@@ -10,7 +10,7 @@
 set -euo pipefail
 
 WYPIE_REPO="${WYPIE_REPO:-wyrtensi/wypie}"
-WYPIE_VERSION="${WYPIE_VERSION:-v1.0.0}"
+WYPIE_VERSION="${WYPIE_VERSION:-v1.0.1}"
 WYPIE_SHA256="${WYPIE_SHA256:-}"
 WYPIE_BIN="${WYPIE_BIN:-/usr/local/bin/wypie}"
 WYPIE_OPT_DIR="${WYPIE_OPT_DIR:-/opt/amnezia-wypie}"
@@ -41,6 +41,8 @@ CANARY_INTERVAL_MS=1000
 GRANT_PPS=20000
 WAN_IF=""
 BINARY_DIR=""
+DOWNLOAD_URL=""
+DOWNLOAD_TOKEN_FILE=""
 VERSION_EXPLICIT=0
 DOWNLOAD_ONLY=0
 DISABLE_FRPS=0
@@ -85,8 +87,10 @@ Options:
   --grant-pps <pps>               Inbound rate ceiling in pps (default: 20000)
   --wan-if <iface>                Override detected outbound WAN interface
   --repo <owner/repo>             Private GitHub repository (default: wyrtensi/wypie)
-  --version <tag>                 Release tag (default: v1.0.0)
+  --version <tag>                 Release tag (default: v1.0.1)
   --sha256 <hex>                  Expected SHA-256 of release tarball
+  --download-url <https://...>    Authenticated HTTPS URL to fetch release tarball (requires --sha256)
+  --download-token-file <path>    0400/0600 file containing bearer token for --download-url
   --github-token-file <path>      0600 file containing read-only GitHub token for private releases
   --binary-dir <dir>              Install wypie from local directory
   --download-only                 Stage & verify wypie binary without touching units
@@ -126,6 +130,8 @@ while [ "$#" -gt 0 ]; do
     --repo) need_val "$@"; WYPIE_REPO="$2"; shift 2 ;;
     --version) need_val "$@"; WYPIE_VERSION="$2"; VERSION_EXPLICIT=1; shift 2 ;;
     --sha256) need_val "$@"; WYPIE_SHA256="$2"; shift 2 ;;
+    --download-url) need_val "$@"; DOWNLOAD_URL="$2"; shift 2 ;;
+    --download-token-file) need_val "$@"; DOWNLOAD_TOKEN_FILE="$2"; shift 2 ;;
     --github-token-file) need_val "$@"; GITHUB_TOKEN_FILE="$2"; shift 2 ;;
     --binary-dir) need_val "$@"; BINARY_DIR="$2"; shift 2 ;;
     --download-only) DOWNLOAD_ONLY=1; shift ;;
@@ -160,6 +166,16 @@ if [ -n "$WYPIE_SHA256" ] && [[ ! "$WYPIE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
   echo "Error: --sha256 must be a 64-character hex digest" >&2
   exit 2
 fi
+if [ -n "$DOWNLOAD_URL" ]; then
+  if [[ ! "$DOWNLOAD_URL" =~ ^https://[^[:space:]\"\'\<\>]+$ ]]; then
+    echo "Error: --download-url must be a valid https:// URL" >&2
+    exit 2
+  fi
+  if [[ ! "$WYPIE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo "Error: --download-url requires a valid 64-character hex --sha256" >&2
+    exit 2
+  fi
+fi
 
 if [ "$DOWNLOAD_ONLY" -eq 0 ] && [[ ! "$ROUTE_ID" =~ $UUID_RE ]]; then
   echo "Error: --route-id must be a lowercase UUID" >&2
@@ -168,7 +184,7 @@ fi
 
 if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[dry-run] stage wypie version=${WYPIE_VERSION} repo=${WYPIE_REPO} source=${BINARY_DIR:-private-github}"
+    echo "[dry-run] stage wypie version=${WYPIE_VERSION} repo=${WYPIE_REPO} source=${BINARY_DIR:-${DOWNLOAD_URL:-private-github}}"
     exit 0
   fi
 elif [ "$REMOVE" -eq 1 ]; then
@@ -291,9 +307,20 @@ fi
 target_bin=""
 
 install_binary() {
-  local version_dir expected_sha actual_sha arch tarball tmp_bin release_json asset_id sums_id token header_file
+  local version_dir expected_sha actual_sha arch tarball tmp_bin release_json asset_id sums_id token header_file dl_rc
+  local -a curl_args
   mkdir -p "$(dirname -- "$WYPIE_BIN")" "$WYPIE_OPT_DIR"
 
+  # Priority 1: pre-staged /opt/amnezia-wypie/<ver>/wypie + .sha256 cache.
+  version_dir="${WYPIE_OPT_DIR}/${WYPIE_VERSION}"
+  target_bin="${version_dir}/wypie"
+  if [ -x "$target_bin" ] && [ -f "${target_bin}.sha256" ]; then
+    if [ -z "$WYPIE_SHA256" ] || [ "$(tr 'A-F' 'a-f' <"${target_bin}.sha256")" = "$(printf '%s' "$WYPIE_SHA256" | tr 'A-F' 'a-f')" ]; then
+      return
+    fi
+  fi
+
+  # Priority 2: local --binary-dir.
   if [ -n "$BINARY_DIR" ]; then
     [ -x "${BINARY_DIR}/wypie" ] || { echo "Error: missing executable ${BINARY_DIR}/wypie" >&2; exit 1; }
     if [ "$VERSION_EXPLICIT" -eq 1 ]; then
@@ -328,16 +355,58 @@ install_binary() {
     *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
   esac
 
-  version_dir="${WYPIE_OPT_DIR}/${WYPIE_VERSION}"
-  target_bin="${version_dir}/wypie"
-  if [ -x "$target_bin" ] && [ -f "${target_bin}.sha256" ]; then
-    if [ -z "$WYPIE_SHA256" ] || [ "$(tr 'A-F' 'a-f' <"${target_bin}.sha256")" = "$(printf '%s' "$WYPIE_SHA256" | tr 'A-F' 'a-f')" ]; then
-      return
+  tarball="wypie-linux-${arch}-musl.tar.gz"
+
+  # Priority 3: panel-authenticated HTTPS --download-url (+ mandatory --sha256).
+  if [ -n "$DOWNLOAD_URL" ]; then
+    expected_sha="$(printf '%s' "$WYPIE_SHA256" | tr 'A-F' 'a-f')"
+    TMP_WORK="$(mktemp -d)"
+    curl_args=(
+      --proto '=https' --tlsv1.2 --max-time 180 -fsSL
+      -H "User-Agent: amnezia-shared-panel"
+    )
+    header_file=""
+    if [ -n "$DOWNLOAD_TOKEN_FILE" ]; then
+      if [ ! -f "$DOWNLOAD_TOKEN_FILE" ]; then
+        echo "Error: download token file not found: ${DOWNLOAD_TOKEN_FILE}" >&2
+        exit 1
+      fi
+      check_token_file_mode "$DOWNLOAD_TOKEN_FILE"
+      token="$(tr -d '\r\n' <"$DOWNLOAD_TOKEN_FILE")"
+      if [ -z "$token" ]; then
+        echo "Error: token file ${DOWNLOAD_TOKEN_FILE} is empty" >&2
+        exit 1
+      fi
+      header_file="${TMP_WORK}/auth.hdr"
+      umask 077
+      printf 'Authorization: Bearer %s\n' "$token" >"$header_file"
+      umask 022
+      curl_args+=(-H "@${header_file}")
     fi
+    dl_rc=0
+    curl "${curl_args[@]}" "$DOWNLOAD_URL" -o "${TMP_WORK}/${tarball}" || dl_rc=$?
+    [ -n "$header_file" ] && rm -f -- "$header_file"
+    if [ "$dl_rc" -ne 0 ]; then
+      exit "$dl_rc"
+    fi
+    actual_sha="$(sha256sum "${TMP_WORK}/${tarball}" | awk '{print tolower($1)}')"
+    if [ "$actual_sha" != "$expected_sha" ]; then
+      echo "Error: SHA-256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha})" >&2
+      exit 1
+    fi
+    tar -xzf "${TMP_WORK}/${tarball}" -C "$TMP_WORK" wypie
+    mkdir -p "$version_dir"
+    tmp_bin="$(mktemp "${version_dir}/.wypie.XXXXXX")"
+    install -m 0755 "${TMP_WORK}/wypie" "$tmp_bin"
+    mv -f "$tmp_bin" "$target_bin"
+    printf '%s\n' "$expected_sha" | atomic_write "${target_bin}.sha256" 0644
+    BINARY_CHANGED=1
+    return
   fi
 
+  # Priority 4: host-local GitHub token file.
   if [ ! -f "$GITHUB_TOKEN_FILE" ]; then
-    echo "Error: private WyPie release requires ${GITHUB_TOKEN_FILE} (mode 0600) or pre-staged binary (${target_bin} / --binary-dir)" >&2
+    echo "Error: private WyPie release requires --download-url, ${GITHUB_TOKEN_FILE} (mode 0600), or pre-staged binary (${target_bin} / --binary-dir)" >&2
     exit 1
   fi
   check_token_file_mode "$GITHUB_TOKEN_FILE"
@@ -347,7 +416,6 @@ install_binary() {
     exit 1
   fi
 
-  tarball="wypie-linux-${arch}-musl.tar.gz"
   TMP_WORK="$(mktemp -d)"
   header_file="${TMP_WORK}/auth.hdr"
   umask 077

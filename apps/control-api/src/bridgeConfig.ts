@@ -43,6 +43,10 @@ export type BridgeConfig = {
   wypieReleaseVersion: string | undefined;
   /** Optional read-only GitHub token for private `wyrtensi/wypie` release discovery. */
   wypieGithubToken: string | undefined;
+  /** Optional local directory storing pre-staged WyPie release tarballs + SHA256SUMS. */
+  wypieArtifactDir: string | undefined;
+  /** Optional public panel base URL used to mint `/api/wypie/artifacts/<tag>/<arch>` URLs. */
+  wypieArtifactBaseUrl: string | undefined;
 };
 
 const agentImageRepositoryOf = (env: NodeJS.ProcessEnv): string | undefined => {
@@ -66,6 +70,12 @@ export const resolveBridgeConfig = (env: NodeJS.ProcessEnv): BridgeConfig => ({
   wypieReleaseRepo: parseWypieReleaseRepo(env.WYPIE_RELEASE_REPO),
   wypieReleaseVersion: parseWypieReleaseVersion(env.WYPIE_RELEASE_VERSION),
   wypieGithubToken: env.WYPIE_GITHUB_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || undefined,
+  wypieArtifactDir: env.WYPIE_ARTIFACT_DIR?.trim() || undefined,
+  wypieArtifactBaseUrl:
+    (env.WYPIE_ARTIFACT_BASE_URL?.trim() || env.PANEL_PUBLIC_URL?.trim() || undefined)?.replace(
+      /\/+$/,
+      "",
+    ),
 });
 
 export const bridgeJobsDisabledError = (): ApiError =>

@@ -249,6 +249,7 @@ import {
   PostgresBridgeRepository,
   type BridgeRouteTarget,
 } from "./bridgeRepository.js";
+import type { WypieArtifactService } from "./wypieArtifacts.js";
 import { routeRegistration } from "./bridgeReadModel.js";
 import {
   nodeReachabilityHistory,
@@ -747,6 +748,7 @@ export type PostgresRepositoryOptions = {
   /** Optional resolver supplying the current WyTunnel release repo + tag for setup commands. */
   wytunnelRelease?: () => Promise<WytunnelRelease>;
   wypieRelease?: () => Promise<WypieRelease>;
+  wypieArtifacts?: WypieArtifactService;
 };
 
 const BIGINT_METRIC_FIELDS = [
@@ -833,6 +835,7 @@ export class PostgresControlRepository implements ControlRepository {
       bridgeAgentTimeoutMs: options.bridgeAgentTimeoutMs,
       wytunnelRelease: options.wytunnelRelease,
       wypieRelease: options.wypieRelease,
+      wypieArtifacts: options.wypieArtifacts,
     });
   }
 

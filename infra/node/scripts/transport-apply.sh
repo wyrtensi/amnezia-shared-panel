@@ -21,7 +21,13 @@ ID="unknown"
 ACTION="unknown"
 
 LOG="$(mktemp)"
-cleanup() { rm -f "$LOG"; }
+TOK_TMP=""
+cleanup() {
+  rm -f -- "$LOG"
+  if [ -n "$TOK_TMP" ] && [ -e "$TOK_TMP" ]; then
+    rm -f -- "$TOK_TMP"
+  fi
+}
 trap cleanup EXIT
 
 log() { printf '%s\n' "$*" >>"$LOG"; }
@@ -317,15 +323,51 @@ case "$ACTION" in
     [ -f "${NODE_DIR}/scripts/install-wypie-node.sh" ] || fail_out "missing scripts/install-wypie-node.sh"
     VERSION="$(json_string version)"
     REPO="$(json_string repo)"
+    DOWNLOAD_BASE_URL="$(json_string downloadBaseUrl)"
+    DOWNLOAD_TOKEN="$(json_string downloadToken)"
+    SHA256_AMD64="$(json_string sha256Amd64)"
+    SHA256_ARM64="$(json_string sha256Arm64)"
     if [[ ! "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
       fail_out "invalid WyPie version"
     fi
     if [ -n "$REPO" ] && [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
       fail_out "invalid WyPie repo"
     fi
+    if [ -n "$DOWNLOAD_BASE_URL" ] && [[ ! "$DOWNLOAD_BASE_URL" =~ ^https://[^[:space:]\"\'\<\>]+$ ]]; then
+      fail_out "invalid WyPie downloadBaseUrl"
+    fi
+    if [ -n "$DOWNLOAD_TOKEN" ] && [[ ! "$DOWNLOAD_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      fail_out "invalid WyPie downloadToken"
+    fi
     cmd=(bash "${NODE_DIR}/scripts/install-wypie-node.sh" --download-only --version "$VERSION")
     [ -n "$REPO" ] && cmd+=(--repo "$REPO")
-    if ! "${cmd[@]}" >>"$LOG" 2>&1; then
+    if [ -n "$DOWNLOAD_BASE_URL" ]; then
+      case "$(uname -m)" in
+        x86_64|amd64) ARCH="amd64"; EXPECTED_SHA="$SHA256_AMD64" ;;
+        aarch64|arm64) ARCH="arm64"; EXPECTED_SHA="$SHA256_ARM64" ;;
+        *) fail_out "unsupported host architecture $(uname -m)" ;;
+      esac
+      if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        fail_out "missing valid sha256 for host arch ${ARCH}"
+      fi
+      cmd+=(--download-url "${DOWNLOAD_BASE_URL%/}/${ARCH}" --sha256 "$EXPECTED_SHA")
+      if [ -n "$DOWNLOAD_TOKEN" ]; then
+        old_umask="$(umask)"
+        umask 077
+        TOK_TMP="$(mktemp)"
+        printf '%s\n' "$DOWNLOAD_TOKEN" >"$TOK_TMP"
+        chmod 0600 "$TOK_TMP"
+        umask "$old_umask"
+        cmd+=(--download-token-file "$TOK_TMP")
+      fi
+    fi
+    dl_rc=0
+    "${cmd[@]}" >>"$LOG" 2>&1 || dl_rc=$?
+    if [ -n "$TOK_TMP" ]; then
+      rm -f -- "$TOK_TMP"
+      TOK_TMP=""
+    fi
+    if [ "$dl_rc" -ne 0 ]; then
       tail_msg="$(tail -n 5 "$LOG" 2>/dev/null | tr '\n' ' ')"
       fail_out "${tail_msg:-install-wypie-node.sh --download-only failed}"
     fi

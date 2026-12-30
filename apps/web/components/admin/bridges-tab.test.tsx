@@ -726,4 +726,60 @@ describe("OverviewBridgesBlock", () => {
     expect(html).toContain("add-bridge-panel-door-tunnel.sh");
     expect(html).toContain("server panel_tunnel 127.0.0.1:14443");
   });
+
+  it("renders WyPie default transport and WyPie route badge & registration on bridge card", () => {
+    const wypieBridge: Bridge = {
+      ...bridge,
+      defaultTransport: "wypie",
+      managementStatus: "ok",
+      routes: [
+        {
+          id: "r-wp",
+          nodeId: NODE,
+          nodeName: "Node WyPie",
+          publicUdpPort: 41004,
+          state: "active",
+          transport: "wypie",
+          transportPort: 15104,
+          wypieConfig: {
+            enableEsp: true,
+            enableTcp2: false,
+            tcp2PortStart: 41100,
+            tcp2PortEnd: 41131,
+            citadelSlots: 4,
+            workhorseSlots: 16,
+            dutyQuantumBytes: 4194304,
+            ratchetIntervalSecs: 600,
+            enableCanary: true,
+            canaryIntervalMs: 1000,
+            grantPps: 20000,
+            nodeTargetIp: null,
+          },
+          telemetry: {
+            version: "1.0.1",
+            citadelAlive: 4,
+            workhorseAlive: 16,
+            weatherMode: "Calm",
+            activeEpoch: 2,
+          },
+          registration: {
+            status: "online",
+            marker: "wp-m1",
+            observedAt: "2026-11-13T10:00:00.000Z",
+          },
+          verification: {
+            kind: "awg_path",
+            status: "ok",
+            checkedAt: "2026-11-13T10:05:00.000Z",
+          },
+        },
+      ],
+    };
+    const html = render(wypieBridge, "en");
+    expect(html).toContain("WyPie");
+    expect(html).toContain(":15104");
+    expect(html).toContain("C4/W16");
+    expect(html).toContain("ESP");
+    expect(html).toContain("Online");
+  });
 });

@@ -15,6 +15,13 @@ SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{
 PSK_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
 WYTUNNEL_ETC_DIR="${WYTUNNEL_ETC_DIR:-/etc/amnezia-bridge/wytunnel}"
 WYPIE_ETC_DIR="${WYPIE_ETC_DIR:-/etc/amnezia-bridge/wypie}"
+TOK_TMP=""
+cleanup_tmp() {
+  if [ -n "$TOK_TMP" ] && [ -e "$TOK_TMP" ]; then
+    rm -f -- "$TOK_TMP"
+  fi
+}
+trap cleanup_tmp EXIT
 
 log() { printf 'bridge-transport-apply: %s\n' "$*"; }
 
@@ -289,16 +296,55 @@ for req in "${REQUESTS_DIR}"/*.json; do
     stage_wypie)
       VERSION="$(json_str version)"
       REPO="$(json_str repo)"
+      DOWNLOAD_BASE_URL="$(json_str downloadBaseUrl)"
+      DOWNLOAD_TOKEN="$(json_str downloadToken)"
+      SHA256_AMD64="$(json_str sha256Amd64)"
+      SHA256_ARM64="$(json_str sha256Arm64)"
       if [[ ! "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
         OUT_MSG="invalid WyPie version"
         RC=2
       elif [ -n "$REPO" ] && [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
         OUT_MSG="invalid WyPie repo"
         RC=2
+      elif [ -n "$DOWNLOAD_BASE_URL" ] && [[ ! "$DOWNLOAD_BASE_URL" =~ ^https://[^[:space:]\"\'\<\>]+$ ]]; then
+        OUT_MSG="invalid WyPie downloadBaseUrl"
+        RC=2
+      elif [ -n "$DOWNLOAD_TOKEN" ] && [[ ! "$DOWNLOAD_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        OUT_MSG="invalid WyPie downloadToken"
+        RC=2
       else
         cmd=(bash "${BRIDGE_DIR}/scripts/install-wypie-bridge.sh" --download-only --version "$VERSION")
         [ -n "$REPO" ] && cmd+=(--repo "$REPO")
-        OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?
+        TOK_TMP=""
+        if [ -n "$DOWNLOAD_BASE_URL" ]; then
+          case "$(uname -m)" in
+            x86_64|amd64) ARCH="amd64"; EXPECTED_SHA="$SHA256_AMD64" ;;
+            aarch64|arm64) ARCH="arm64"; EXPECTED_SHA="$SHA256_ARM64" ;;
+            *) ARCH=""; EXPECTED_SHA="" ;;
+          esac
+          if [ -z "$ARCH" ] || [[ ! "$EXPECTED_SHA" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            OUT_MSG="missing valid sha256 for host arch"
+            RC=2
+          else
+            cmd+=(--download-url "${DOWNLOAD_BASE_URL%/}/${ARCH}" --sha256 "$EXPECTED_SHA")
+            if [ -n "$DOWNLOAD_TOKEN" ]; then
+              old_umask="$(umask)"
+              umask 077
+              TOK_TMP="$(mktemp)"
+              printf '%s\n' "$DOWNLOAD_TOKEN" >"$TOK_TMP"
+              chmod 0600 "$TOK_TMP"
+              umask "$old_umask"
+              cmd+=(--download-token-file "$TOK_TMP")
+            fi
+          fi
+        fi
+        if [ "$RC" -eq 0 ]; then
+          OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?
+        fi
+        if [ -n "$TOK_TMP" ]; then
+          rm -f -- "$TOK_TMP"
+          TOK_TMP=""
+        fi
       fi
       ;;
 

@@ -6,6 +6,7 @@ import {
   type WypieRelease,
   type WypieReleaseAsset,
 } from "@amnezia/contracts";
+import { loadLocalWypieRelease } from "./wypieArtifacts.js";
 
 /**
  * Resolves the latest WyPie binary release from the private GitHub repository
@@ -89,6 +90,7 @@ export type WypieReleaseResolverOptions = {
   repository?: string;
   pinnedVersion?: string;
   githubToken?: string;
+  artifactDir?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
 };
@@ -104,6 +106,7 @@ export const createWypieReleaseResolver = (
   const repository = options.repository?.trim() || WYPIE_DEFAULT_REPO;
   const pinnedTag = options.pinnedVersion?.trim() || undefined;
   const githubToken = options.githubToken?.trim() || undefined;
+  const artifactDir = options.artifactDir?.trim() || undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? (() => Date.now());
 
@@ -121,11 +124,23 @@ export const createWypieReleaseResolver = (
       assets: { amd64: null, arm64: null },
     });
 
+  const localOrFallback = async (): Promise<WypieRelease> => {
+    if (artifactDir) {
+      const local = await loadLocalWypieRelease(artifactDir, repository, pinnedTag);
+      if (local) return local;
+    }
+    return fallback();
+  };
+
   let cached: { value: WypieRelease; expiresAt: number } | null = null;
   let inFlight: Promise<WypieRelease> | null = null;
 
   const fetchLatest = async (): Promise<WypieRelease> => {
-    if (pinnedTag || !githubToken) return fallback();
+    if (pinnedTag || !githubToken) {
+      const value = await localOrFallback();
+      cached = { value, expiresAt: now() + FAILURE_TTL_MS };
+      return value;
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -202,7 +217,7 @@ export const createWypieReleaseResolver = (
       cached = { value: parsed, expiresAt: now() + SUCCESS_TTL_MS };
       return parsed;
     } catch {
-      const value = fallback();
+      const value = await localOrFallback();
       cached = { value, expiresAt: now() + FAILURE_TTL_MS };
       return value;
     } finally {
@@ -211,7 +226,9 @@ export const createWypieReleaseResolver = (
   };
 
   const get = async (): Promise<WypieRelease> => {
-    if (pinnedTag || !githubToken) return fallback();
+    if (pinnedTag || !githubToken) {
+      return localOrFallback();
+    }
     if (cached && now() < cached.expiresAt) return cached.value;
     if (!inFlight) {
       inFlight = fetchLatest().finally(() => {

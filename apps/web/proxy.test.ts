@@ -170,6 +170,17 @@ describe("proxy — Cloudflare Access assertion", () => {
     expect(response.headers.get("location")).toBe("https://me.panel.example.test/login");
   });
 
+  it("passes /api/wypie/artifacts/* straight through without session or Cloudflare Access", async () => {
+    const proxy = createProxy({ jwks });
+    const req = new NextRequest("https://panel.test/api/wypie/artifacts/v1.0.1/amd64", {
+      headers: { authorization: "Bearer 1.payload.sig" },
+    });
+
+    const response = await proxy(req);
+
+    expect(passedThrough(response)).toBe(true);
+  });
+
   it("ignores an untrusted foreign host header and redirects to PANEL_PUBLIC_URL", async () => {
     vi.stubEnv("PANEL_PUBLIC_URL", "https://link.panel.example.test");
     const proxy = createProxy({ jwks });

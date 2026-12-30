@@ -207,8 +207,12 @@ describe("TransportService", () => {
     const dl = await svc.requestTransport({
       action: "download_wypie",
       routeId: ROUTE_ID,
-      version: "v1.0.0",
+      version: "v1.0.1",
       repo: "wyrtensi/wypie",
+      downloadBaseUrl: "https://direct.example.test/api/wypie/artifacts/v1.0.1",
+      downloadToken: "1.eyJ0YWciOiJ2MS4wLjEifQ.sig_0123456789abcdef",
+      sha256Amd64: "a".repeat(64),
+      sha256Arm64: "b".repeat(64),
     });
     expect(dl.action).toBe("download_wypie");
     await fs.unlink(path.join(spoolDir, "request.json"));
@@ -216,6 +220,27 @@ describe("TransportService", () => {
       path.join(spoolDir, "result.json"),
       JSON.stringify({ id: dl.id, action: "download_wypie", ok: true, message: "ok" }),
     );
+
+    // Reject non-HTTPS downloadBaseUrl or downloadBaseUrl without sha256.
+    await expect(
+      svc.requestTransport({
+        action: "download_wypie",
+        routeId: ROUTE_ID,
+        version: "v1.0.1",
+        downloadBaseUrl: "http://insecure.example.test/api/wypie/artifacts/v1.0.1",
+        downloadToken: "1.eyJ0YWciOiJ2MS4wLjEifQ.sig_0123456789abcdef",
+        sha256Amd64: "a".repeat(64),
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+    await expect(
+      svc.requestTransport({
+        action: "download_wypie",
+        routeId: ROUTE_ID,
+        version: "v1.0.1",
+        downloadBaseUrl: "https://direct.example.test/api/wypie/artifacts/v1.0.1",
+        downloadToken: "1.eyJ0YWciOiJ2MS4wLjEifQ.sig_0123456789abcdef",
+      }),
+    ).rejects.toBeInstanceOf(APIError);
 
     const psk = "c".repeat(64);
     const staged = await svc.requestTransport({

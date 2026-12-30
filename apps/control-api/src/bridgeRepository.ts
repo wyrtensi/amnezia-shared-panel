@@ -81,6 +81,7 @@ import {
 import { readBridgeRollbackPreflight } from "./bridgeRollback.js";
 import { BridgeAgentUpdates } from "./bridgeAgentUpdate.js";
 import { BridgeTransportController } from "./bridgeTransportController.js";
+import type { WypieArtifactService } from "./wypieArtifacts.js";
 import { assertBridgeJobsEnabled } from "./bridgeConfig.js";
 import { createBridgePanelDnsChecker } from "./bridgePanelDns.js";
 import { storeEnrollment, verifyEnrollmentCandidate } from "./bridgeEnrollment.js";
@@ -144,6 +145,7 @@ export type BridgeRepositoryOptions = {
   /** Optional resolver supplying the current WyTunnel release repo + tag for setup commands. */
   wytunnelRelease?: () => Promise<WytunnelRelease>;
   wypieRelease?: () => Promise<WypieRelease>;
+  wypieArtifacts?: WypieArtifactService;
 };
 
 /** A held route as the test-config preview needs it. */
@@ -511,6 +513,7 @@ export class PostgresBridgeRepository {
       managementHosts: options.managementHosts,
       wytunnelRelease: options.wytunnelRelease,
       wypieRelease: options.wypieRelease,
+      wypieArtifacts: options.wypieArtifacts,
       fetchImpl: options.bridgeAgentFetch,
     });
     this.checkPanelDns = options.checkPanelDns ?? createBridgePanelDnsChecker();
@@ -1694,6 +1697,7 @@ export class PostgresBridgeRepository {
             transport,
             transportPort,
             ...(transport === "wytunnel" ? { transportConfig: transportConfigJson } : {}),
+            ...(transport === "wypie" ? { wypieConfig: transportConfigJson } : {}),
           },
         });
         return { created: true, routeId };
@@ -1925,6 +1929,7 @@ export class PostgresBridgeRepository {
             toTransport: nextTransport,
             transportPort: nextTransportPort,
             ...(nextTransport === "wytunnel" ? { transportConfig: nextTransportConfig } : {}),
+            ...(nextTransport === "wypie" ? { wypieConfig: nextTransportConfig } : {}),
           },
         });
       });
