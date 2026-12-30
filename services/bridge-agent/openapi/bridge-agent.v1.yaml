@@ -183,6 +183,7 @@ components:
       properties:
         operationId: { type: string, format: uuid }
         action: { type: string, enum: [stage_wytunnel, apply_wytunnel, stop_wytunnel, stage_wypie, apply_wypie, stop_wypie, set_frps] }
+        bridgeIp: { type: string, format: ipv4 }
         connectMode: { type: string, enum: [forward, reverse, auto] }
         reverseTransportPort: { type: integer, minimum: 1, maximum: 65535 }
         autoPreferredDirection: { type: string, enum: [forward, reverse] }

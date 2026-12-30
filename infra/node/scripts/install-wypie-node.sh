@@ -280,6 +280,12 @@ else
     echo "Error: readable --psk-file is required (${PSK_FILE})" >&2
     exit 2
   fi
+  if [ -z "$WAN_IF" ] && [ "$BIND_IP" != "0.0.0.0" ] && command -v ip >/dev/null 2>&1; then
+    WAN_IF="$(ip -4 route get "$BRIDGE_IP" from "$BIND_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' || true)"
+  fi
+  if [ -z "$WAN_IF" ] && [ "$BIND_IP" != "0.0.0.0" ] && command -v ip >/dev/null 2>&1; then
+    WAN_IF="$(ip -4 -o addr show to "${BIND_IP}/32" 2>/dev/null | awk 'NR==1 {sub(/@.*/, "", $2); print $2}' || true)"
+  fi
   if [ -z "$WAN_IF" ] && command -v ip >/dev/null 2>&1; then
     WAN_IF="$(ip -4 route get "$BRIDGE_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' || true)"
   fi

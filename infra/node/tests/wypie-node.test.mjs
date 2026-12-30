@@ -438,3 +438,65 @@ echo "    inet 198.51.100.55/24 scope global eth0"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("install-wypie-node resolves multi-IP WAN_IF via route-get-from and addr-show fallback when --bind-ip is set", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-node-wanif-"));
+  try {
+    const mockBin1 = join(dir, "bin1");
+    const mockBin2 = join(dir, "bin2");
+    mkdirSync(mockBin1, { recursive: true });
+    mkdirSync(mockBin2, { recursive: true });
+
+    writeFileSync(
+      join(mockBin1, "ip"),
+      `#!/usr/bin/env bash
+if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ] && [ "$5" = "from" ] && [ "$6" = "198.51.100.55" ]; then
+  echo "203.0.113.10 from 198.51.100.55 via 198.51.100.1 dev eth1 src 198.51.100.55"
+  exit 0
+fi
+echo "203.0.113.10 via 192.0.2.1 dev eth0 src 192.0.2.10"
+`,
+      { mode: 0o755 },
+    );
+
+    writeFileSync(
+      join(mockBin2, "ip"),
+      `#!/usr/bin/env bash
+if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ] && [ "$5" = "from" ]; then
+  exit 1
+fi
+if [ "$1" = "-4" ] && [ "$2" = "-o" ] && [ "$3" = "addr" ] && [ "$4" = "show" ] && [ "$5" = "to" ] && [ "$6" = "198.51.100.55/32" ]; then
+  echo "3: eth2    inet 198.51.100.55/24 scope global eth2"
+  exit 0
+fi
+echo "203.0.113.10 via 192.0.2.1 dev eth0 src 192.0.2.10"
+`,
+      { mode: 0o755 },
+    );
+
+    const args = [
+      SCRIPT,
+      "--route-id", ROUTE_ID,
+      "--bridge-ip", "203.0.113.10",
+      "--bind-ip", "198.51.100.55",
+      "--transport-port", "15104",
+      "--dry-run",
+    ];
+
+    const res1 = spawnSync("bash", args, {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${mockBin1}:${process.env.PATH}` },
+    });
+    assert.equal(res1.status, 0, res1.stderr);
+    assert.match(res1.stdout, /wan_if\s+=\s+eth1/);
+
+    const res2 = spawnSync("bash", args, {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${mockBin2}:${process.env.PATH}` },
+    });
+    assert.equal(res2.status, 0, res2.stderr);
+    assert.match(res2.stdout, /wan_if\s+=\s+eth2/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

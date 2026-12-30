@@ -73,7 +73,7 @@ type WytunnelConfigView = {
 
 type RouteTelemetryView = {
   version?: string | null;
-  mode?: "direct" | "pool";
+  mode?: "direct" | "pool" | "udp_relay" | "fabric";
   connectMode?: WytunnelConnectMode;
   activeDirection?: WytunnelActiveDirection;
   ebpfMode?: "nic" | "userspace_fallback";
@@ -948,9 +948,17 @@ function parseWytunnelOptions(args: string[], usage: string): {
     if (norm === "auto" || norm === "clear" || norm === "none" || norm === "") {
       cfg.reverseTransportPort = null;
     } else if (/^\d+$/.test(norm)) {
-      cfg.reverseTransportPort = Number(norm);
+      const parsedPort = Number(norm);
+      if (parsedPort < 1 || parsedPort > 65535) {
+        throw new Error(
+          `--reverse-port expects a port (1-65535) or auto, got "${rawReversePort}"\n${usage}`,
+        );
+      }
+      cfg.reverseTransportPort = parsedPort;
     } else {
-      throw new Error(`--reverse-port expects a TCP port or auto, got "${rawReversePort}"\n${usage}`);
+      throw new Error(
+        `--reverse-port expects a port (1-65535) or auto, got "${rawReversePort}"\n${usage}`,
+      );
     }
   }
   const poolSize = intFlag(args, "pool-size");
@@ -1121,7 +1129,7 @@ function printRouteSetupCommands(route: NodeRouteView): void {
 
 export async function cmdBridgeAdd(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-add --name=<name> --ipv4=<public ipv4> [--control-port=7000] [--udp-start=41000] [--udp-end=41031] [--default-transport=frp_tcp|wytunnel] [--frps=on|off] --confirm";
+    "Usage: bridge-add --name=<name> --ipv4=<public ipv4> [--control-port=7000] [--udp-start=41000] [--udp-end=41031] [--default-transport=frp_tcp|wytunnel|wypie] [--frps=on|off] --confirm";
   assertStrictArgs(args, {
     positionals: 0,
     valueFlags: ["name", "ipv4", "control-port", "udp-start", "udp-end", "default-transport", "frps"],
@@ -1173,7 +1181,7 @@ export async function cmdBridgeAdd(api: BridgeApi, args: string[]): Promise<void
 
 export async function cmdBridgeUpdate(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-update <bridge-id> [--name=<name>] [--panel-dns=<hostname|none>] [--panel-door-mode=direct|tunnel|auto] [--panel-door-port=<1024..65535>] [--reachability=on|off] [--default-transport=frp_tcp|wytunnel] [--frps=on|off] [--json]";
+    "Usage: bridge-update <bridge-id> [--name=<name>] [--panel-dns=<hostname|none>] [--panel-door-mode=direct|tunnel|auto] [--panel-door-port=<1024..65535>] [--reachability=on|off] [--default-transport=frp_tcp|wytunnel|wypie] [--frps=on|off] [--json]";
   assertStrictArgs(args, {
     positionals: 1,
     valueFlags: [
@@ -1552,7 +1560,7 @@ export async function cmdBridgeRoutes(api: BridgeApi, args: string[]): Promise<v
 
 export async function cmdBridgeRoutePrepare(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-route-prepare <node-id> <bridge-id> [--port=<udp port>] [--transport=frp_tcp|wytunnel] [--transport-port=<port>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] --confirm";
+    "Usage: bridge-route-prepare <node-id> <bridge-id> [--port=<udp port>] [--transport=frp_tcp|wytunnel|wypie] [--transport-port=<port>] [--connect-mode=forward|reverse|auto] [--reverse-port=<port|auto>] [--preferred-direction=forward|reverse] [--auto-failover-delay=<5..300>] [--auto-failback=on|off] [--auto-failback-probe=<30..3600>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] --confirm";
   assertStrictArgs(args, { positionals: 2, valueFlags: ["port", ...WYTUNNEL_VALUE_FLAGS], usage });
   const [rawNode, rawBridge] = positionals(args);
   const nodeId = requireUuid(rawNode, "node-id", usage);
@@ -1632,7 +1640,7 @@ function printApplySteps(result: ApplyRouteTransportResultView): void {
 
 export async function cmdBridgeRouteTransport(api: BridgeApi, args: string[]): Promise<void> {
   const usage =
-    "Usage: bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel] [--transport-port=<port>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] [--node-target-ip=<ipv4|clear>] [--apply] --confirm";
+    "Usage: bridge-route-transport <route-id> [--transport=frp_tcp|wytunnel|wypie] [--transport-port=<port>] [--connect-mode=forward|reverse|auto] [--reverse-port=<port|auto>] [--preferred-direction=forward|reverse] [--auto-failover-delay=<5..300>] [--auto-failback=on|off] [--auto-failback-probe=<30..3600>] [--pool-size=<0..64>] [--pool-rotate-interval=<sec>] [--pool-rotate-drain=<sec>] [--keepalive=<sec>] [--fec=<K:M|off>] [--handshake=<none|tls_client_hello|http_ws_upgrade|custom>] [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>] [--handshake-data=<base64|clear>] [--ebpf=on|off] [--node-target-ip=<ipv4|clear>] [--apply] --confirm";
   assertStrictArgs(args, {
     positionals: 1,
     valueFlags: WYTUNNEL_VALUE_FLAGS,

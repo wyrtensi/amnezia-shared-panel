@@ -195,6 +195,20 @@ const assertReverseTransportPortAllowed = (port: number, controlTcpPort: number)
   }
 };
 
+export const assertWypieReversePortOutsideUdpPool = (
+  port: number,
+  udpPortStart: number,
+  udpPortEnd: number,
+): void => {
+  if (port >= udpPortStart && port <= udpPortEnd) {
+    throw new ApiError(
+      409,
+      `Reverse WyPie UDP port ${port} conflicts with bridge public UDP pool ${udpPortStart}-${udpPortEnd}`,
+      "BRIDGE_REVERSE_PORT_CONFLICT",
+    );
+  }
+};
+
 const parseValidatedWytunnelConfig = (candidate: unknown) => {
   const parsed = wytunnelTransportConfigSchema.safeParse(candidate ?? {});
   if (!parsed.success) {
@@ -1629,6 +1643,13 @@ export class PostgresBridgeRepository {
               : null;
         if (reverseTransportPort !== null) {
           assertReverseTransportPortAllowed(reverseTransportPort, bridge.controlTcpPort);
+          if (transport === "wypie") {
+            assertWypieReversePortOutsideUdpPool(
+              reverseTransportPort,
+              bridge.udpPortStart,
+              bridge.udpPortEnd,
+            );
+          }
           if (
             bridge.panelDoorMode !== "direct" &&
             reverseTransportPort === bridge.panelDoorLocalPort
@@ -1839,6 +1860,13 @@ export class PostgresBridgeRepository {
               : null;
         if (nextReverseTransportPort !== null) {
           assertReverseTransportPortAllowed(nextReverseTransportPort, bridge.controlTcpPort);
+          if (nextTransport === "wypie") {
+            assertWypieReversePortOutsideUdpPool(
+              nextReverseTransportPort,
+              bridge.udpPortStart,
+              bridge.udpPortEnd,
+            );
+          }
           if (
             bridge.panelDoorMode !== "direct" &&
             nextReverseTransportPort === bridge.panelDoorLocalPort

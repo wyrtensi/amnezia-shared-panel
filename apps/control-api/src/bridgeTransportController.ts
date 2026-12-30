@@ -942,6 +942,7 @@ export class BridgeTransportController {
                 routeId: ctx.route.id,
                 remotePort: ctx.route.publicUdpPort,
                 nodeIp: nodeTargetIp,
+                ...(bridgeWypieBidirectional ? { bridgeIp: ctx.bridge.publicIpv4 } : {}),
                 transportPort,
                 ...commonWypieFields,
               });

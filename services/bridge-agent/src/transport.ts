@@ -213,6 +213,7 @@ export const applyWypieSchema = z
     routeId: z.string().regex(UUID),
     remotePort: portSchema,
     nodeIp: ipv4Schema,
+    bridgeIp: ipv4Schema.optional(),
     transportPort: portSchema,
     psk: z.string().regex(PSK_RE),
     enableEsp: z.boolean().optional(),

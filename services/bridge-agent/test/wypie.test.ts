@@ -183,6 +183,7 @@ describe("wypie status reader & transport schema", () => {
         routeId: ROUTE_ID,
         remotePort: 41004,
         nodeIp: "198.51.100.10",
+        bridgeIp: "203.0.113.7",
         transportPort: 15104,
         psk: "a".repeat(64),
         connectMode: "auto",
@@ -193,6 +194,19 @@ describe("wypie status reader & transport schema", () => {
         autoFailbackProbeSec: 180,
       }).success,
     ).toBe(true);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        bridgeIp: "not-an-ip",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+      }).success,
+    ).toBe(false);
 
     expect(
       transportRequestSchema.safeParse({

@@ -422,6 +422,7 @@ describe("bridge setup commands", () => {
       transport: "wypie",
       transportPort: 15109,
       wypieConfig: {
+        nodeTargetIp: "45.10.20.99",
         connectMode: "auto",
         reverseTransportPort: 15209,
         autoPreferredDirection: "reverse",
@@ -430,12 +431,14 @@ describe("bridge setup commands", () => {
         autoFailbackProbeSec: 180,
       },
     });
+    expect(autoCmd.install).toContain("--bind-ip 45.10.20.99");
     expect(autoCmd.install).toContain("--connect-mode auto");
     expect(autoCmd.install).toContain("--reverse-port 15209");
     expect(autoCmd.install).toContain("--preferred-direction reverse");
     expect(autoCmd.install).toContain("--auto-failover-delay 20");
     expect(autoCmd.install).toContain("--auto-failback-probe 180");
     expect(autoCmd.install).toContain("--no-auto-failback");
+    expect(autoCmd.bridgeInstall).toContain("--bridge-ip 198.51.100.7");
     expect(autoCmd.bridgeInstall).toContain("--connect-mode auto");
     expect(autoCmd.bridgeInstall).toContain("--reverse-port 15209");
     expect(autoCmd.bridgeInstall).toContain("--no-auto-failback");
@@ -447,6 +450,7 @@ describe("bridge setup commands", () => {
     const nodeOut = execFileSync("bash", [NODE_WYPIE_SCRIPT, ...nodeArgs, "--wan-if", "eth0"], {
       encoding: "utf8",
     });
+    expect(nodeOut).toContain("listen_udp      = 45.10.20.99:15109");
     expect(nodeOut).toContain("connect_mode    = auto");
     expect(nodeOut).toContain("--peer 1:bridge=198.51.100.7:15209");
     expect(nodeOut).toContain("--preferred-direction reverse");

@@ -115,6 +115,7 @@ export const bridgeAgentTransportApplyWypieRequestSchema = z.strictObject({
   routeId: z.uuid(),
   remotePort: z.int().min(1).max(65_535),
   nodeIp: publicIpv4Schema,
+  bridgeIp: publicIpv4Schema.optional(),
   transportPort: z.int().min(1).max(65_535),
   psk: z.string().regex(/^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/),
   enableEsp: z.boolean().optional(),

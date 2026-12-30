@@ -4176,5 +4176,9 @@ describe("host-IP discovery and attach CLI (node-host-ips, node-ip-attach)", () 
     expect(out).toContain("<-");
     expect(out).toContain("fo=2");
     expect(out).toContain("fb=1");
+
+    await expect(
+      run(["bridge-route-transport", ROUTE, "--transport=wypie", "--reverse-port=70000", "--confirm"]),
+    ).rejects.toThrow(/--reverse-port expects a port \(1-65535\) or auto/);
   });
 });

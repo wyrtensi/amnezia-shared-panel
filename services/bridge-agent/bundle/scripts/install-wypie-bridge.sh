@@ -25,6 +25,8 @@ GITHUB_TOKEN_FILE="${WYPIE_GITHUB_TOKEN_FILE:-${ETC_DIR}/github.token}"
 
 ROUTE_ID=""
 NODE_IP=""
+BRIDGE_IP=""
+BIND_IP="0.0.0.0"
 REMOTE_PORT=""
 TRANSPORT_PORT=""
 PSK_FILE=""
@@ -78,6 +80,7 @@ Required (install/update):
   --transport-port <port>         Node WyPie UDP listen port
 
 Options:
+  --bridge-ip <ipv4>              Bridge public IPv4 (pinned when assigned locally, 0.0.0.0 on 1:1 NAT)
   --psk-file <path>               Path to 0600 32-byte PSK file
   --enable-esp                    Enable RawEsp (IP protocol 50) carrier
   --enable-tcp2                   Enable Zero-TUN StatefulTcpV2 carrier
@@ -124,6 +127,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --route-id) need_val "$@"; ROUTE_ID="$2"; shift 2 ;;
     --node-ip) need_val "$@"; NODE_IP="$2"; shift 2 ;;
+    --bridge-ip) need_val "$@"; BRIDGE_IP="$2"; shift 2 ;;
     --remote-port) need_val "$@"; REMOTE_PORT="$2"; shift 2 ;;
     --transport-port) need_val "$@"; TRANSPORT_PORT="$2"; shift 2 ;;
     --psk-file) need_val "$@"; PSK_FILE="$2"; shift 2 ;;
@@ -219,6 +223,9 @@ elif [ "$REMOVE" -eq 1 ]; then
   exit 0
 else
   is_ipv4 "$NODE_IP" || { echo "Error: --node-ip must be a valid IPv4 address" >&2; exit 2; }
+  if [ -n "$BRIDGE_IP" ]; then
+    is_ipv4 "$BRIDGE_IP" || { echo "Error: --bridge-ip must be a valid IPv4 address" >&2; exit 2; }
+  fi
   is_port "$REMOTE_PORT" || { echo "Error: --remote-port must be 1..65535" >&2; exit 2; }
   is_port "$TRANSPORT_PORT" || { echo "Error: --transport-port must be 1..65535" >&2; exit 2; }
   is_port "$TCP2_PORT_START" && is_port "$TCP2_PORT_END" && [ "$TCP2_PORT_START" -le 65500 ] && [ "$TCP2_PORT_START" -le "$TCP2_PORT_END" ] || {
@@ -270,6 +277,18 @@ else
     echo "Error: readable --psk-file is required (${PSK_FILE})" >&2
     exit 2
   fi
+  BIND_IP="0.0.0.0"
+  if [ -n "$BRIDGE_IP" ] && command -v ip >/dev/null 2>&1; then
+    if [ -n "$(ip -4 -o addr show to "${BRIDGE_IP}/32" 2>/dev/null | awk 'NR==1 {sub(/@.*/, "", $2); print $2}' || true)" ]; then
+      BIND_IP="$BRIDGE_IP"
+    fi
+  fi
+  if [ -z "$WAN_IF" ] && [ "$BIND_IP" != "0.0.0.0" ] && command -v ip >/dev/null 2>&1; then
+    WAN_IF="$(ip -4 route get "$NODE_IP" from "$BIND_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' || true)"
+  fi
+  if [ -z "$WAN_IF" ] && [ "$BIND_IP" != "0.0.0.0" ] && command -v ip >/dev/null 2>&1; then
+    WAN_IF="$(ip -4 -o addr show to "${BIND_IP}/32" 2>/dev/null | awk 'NR==1 {sub(/@.*/, "", $2); print $2}' || true)"
+  fi
   if [ -z "$WAN_IF" ] && command -v ip >/dev/null 2>&1; then
     WAN_IF="$(ip -4 route get "$NODE_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}' || true)"
   fi
@@ -283,6 +302,7 @@ else
   fi
 
   EXTRA_ARGS="--citadel-slots ${CITADEL_SLOTS} --workhorse-slots ${WORKHORSE_SLOTS} --duty-quantum-bytes ${DUTY_QUANTUM_BYTES} --ratchet-interval-secs ${RATCHET_INTERVAL_SECS} --grant-pps ${GRANT_PPS}"
+  [ "$BIND_IP" != "0.0.0.0" ] && EXTRA_ARGS="${EXTRA_ARGS} --bind ${BIND_IP}:0"
   [ "$ENABLE_ESP" = "true" ] && EXTRA_ARGS="${EXTRA_ARGS} --enable-esp"
   if [ "$ENABLE_TCP2" = "true" ]; then
     EXTRA_ARGS="${EXTRA_ARGS} --enable-tcp2 --tcp2-port-start ${TCP2_PORT_START} --tcp2-port-end ${TCP2_PORT_END}"
@@ -291,7 +311,7 @@ else
     EXTRA_ARGS="${EXTRA_ARGS} --enable-canary --canary-interval-ms ${CANARY_INTERVAL_MS}"
   fi
   if [ "$CONNECT_MODE" != "forward" ]; then
-    EXTRA_ARGS="${EXTRA_ARGS} --connect-mode ${CONNECT_MODE} --reverse-bind 0.0.0.0:${REVERSE_PORT}"
+    EXTRA_ARGS="${EXTRA_ARGS} --connect-mode ${CONNECT_MODE} --reverse-bind ${BIND_IP}:${REVERSE_PORT}"
     if [ "$CONNECT_MODE" = "auto" ]; then
       EXTRA_ARGS="${EXTRA_ARGS} --preferred-direction ${PREFERRED_DIRECTION} --auto-failover-delay-secs ${AUTO_FAILOVER_DELAY} --auto-failback-probe-secs ${AUTO_FAILBACK_PROBE}"
       [ "$AUTO_FAILBACK" = "false" ] && EXTRA_ARGS="${EXTRA_ARGS} --no-auto-failback"
@@ -304,8 +324,9 @@ else
   route_id        = ${ROUTE_ID}
   listen_udp      = 0.0.0.0:${REMOTE_PORT}
   peer_exit       = ${NODE_IP}:${TRANSPORT_PORT}
+  bind_ip         = ${BIND_IP}
   connect_mode    = ${CONNECT_MODE}
-  reverse_bind    = $([ "$CONNECT_MODE" != "forward" ] && printf '0.0.0.0:%s' "$REVERSE_PORT" || printf 'disabled')
+  reverse_bind    = $([ "$CONNECT_MODE" != "forward" ] && printf '%s:%s' "$BIND_IP" "$REVERSE_PORT" || printf 'disabled')
   wan_if          = ${WAN_IF}
   enable_esp      = ${ENABLE_ESP}
   enable_tcp2     = ${ENABLE_TCP2} (${TCP2_PORT_START}:${TCP2_PORT_END})

@@ -352,6 +352,7 @@ for req in "${REQUESTS_DIR}"/*.json; do
       ROUTE_ID="$(json_str routeId)"
       REMOTE_PORT="$(json_num remotePort)"
       NODE_IP="$(json_str nodeIp)"
+      BRIDGE_IP="$(json_str bridgeIp)"
       TRANSPORT_PORT="$(json_num transportPort)"
       PSK="$(json_str psk)"
       ENABLE_ESP="$(json_bool enableEsp)"
@@ -375,6 +376,9 @@ for req in "${REQUESTS_DIR}"/*.json; do
       REPO="$(json_str repo)"
       if [[ ! "$ROUTE_ID" =~ $UUID_RE ]] || ! is_port "$REMOTE_PORT" || ! is_ipv4 "$NODE_IP" || ! is_port "$TRANSPORT_PORT"; then
         OUT_MSG="invalid route/port/nodeIp fields"
+        RC=2
+      elif [ -n "$BRIDGE_IP" ] && ! is_ipv4 "$BRIDGE_IP"; then
+        OUT_MSG="invalid bridgeIp"
         RC=2
       elif [ -z "$PSK" ] || [[ ! "$PSK" =~ $PSK_RE ]]; then
         OUT_MSG="invalid psk"
@@ -402,6 +406,7 @@ for req in "${REQUESTS_DIR}"/*.json; do
             --transport-port "$TRANSPORT_PORT"
             --psk-file "$PSK_PATH"
           )
+          [ -n "$BRIDGE_IP" ] && cmd+=(--bridge-ip "$BRIDGE_IP")
           [ "$ENABLE_ESP" = "true" ] && cmd+=(--enable-esp)
           [ "$ENABLE_TCP2" = "true" ] && cmd+=(--enable-tcp2)
           [ -n "$TCP2_START" ] && cmd+=(--tcp2-port-start "$TCP2_START")

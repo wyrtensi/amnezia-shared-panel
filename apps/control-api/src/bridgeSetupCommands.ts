@@ -175,12 +175,16 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--bridge-ip", route.bridgePublicIpv4],
       ["--remote-port", route.publicUdpPort],
       ["--psk-file", `/etc/amnezia-node/wypie/${route.id}.psk`],
+      ...(cfg.nodeTargetIp?.trim()
+        ? ([["--bind-ip", cfg.nodeTargetIp.trim()]] as Array<[string, string]>)
+        : []),
       ...commonArgs,
     ];
     const bridgeArgs: Array<[string, string | number]> = [
       ["--route-id", route.id],
       ["--remote-port", route.publicUdpPort],
       ["--node-ip", nodeTargetIp],
+      ["--bridge-ip", route.bridgePublicIpv4],
       ["--psk-file", `/etc/amnezia-bridge/wypie/${route.id}.psk`],
       ...commonArgs,
     ];

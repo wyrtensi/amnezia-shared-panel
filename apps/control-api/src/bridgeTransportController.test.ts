@@ -1931,6 +1931,8 @@ describe("BridgeTransportController", () => {
       action: "stage_wypie",
       nodePrimaryIp: "45.10.20.99",
     });
+    // Legacy bridge-agent without wypie.bidirectional.v1 must NOT receive bridgeIp (strict schema compat).
+    expect(bridgePayloads.find((p) => p.action === "apply_wypie")).not.toHaveProperty("bridgeIp");
     // Competing transports stopped cleanly before bridge apply_wypie.
     expect(bridgePayloads.map((p) => p.action)).toEqual([
       "stage_wypie",
@@ -2366,6 +2368,7 @@ describe("BridgeTransportController", () => {
     expect(okSetup.bridgePayloads.find((p) => p.action === "apply_wypie")).toMatchObject({
       action: "apply_wypie",
       nodeIp: "45.10.20.99",
+      bridgeIp: "45.10.20.10",
       connectMode: "auto",
       reverseTransportPort: 15204,
       autoPreferredDirection: "reverse",
