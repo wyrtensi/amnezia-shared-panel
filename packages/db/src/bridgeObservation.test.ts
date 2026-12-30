@@ -44,7 +44,6 @@ function makeMockTx(routeOverrides: Record<string, unknown> = {}) {
     ...routeOverrides,
   };
 
-  let updateCall = 0;
   const tx = {
     select: () => {
       selectCall += 1;
@@ -70,7 +69,6 @@ function makeMockTx(routeOverrides: Record<string, unknown> = {}) {
     update: () => ({
       set: (values: Record<string, unknown>) => ({
         where: () => {
-          updateCall += 1;
           if ("observedOnline" in values) {
             routeUpdates.push(values);
           } else {

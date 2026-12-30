@@ -70,6 +70,7 @@ import {
 import {
   isValidWypieArch,
   isValidWypieTag,
+  type LoadedWypieArtifact,
   type WypieArtifactService,
 } from "./wypieArtifacts.js";
 import {
@@ -313,13 +314,12 @@ export const buildApp = async ({
     if (!isValidWypieTag(tag) || !isValidWypieArch(arch)) {
       throw new ApiError(400, "Invalid WyPie artifact tag or architecture", "VALIDATION_ERROR");
     }
-    const authHeader = request.headers.authorization;
-    const headerValue = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    const headerValue = request.headers.authorization;
     const match = typeof headerValue === "string" ? /^Bearer\s+(\S+)$/i.exec(headerValue.trim()) : null;
     if (!match || !wypieArtifacts.verifyToken(match[1]!, tag)) {
       throw new ApiError(401, "Invalid or expired WyPie artifact token", "UNAUTHENTICATED");
     }
-    let artifact;
+    let artifact: LoadedWypieArtifact | null;
     try {
       artifact = await wypieArtifacts.loadArtifact(tag, arch);
     } catch (error) {

@@ -205,38 +205,44 @@ describe("wypieArtifacts local directory and release resolver", () => {
   it("proxies and caches private GitHub release tarballs with SHA-256 verification", async () => {
     const tarball = Buffer.from("github-private-wypie-tarball");
     const expected = sha256(tarball);
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+    const urlOf = (input: RequestInfo | URL): string =>
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = urlOf(input);
       const headers = (init?.headers ?? {}) as Record<string, string>;
       expect(headers.Authorization).toBe("Bearer gh_private_test_token");
       if (url.includes("/releases/tags/v1.0.1")) {
-        return new Response(
-          JSON.stringify({
-            tag_name: "v1.0.1",
-            html_url: "https://github.com/wyrtensi/wypie/releases/tag/v1.0.1",
-            assets: [
-              {
-                name: "wypie-linux-amd64-musl.tar.gz",
-                url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/101",
-                size: tarball.byteLength,
-              },
-              {
-                name: "SHA256SUMS",
-                url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/102",
-                size: 120,
-              },
-            ],
-          }),
-          { status: 200 },
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tag_name: "v1.0.1",
+              html_url: "https://github.com/wyrtensi/wypie/releases/tag/v1.0.1",
+              assets: [
+                {
+                  name: "wypie-linux-amd64-musl.tar.gz",
+                  url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/101",
+                  size: tarball.byteLength,
+                },
+                {
+                  name: "SHA256SUMS",
+                  url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/102",
+                  size: 120,
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
         );
       }
       if (url.endsWith("/assets/102")) {
-        return new Response(`${expected}  wypie-linux-amd64-musl.tar.gz\n`, { status: 200 });
+        return Promise.resolve(
+          new Response(`${expected}  wypie-linux-amd64-musl.tar.gz\n`, { status: 200 }),
+        );
       }
       if (url.endsWith("/assets/101")) {
-        return new Response(tarball, { status: 200 });
+        return Promise.resolve(new Response(tarball, { status: 200 }));
       }
-      return new Response("not found", { status: 404 });
+      return Promise.resolve(new Response("not found", { status: 404 }));
     });
 
     const service = createWypieArtifactService({
@@ -244,7 +250,7 @@ describe("wypieArtifacts local directory and release resolver", () => {
       activeKeyVersion: 1,
       githubToken: "gh_private_test_token",
       artifactBaseUrl: "https://direct.example.test",
-      fetchImpl: fetchMock as unknown as typeof fetch,
+      fetchImpl: fetchMock,
     });
 
     const first = await service.loadArtifact("v1.0.1", "amd64");

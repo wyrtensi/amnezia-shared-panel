@@ -11,8 +11,7 @@ import {
 import type { EncryptionKeyring } from "@amnezia/db";
 
 const WYPIE_ARTIFACT_TAG_RE = /^v\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
-const WYPIE_ARTIFACT_ARCHS = ["amd64", "arm64"] as const;
-export type WypieArtifactArch = (typeof WYPIE_ARTIFACT_ARCHS)[number];
+export type WypieArtifactArch = "amd64" | "arm64";
 
 const SUBKEY_PURPOSE = "wypie-artifact-v1";
 const DEFAULT_TOKEN_TTL_SEC = 300; // 5 minutes

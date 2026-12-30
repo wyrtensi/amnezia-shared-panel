@@ -19,53 +19,59 @@ describe("createWypieReleaseResolver", () => {
     const shaAmd64 = "a".repeat(64);
     const shaArm64 = "b".repeat(64);
     const calls: Array<{ url: string; auth: string | undefined; accept: string | undefined }> = [];
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+    const urlOf = (input: RequestInfo | URL): string =>
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = urlOf(input);
       const headers = (init?.headers ?? {}) as Record<string, string>;
       calls.push({ url, auth: headers.Authorization, accept: headers.Accept });
       if (url.endsWith("/releases/latest")) {
-        return new Response(
-          JSON.stringify({
-            tag_name: "v1.0.0",
-            html_url: "https://github.com/wyrtensi/wypie/releases/tag/v1.0.0",
-            published_at: "2026-12-29T18:00:00Z",
-            assets: [
-              {
-                name: "wypie-linux-amd64-musl.tar.gz",
-                url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/101",
-                browser_download_url: "https://github.com/wyrtensi/wypie/releases/download/v1.0.0/wypie-linux-amd64-musl.tar.gz",
-                size: 123456,
-              },
-              {
-                name: "wypie-linux-arm64-musl.tar.gz",
-                url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/102",
-                browser_download_url: "https://github.com/wyrtensi/wypie/releases/download/v1.0.0/wypie-linux-arm64-musl.tar.gz",
-                size: 120000,
-              },
-              {
-                name: "SHA256SUMS",
-                url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/103",
-                browser_download_url: "https://github.com/wyrtensi/wypie/releases/download/v1.0.0/SHA256SUMS",
-                size: 200,
-              },
-            ],
-          }),
-          { status: 200 },
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              tag_name: "v1.0.0",
+              html_url: "https://github.com/wyrtensi/wypie/releases/tag/v1.0.0",
+              published_at: "2026-12-29T18:00:00Z",
+              assets: [
+                {
+                  name: "wypie-linux-amd64-musl.tar.gz",
+                  url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/101",
+                  browser_download_url: "https://github.com/wyrtensi/wypie/releases/download/v1.0.0/wypie-linux-amd64-musl.tar.gz",
+                  size: 123456,
+                },
+                {
+                  name: "wypie-linux-arm64-musl.tar.gz",
+                  url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/102",
+                  browser_download_url: "https://github.com/wyrtensi/wypie/releases/download/v1.0.0/wypie-linux-arm64-musl.tar.gz",
+                  size: 120000,
+                },
+                {
+                  name: "SHA256SUMS",
+                  url: "https://api.github.com/repos/wyrtensi/wypie/releases/assets/103",
+                  browser_download_url: "https://github.com/wyrtensi/wypie/releases/download/v1.0.0/SHA256SUMS",
+                  size: 200,
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
         );
       }
       if (url.endsWith("/assets/103")) {
-        return new Response(
-          `${shaAmd64}  wypie-linux-amd64-musl.tar.gz\n${shaArm64}  wypie-linux-arm64-musl.tar.gz\n`,
-          { status: 200 },
+        return Promise.resolve(
+          new Response(
+            `${shaAmd64}  wypie-linux-amd64-musl.tar.gz\n${shaArm64}  wypie-linux-arm64-musl.tar.gz\n`,
+            { status: 200 },
+          ),
         );
       }
-      return new Response("not found", { status: 404 });
+      return Promise.resolve(new Response("not found", { status: 404 }));
     });
 
     const resolver = createWypieReleaseResolver({
       repository: "wyrtensi/wypie",
       githubToken: "test-private-token",
-      fetchImpl: fetchImpl as unknown as typeof fetch,
+      fetchImpl,
     });
     const rel = await resolver.get();
     expect(rel.source).toBe("github");
