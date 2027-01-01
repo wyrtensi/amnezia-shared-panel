@@ -222,4 +222,70 @@ describe("wypie status reader & transport schema", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("parses WyPie v1.4+ Synapse/L3.5/TLS telemetry and validates v1.4+ apply_wypie fields", () => {
+    const t = parseWypieTelemetry({
+      version: "1.4.0",
+      mode: "udp_relay",
+      handshakeComplete: true,
+      citadelAlive: 4,
+      workhorseAlive: 16,
+      halfOpenHandshakes: 2,
+      tlsStreamRotations: 5,
+      quarantineTransitionsTotal: 3,
+      peers: [
+        {
+          synapsePhase: "Established",
+          localRxCarrierMask: 3,
+          peerRxCarrierMask: 7,
+          pathDecision: "DirectBidirectional",
+          bidirectionalDirect: true,
+        },
+      ],
+    });
+    expect(t.synapsePhase).toBe("Established");
+    expect(t.localRxCarrierMask).toBe(3);
+    expect(t.peerRxCarrierMask).toBe(7);
+    expect(t.pathDecision).toBe("DirectBidirectional");
+    expect(t.bidirectionalDirect).toBe(true);
+    expect(t.halfOpenHandshakes).toBe(2);
+    expect(t.tlsStreamRotations).toBe(5);
+    expect(t.quarantineTransitionsTotal).toBe(3);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        enableSynapse: true,
+        l35Protos: ["esp", "gre", "ipip", "sctp"],
+        enableIcmpReply: true,
+        enableStunMorph: true,
+        tlsListen: "0.0.0.0:443",
+        tlsRemote: "198.51.100.10:443",
+        tlsDecoy: "127.0.0.1:8443",
+        tlsSni: "cdn.example.com",
+        quicBind: "0.0.0.0:443",
+        quicRemote: "198.51.100.10:443",
+        quicDecoy: "127.0.0.1:8443",
+      }).success,
+    ).toBe(true);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        l35Protos: ["bogus"],
+      }).success,
+    ).toBe(false);
+  });
 });

@@ -146,6 +146,14 @@ export type WypieTelemetry = {
   txPackets?: number;
   rxPackets?: number;
   carriers?: WypieCarriers;
+  synapsePhase?: string | null;
+  localRxCarrierMask?: number | null;
+  peerRxCarrierMask?: number | null;
+  pathDecision?: string | null;
+  bidirectionalDirect?: boolean | null;
+  halfOpenHandshakes?: number | null;
+  tlsStreamRotations?: number | null;
+  quarantineTransitionsTotal?: number | null;
 };
 
 export type WypieInstanceStatus = {

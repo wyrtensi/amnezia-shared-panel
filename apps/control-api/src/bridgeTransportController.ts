@@ -840,6 +840,7 @@ export class BridgeTransportController {
           .where(eq(vpnBridgeRoutes.id, ctx.route.id));
       }
 
+      const tlsEnabled = Boolean(wypieCfg.tlsListen || wypieCfg.tlsRemote);
       const commonWypieFields: Record<string, unknown> = {
         enableEsp: wypieCfg.enableEsp,
         enableTcp2: wypieCfg.enableTcp2,
@@ -852,6 +853,17 @@ export class BridgeTransportController {
         enableCanary: wypieCfg.enableCanary,
         canaryIntervalMs: wypieCfg.canaryIntervalMs,
         grantPps: wypieCfg.grantPps,
+        ...(wypieCfg.enableSynapse ? { enableSynapse: true } : {}),
+        ...(wypieCfg.l35Protos.length > 0 ? { l35Protos: wypieCfg.l35Protos } : {}),
+        ...(wypieCfg.enableIcmpReply ? { enableIcmpReply: true } : {}),
+        ...(wypieCfg.enableStunMorph ? { enableStunMorph: true } : {}),
+        ...(wypieCfg.tlsListen ? { tlsListen: wypieCfg.tlsListen } : {}),
+        ...(wypieCfg.tlsRemote ? { tlsRemote: wypieCfg.tlsRemote } : {}),
+        ...(wypieCfg.tlsDecoy ? { tlsDecoy: wypieCfg.tlsDecoy } : {}),
+        ...(tlsEnabled && wypieCfg.tlsSni ? { tlsSni: wypieCfg.tlsSni } : {}),
+        ...(wypieCfg.quicBind ? { quicBind: wypieCfg.quicBind } : {}),
+        ...(wypieCfg.quicRemote ? { quicRemote: wypieCfg.quicRemote } : {}),
+        ...(wypieCfg.quicDecoy ? { quicDecoy: wypieCfg.quicDecoy } : {}),
         ...(isWypieBidirectional
           ? {
               connectMode: wypieCfg.connectMode,

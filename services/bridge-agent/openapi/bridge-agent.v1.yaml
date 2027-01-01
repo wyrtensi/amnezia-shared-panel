@@ -341,6 +341,14 @@ components:
                   failbacksTotal: { type: integer, minimum: 0 }
                   rxPackets: { type: integer, minimum: 0 }
                   txPackets: { type: integer, minimum: 0 }
+                  synapsePhase: { type: string, nullable: true, maxLength: 64 }
+                  localRxCarrierMask: { type: integer, nullable: true, minimum: 0 }
+                  peerRxCarrierMask: { type: integer, nullable: true, minimum: 0 }
+                  pathDecision: { type: string, nullable: true, maxLength: 64 }
+                  bidirectionalDirect: { type: boolean, nullable: true }
+                  halfOpenHandshakes: { type: integer, nullable: true, minimum: 0 }
+                  tlsStreamRotations: { type: integer, nullable: true, minimum: 0 }
+                  quarantineTransitionsTotal: { type: integer, nullable: true, minimum: 0 }
         errors:
           type: array
           maxItems: 8

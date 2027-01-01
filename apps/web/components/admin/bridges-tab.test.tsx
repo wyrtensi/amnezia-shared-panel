@@ -759,6 +759,10 @@ describe("OverviewBridgesBlock", () => {
             autoFailoverDelaySec: 15,
             autoFailback: true,
             autoFailbackProbeSec: 120,
+            enableSynapse: false,
+            l35Protos: [],
+            enableIcmpReply: false,
+            enableStunMorph: false,
           },
           telemetry: {
             version: "1.0.1",

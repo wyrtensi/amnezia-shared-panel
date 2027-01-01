@@ -254,6 +254,17 @@ export type NodeTransportRequestPayload = {
   enableCanary?: boolean;
   canaryIntervalMs?: number;
   grantPps?: number;
+  enableSynapse?: boolean;
+  l35Protos?: Array<"esp" | "gre" | "l2tpv3" | "mpls" | "sit" | "ipip" | "udplite" | "sctp">;
+  enableIcmpReply?: boolean;
+  enableStunMorph?: boolean;
+  tlsListen?: string;
+  tlsRemote?: string;
+  tlsDecoy?: string;
+  tlsSni?: string;
+  quicBind?: string;
+  quicRemote?: string;
+  quicDecoy?: string;
 };
 
 export type NodeTransportStatus = {

@@ -772,4 +772,69 @@ describe("bidirectional wypie contracts", () => {
     expect(tel.failoversTotal).toBe(3);
     expect(tel.failbacksTotal).toBe(1);
   });
+
+  it("validates WyPie v1.4+ Synapse, L3.5, ICMP, STUN, and :443 carrier config and telemetry", () => {
+    const def = normalizeWypieTransportConfig({});
+    expect(def.enableSynapse).toBe(false);
+    expect(def.l35Protos).toEqual([]);
+    expect(def.enableIcmpReply).toBe(false);
+    expect(def.enableStunMorph).toBe(false);
+    expect(def.tlsListen).toBeUndefined();
+    expect(def.tlsSni).toBeUndefined();
+
+    expect(
+      wypieTransportConfigSchema.safeParse({
+        enableSynapse: true,
+        l35Protos: ["esp", "gre", "l2tpv3", "mpls", "sit", "ipip", "udplite", "sctp"],
+        enableIcmpReply: true,
+        enableStunMorph: true,
+        tlsListen: "0.0.0.0:443",
+        tlsRemote: "[2001:db8::1]:443",
+        tlsDecoy: "127.0.0.1:8443",
+        tlsSni: "cdn.example.com",
+        quicBind: "0.0.0.0:443",
+        quicRemote: "203.0.113.2:443",
+        quicDecoy: "127.0.0.1:8443",
+      }).success,
+    ).toBe(true);
+
+    expect(wypieTransportConfigSchema.safeParse({ l35Protos: ["tcp"] }).success).toBe(false);
+    expect(wypieTransportConfigSchema.safeParse({ l35Protos: ["gre", "gre"] }).success).toBe(false);
+    expect(wypieTransportConfigSchema.safeParse({ tlsListen: "not-a-sock" }).success).toBe(false);
+    expect(wypieTransportConfigSchema.safeParse({ tlsSni: "bad host!" }).success).toBe(false);
+
+    const v14Tel = bridgeRouteTelemetrySchema.parse({
+      version: "1.4.0",
+      mode: "udp_relay",
+      synapsePhase: "Established",
+      localRxCarrierMask: 5,
+      peerRxCarrierMask: 7,
+      pathDecision: "DirectBidirectional",
+      bidirectionalDirect: true,
+      halfOpenHandshakes: 1,
+      tlsStreamRotations: 4,
+      quarantineTransitionsTotal: 2,
+    });
+    expect(v14Tel.synapsePhase).toBe("Established");
+    expect(v14Tel.localRxCarrierMask).toBe(5);
+    expect(v14Tel.peerRxCarrierMask).toBe(7);
+    expect(v14Tel.pathDecision).toBe("DirectBidirectional");
+    expect(v14Tel.bidirectionalDirect).toBe(true);
+    expect(v14Tel.halfOpenHandshakes).toBe(1);
+    expect(v14Tel.tlsStreamRotations).toBe(4);
+    expect(v14Tel.quarantineTransitionsTotal).toBe(2);
+
+    const nullableTel = bridgeRouteTelemetrySchema.parse({
+      version: "1.3.0",
+      synapsePhase: null,
+      localRxCarrierMask: null,
+      peerRxCarrierMask: null,
+      pathDecision: null,
+      bidirectionalDirect: null,
+      halfOpenHandshakes: null,
+      tlsStreamRotations: null,
+      quarantineTransitionsTotal: null,
+    });
+    expect(nullableTel.synapsePhase).toBeNull();
+  });
 });

@@ -23,6 +23,11 @@ type RawCarrierWeight = {
 
 type RawPeer = {
   handshakeComplete?: unknown;
+  synapsePhase?: unknown;
+  localRxCarrierMask?: unknown;
+  peerRxCarrierMask?: unknown;
+  pathDecision?: unknown;
+  bidirectionalDirect?: unknown;
   txPackets?: unknown;
   rxPackets?: unknown;
   carriers?: {
@@ -44,6 +49,9 @@ type RawWypieMetrics = {
   citadelAlive?: unknown;
   workhorseAlive?: unknown;
   quarantinedSlots?: unknown;
+  quarantineTransitionsTotal?: unknown;
+  halfOpenHandshakes?: unknown;
+  tlsStreamRotations?: unknown;
   activeEpoch?: unknown;
   ratchetCount?: unknown;
   gf256Recoveries?: unknown;
@@ -206,6 +214,30 @@ export const parseWypieTelemetry = (raw: RawWypieMetrics): WypieTelemetry => {
     ...(nonNegInt(raw.txPackets) !== undefined ? { txPackets: nonNegInt(raw.txPackets) } : {}),
     ...(nonNegInt(raw.rxPackets) !== undefined ? { rxPackets: nonNegInt(raw.rxPackets) } : {}),
     ...(carriers ? { carriers } : {}),
+    ...(typeof firstPeer?.synapsePhase === "string" && firstPeer.synapsePhase.length <= 64
+      ? { synapsePhase: firstPeer.synapsePhase }
+      : {}),
+    ...(nonNegInt(firstPeer?.localRxCarrierMask) !== undefined
+      ? { localRxCarrierMask: nonNegInt(firstPeer?.localRxCarrierMask) }
+      : {}),
+    ...(nonNegInt(firstPeer?.peerRxCarrierMask) !== undefined
+      ? { peerRxCarrierMask: nonNegInt(firstPeer?.peerRxCarrierMask) }
+      : {}),
+    ...(typeof firstPeer?.pathDecision === "string" && firstPeer.pathDecision.length <= 64
+      ? { pathDecision: firstPeer.pathDecision }
+      : {}),
+    ...(typeof firstPeer?.bidirectionalDirect === "boolean"
+      ? { bidirectionalDirect: firstPeer.bidirectionalDirect }
+      : {}),
+    ...(nonNegInt(raw.halfOpenHandshakes) !== undefined
+      ? { halfOpenHandshakes: nonNegInt(raw.halfOpenHandshakes) }
+      : {}),
+    ...(nonNegInt(raw.tlsStreamRotations) !== undefined
+      ? { tlsStreamRotations: nonNegInt(raw.tlsStreamRotations) }
+      : {}),
+    ...(nonNegInt(raw.quarantineTransitionsTotal) !== undefined
+      ? { quarantineTransitionsTotal: nonNegInt(raw.quarantineTransitionsTotal) }
+      : {}),
   };
 };
 

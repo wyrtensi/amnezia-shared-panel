@@ -8,6 +8,7 @@ import {
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
   wypieConfigNeedsReversePort,
+  wypieTlsCarrierEnabled,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresRawTransports,
   type BridgePanelDoorMode,
@@ -156,6 +157,17 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     if (cfg.enableCanary) {
       commonArgs.push(["--canary-interval-ms", cfg.canaryIntervalMs]);
     }
+    if (cfg.l35Protos.length > 0) {
+      commonArgs.push(["--l35-protos", cfg.l35Protos.join(",")]);
+    }
+    const tlsEnabled = wypieTlsCarrierEnabled(cfg);
+    if (cfg.tlsListen) commonArgs.push(["--tls-listen", cfg.tlsListen]);
+    if (cfg.tlsRemote) commonArgs.push(["--tls-remote", cfg.tlsRemote]);
+    if (cfg.tlsDecoy) commonArgs.push(["--tls-decoy", cfg.tlsDecoy]);
+    if (tlsEnabled && cfg.tlsSni) commonArgs.push(["--tls-sni", cfg.tlsSni]);
+    if (cfg.quicBind) commonArgs.push(["--quic-bind", cfg.quicBind]);
+    if (cfg.quicRemote) commonArgs.push(["--quic-remote", cfg.quicRemote]);
+    if (cfg.quicDecoy) commonArgs.push(["--quic-decoy", cfg.quicDecoy]);
     if (wypieRepo && wypieRepo !== WYPIE_DEFAULT_REPO) {
       commonArgs.push(["--repo", wypieRepo]);
     }
@@ -165,6 +177,9 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     const commonFlags: string[] = [
       ...(cfg.enableEsp ? ["--enable-esp"] : []),
       ...(cfg.enableTcp2 ? ["--enable-tcp2"] : []),
+      ...(cfg.enableSynapse ? ["--enable-synapse"] : []),
+      ...(cfg.enableIcmpReply ? ["--enable-icmp-reply"] : []),
+      ...(cfg.enableStunMorph ? ["--enable-stun-morph"] : []),
       ...(!cfg.enableCanary ? ["--no-canary"] : []),
       ...(isBidirectional && cfg.connectMode === "auto"
         ? [cfg.autoFailback ? "--auto-failback" : "--no-auto-failback"]

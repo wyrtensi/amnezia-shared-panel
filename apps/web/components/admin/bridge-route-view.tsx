@@ -94,6 +94,14 @@ export function BridgeRouteFacts({
                   cfg?.enableTcp2
                     ? `TCP2 ${cfg.tcp2PortStart ?? 41100}-${cfg.tcp2PortEnd ?? 41131}`
                     : null,
+                  cfg?.enableSynapse ? "Synapse" : null,
+                  cfg?.l35Protos && cfg.l35Protos.length > 0
+                    ? `L3.5(${cfg.l35Protos.join(",")})`
+                    : null,
+                  cfg?.enableIcmpReply ? "ICMP" : null,
+                  cfg?.enableStunMorph ? "STUN" : null,
+                  cfg?.tlsListen || cfg?.tlsRemote ? "TLS" : null,
+                  cfg?.quicBind || cfg?.quicRemote ? "QUIC" : null,
                 ]
                   .filter(Boolean)
                   .join("+");
@@ -134,6 +142,49 @@ export function BridgeRouteFacts({
                   ) : null}
                   {route.telemetry.gf256Recoveries !== undefined ? (
                     <span>gf256={route.telemetry.gf256Recoveries}</span>
+                  ) : null}
+                  {route.telemetry.synapsePhase ? (
+                    <span>
+                      {t("bridge.wypie.synapsePhase")}: {route.telemetry.synapsePhase}
+                    </span>
+                  ) : null}
+                  {route.telemetry.localRxCarrierMask != null ||
+                  route.telemetry.peerRxCarrierMask != null ? (
+                    <span>
+                      {t("bridge.wypie.carrierMask")}:{" "}
+                      {route.telemetry.localRxCarrierMask ?? "-"}/
+                      {route.telemetry.peerRxCarrierMask ?? "-"}
+                    </span>
+                  ) : null}
+                  {route.telemetry.pathDecision ? (
+                    <span>
+                      {t("bridge.wypie.pathDecision")}: {route.telemetry.pathDecision}
+                    </span>
+                  ) : null}
+                  {route.telemetry.bidirectionalDirect != null ? (
+                    <span>
+                      {t("bridge.wypie.bidirectionalDirect")}:{" "}
+                      {route.telemetry.bidirectionalDirect ? "yes" : "no"}
+                    </span>
+                  ) : null}
+                  {route.telemetry.halfOpenHandshakes != null &&
+                  route.telemetry.halfOpenHandshakes > 0 ? (
+                    <span>
+                      {t("bridge.wypie.halfOpen")}: {route.telemetry.halfOpenHandshakes}
+                    </span>
+                  ) : null}
+                  {route.telemetry.tlsStreamRotations != null &&
+                  route.telemetry.tlsStreamRotations > 0 ? (
+                    <span>
+                      {t("bridge.wypie.tlsRotations")}: {route.telemetry.tlsStreamRotations}
+                    </span>
+                  ) : null}
+                  {route.telemetry.quarantineTransitionsTotal != null &&
+                  route.telemetry.quarantineTransitionsTotal > 0 ? (
+                    <span>
+                      {t("bridge.wypie.quarantineTransitions")}:{" "}
+                      {route.telemetry.quarantineTransitionsTotal}
+                    </span>
                   ) : null}
                   {route.telemetry.failoversTotal !== undefined &&
                   route.telemetry.failoversTotal > 0 ? (

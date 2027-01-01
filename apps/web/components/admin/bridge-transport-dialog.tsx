@@ -35,6 +35,7 @@ import {
   type BridgeRouteTransport,
   type WypieAutoDirection,
   type WypieConnectMode,
+  type WypieL35Proto,
   type WypieTransportConfig,
   type WytunnelAutoDirection,
   type WytunnelCipher,
@@ -448,6 +449,17 @@ export function BridgeTransportDialog({
     String(BRIDGE_WYPIE_DEFAULT_RATCHET_INTERVAL_SEC),
   );
   const [wpEnableCanary, setWpEnableCanary] = React.useState(true);
+  const [wpEnableSynapse, setWpEnableSynapse] = React.useState(false);
+  const [wpL35Protos, setWpL35Protos] = React.useState("");
+  const [wpEnableIcmpReply, setWpEnableIcmpReply] = React.useState(false);
+  const [wpEnableStunMorph, setWpEnableStunMorph] = React.useState(false);
+  const [wpTlsListen, setWpTlsListen] = React.useState("");
+  const [wpTlsRemote, setWpTlsRemote] = React.useState("");
+  const [wpTlsDecoy, setWpTlsDecoy] = React.useState("");
+  const [wpTlsSni, setWpTlsSni] = React.useState("");
+  const [wpQuicBind, setWpQuicBind] = React.useState("");
+  const [wpQuicRemote, setWpQuicRemote] = React.useState("");
+  const [wpQuicDecoy, setWpQuicDecoy] = React.useState("");
   const [wpCanaryIntervalMs, setWpCanaryIntervalMs] = React.useState(
     BRIDGE_WYPIE_DEFAULT_CANARY_INTERVAL_MS,
   );
@@ -509,6 +521,17 @@ export function BridgeTransportDialog({
     setWpWorkhorseSlots(String(wpCfg.workhorseSlots));
     setWpRatchetIntervalSecs(String(wpCfg.ratchetIntervalSecs));
     setWpEnableCanary(wpCfg.enableCanary);
+    setWpEnableSynapse(wpCfg.enableSynapse);
+    setWpL35Protos(wpCfg.l35Protos.join(","));
+    setWpEnableIcmpReply(wpCfg.enableIcmpReply);
+    setWpEnableStunMorph(wpCfg.enableStunMorph);
+    setWpTlsListen(wpCfg.tlsListen ?? "");
+    setWpTlsRemote(wpCfg.tlsRemote ?? "");
+    setWpTlsDecoy(wpCfg.tlsDecoy ?? "");
+    setWpTlsSni(wpCfg.tlsSni ?? "");
+    setWpQuicBind(wpCfg.quicBind ?? "");
+    setWpQuicRemote(wpCfg.quicRemote ?? "");
+    setWpQuicDecoy(wpCfg.quicDecoy ?? "");
     setWpCanaryIntervalMs(wpCfg.canaryIntervalMs);
     setWpDutyQuantumBytes(wpCfg.dutyQuantumBytes);
     setWpGrantPps(wpCfg.grantPps);
@@ -638,6 +661,24 @@ export function BridgeTransportDialog({
                 dutyQuantumBytes: wpDutyQuantumBytes,
                 ratchetIntervalSecs: parsedWpRatchet,
                 enableCanary: wpEnableCanary,
+                enableSynapse: wpEnableSynapse,
+                l35Protos: Array.from(
+                  new Set(
+                    wpL35Protos
+                      .split(",")
+                      .map((s) => s.trim().toLowerCase())
+                      .filter(Boolean),
+                  ),
+                ) as WypieL35Proto[],
+                enableIcmpReply: wpEnableIcmpReply,
+                enableStunMorph: wpEnableStunMorph,
+                tlsListen: wpTlsListen.trim() || null,
+                tlsRemote: wpTlsRemote.trim() || null,
+                tlsDecoy: wpTlsDecoy.trim() || null,
+                tlsSni: wpTlsSni.trim() || null,
+                quicBind: wpQuicBind.trim() || null,
+                quicRemote: wpQuicRemote.trim() || null,
+                quicDecoy: wpQuicDecoy.trim() || null,
                 canaryIntervalMs: wpCanaryIntervalMs,
                 grantPps: wpGrantPps,
                 nodeTargetIp: trimmedTargetIp || null,
@@ -921,6 +962,119 @@ export function BridgeTransportDialog({
                 <span>{t("bridge.wypie.enableCanary")}</span>
                 <Switch checked={wpEnableCanary} onCheckedChange={setWpEnableCanary} />
               </label>
+
+              <div className="grid gap-2 sm:grid-cols-3">
+                <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
+                  <span>{t("bridge.wypie.enableSynapse")}</span>
+                  <Switch checked={wpEnableSynapse} onCheckedChange={setWpEnableSynapse} />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
+                  <span>{t("bridge.wypie.enableIcmpReply")}</span>
+                  <Switch checked={wpEnableIcmpReply} onCheckedChange={setWpEnableIcmpReply} />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
+                  <span>{t("bridge.wypie.enableStunMorph")}</span>
+                  <Switch checked={wpEnableStunMorph} onCheckedChange={setWpEnableStunMorph} />
+                </label>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="wp-l35-protos" className="text-xs">
+                  {t("bridge.wypie.l35Protos")}
+                </Label>
+                <Input
+                  id="wp-l35-protos"
+                  className="h-8 font-mono text-xs"
+                  placeholder="esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp"
+                  value={wpL35Protos}
+                  onChange={(e) => setWpL35Protos(e.target.value)}
+                />
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="wp-tls-listen" className="text-xs">
+                    {t("bridge.wypie.tlsListen")}
+                  </Label>
+                  <Input
+                    id="wp-tls-listen"
+                    className="h-8 font-mono text-xs"
+                    placeholder="0.0.0.0:443"
+                    value={wpTlsListen}
+                    onChange={(e) => setWpTlsListen(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="wp-tls-remote" className="text-xs">
+                    {t("bridge.wypie.tlsRemote")}
+                  </Label>
+                  <Input
+                    id="wp-tls-remote"
+                    className="h-8 font-mono text-xs"
+                    placeholder="203.0.113.2:443"
+                    value={wpTlsRemote}
+                    onChange={(e) => setWpTlsRemote(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="wp-tls-decoy" className="text-xs">
+                    {t("bridge.wypie.tlsDecoy")}
+                  </Label>
+                  <Input
+                    id="wp-tls-decoy"
+                    className="h-8 font-mono text-xs"
+                    placeholder="127.0.0.1:8443"
+                    value={wpTlsDecoy}
+                    onChange={(e) => setWpTlsDecoy(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="wp-tls-sni" className="text-xs">
+                    {t("bridge.wypie.tlsSni")}
+                  </Label>
+                  <Input
+                    id="wp-tls-sni"
+                    className="h-8 font-mono text-xs"
+                    placeholder="cdn.example.com"
+                    value={wpTlsSni}
+                    onChange={(e) => setWpTlsSni(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="wp-quic-bind" className="text-xs">
+                    {t("bridge.wypie.quicBind")}
+                  </Label>
+                  <Input
+                    id="wp-quic-bind"
+                    className="h-8 font-mono text-xs"
+                    placeholder="0.0.0.0:443"
+                    value={wpQuicBind}
+                    onChange={(e) => setWpQuicBind(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="wp-quic-remote" className="text-xs">
+                    {t("bridge.wypie.quicRemote")}
+                  </Label>
+                  <Input
+                    id="wp-quic-remote"
+                    className="h-8 font-mono text-xs"
+                    placeholder="203.0.113.2:443"
+                    value={wpQuicRemote}
+                    onChange={(e) => setWpQuicRemote(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <Label htmlFor="wp-quic-decoy" className="text-xs">
+                    {t("bridge.wypie.quicDecoy")}
+                  </Label>
+                  <Input
+                    id="wp-quic-decoy"
+                    className="h-8 font-mono text-xs"
+                    placeholder="127.0.0.1:8443"
+                    value={wpQuicDecoy}
+                    onChange={(e) => setWpQuicDecoy(e.target.value)}
+                  />
+                </div>
+              </div>
 
               <div className="space-y-2">
                 <Label className="text-xs">{t("bridge.wypie.connectMode")}</Label>

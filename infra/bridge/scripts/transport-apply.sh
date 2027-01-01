@@ -63,6 +63,35 @@ is_port() {
   [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
+is_socket_addr() {
+  local val="$1" host port
+  if [[ "$val" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
+    host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}"
+    [[ "$host" == *:* ]] && is_port "$port"
+    return $?
+  elif [[ "$val" =~ ^([0-9.]+):([0-9]+)$ ]]; then
+    host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}"
+    is_ipv4 "$host" && is_port "$port"
+    return $?
+  fi
+  return 1
+}
+
+validate_l35_protos() {
+  local csv="$1" raw_p p
+  [ -n "$csv" ] || return 0
+  IFS=',' read -ra _items <<<"$csv"
+  for raw_p in "${_items[@]}"; do
+    p="$(printf '%s' "$raw_p" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    [ -n "$p" ] || continue
+    case "$p" in
+      esp|gre|l2tpv3|mpls|sit|ipip|udplite|sctp) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
+
 mkdir -p "$LOCK_DIR" "$RESULTS_DIR"
 chmod 0700 "$LOCK_DIR"
 if [ ! -f "${RESULTS_DIR}/.applier-ready" ]; then
@@ -372,6 +401,17 @@ for req in "${REQUESTS_DIR}"/*.json; do
       AUTO_FAILOVER_DELAY="$(json_num autoFailoverDelaySec)"
       AUTO_FAILBACK="$(json_bool autoFailback)"
       AUTO_FAILBACK_PROBE="$(json_num autoFailbackProbeSec)"
+      ENABLE_SYNAPSE="$(json_bool enableSynapse)"
+      L35_PROTOS="$(json_str_array l35Protos)"
+      ENABLE_ICMP_REPLY="$(json_bool enableIcmpReply)"
+      ENABLE_STUN_MORPH="$(json_bool enableStunMorph)"
+      TLS_LISTEN="$(json_str tlsListen)"
+      TLS_REMOTE="$(json_str tlsRemote)"
+      TLS_DECOY="$(json_str tlsDecoy)"
+      TLS_SNI="$(json_str tlsSni)"
+      QUIC_BIND="$(json_str quicBind)"
+      QUIC_REMOTE="$(json_str quicRemote)"
+      QUIC_DECOY="$(json_str quicDecoy)"
       VERSION="$(json_str version)"
       REPO="$(json_str repo)"
       if [[ ! "$ROUTE_ID" =~ $UUID_RE ]] || ! is_port "$REMOTE_PORT" || ! is_ipv4 "$NODE_IP" || ! is_port "$TRANSPORT_PORT"; then
@@ -391,6 +431,30 @@ for req in "${REQUESTS_DIR}"/*.json; do
         RC=2
       elif [ -n "$AUTO_PREFERRED" ] && [ "$AUTO_PREFERRED" != "forward" ] && [ "$AUTO_PREFERRED" != "reverse" ]; then
         OUT_MSG="invalid autoPreferredDirection"
+        RC=2
+      elif [ -n "$L35_PROTOS" ] && ! validate_l35_protos "$L35_PROTOS"; then
+        OUT_MSG="invalid l35Protos"
+        RC=2
+      elif [ -n "$TLS_LISTEN" ] && ! is_socket_addr "$TLS_LISTEN"; then
+        OUT_MSG="invalid tlsListen"
+        RC=2
+      elif [ -n "$TLS_REMOTE" ] && ! is_socket_addr "$TLS_REMOTE"; then
+        OUT_MSG="invalid tlsRemote"
+        RC=2
+      elif [ -n "$TLS_DECOY" ] && ! is_socket_addr "$TLS_DECOY"; then
+        OUT_MSG="invalid tlsDecoy"
+        RC=2
+      elif [ -n "$TLS_SNI" ] && { [ "${#TLS_SNI}" -gt 253 ] || [[ ! "$TLS_SNI" =~ $SNI_RE ]]; }; then
+        OUT_MSG="invalid tlsSni"
+        RC=2
+      elif [ -n "$QUIC_BIND" ] && ! is_socket_addr "$QUIC_BIND"; then
+        OUT_MSG="invalid quicBind"
+        RC=2
+      elif [ -n "$QUIC_REMOTE" ] && ! is_socket_addr "$QUIC_REMOTE"; then
+        OUT_MSG="invalid quicRemote"
+        RC=2
+      elif [ -n "$QUIC_DECOY" ] && ! is_socket_addr "$QUIC_DECOY"; then
+        OUT_MSG="invalid quicDecoy"
         RC=2
       else
         PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
@@ -430,6 +494,19 @@ for req in "${REQUESTS_DIR}"/*.json; do
             fi
             [ -n "$AUTO_FAILBACK_PROBE" ] && cmd+=(--auto-failback-probe "$AUTO_FAILBACK_PROBE")
           fi
+          [ "$ENABLE_SYNAPSE" = "true" ] && cmd+=(--enable-synapse)
+          [ -n "$L35_PROTOS" ] && cmd+=(--l35-protos "$L35_PROTOS")
+          [ "$ENABLE_ICMP_REPLY" = "true" ] && cmd+=(--enable-icmp-reply)
+          [ "$ENABLE_STUN_MORPH" = "true" ] && cmd+=(--enable-stun-morph)
+          [ -n "$TLS_LISTEN" ] && cmd+=(--tls-listen "$TLS_LISTEN")
+          [ -n "$TLS_REMOTE" ] && cmd+=(--tls-remote "$TLS_REMOTE")
+          [ -n "$TLS_DECOY" ] && cmd+=(--tls-decoy "$TLS_DECOY")
+          if [ -n "$TLS_SNI" ] && { [ -n "$TLS_LISTEN" ] || [ -n "$TLS_REMOTE" ]; }; then
+            cmd+=(--tls-sni "$TLS_SNI")
+          fi
+          [ -n "$QUIC_BIND" ] && cmd+=(--quic-bind "$QUIC_BIND")
+          [ -n "$QUIC_REMOTE" ] && cmd+=(--quic-remote "$QUIC_REMOTE")
+          [ -n "$QUIC_DECOY" ] && cmd+=(--quic-decoy "$QUIC_DECOY")
           [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
           [ -n "$REPO" ] && cmd+=(--repo "$REPO")
           OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?

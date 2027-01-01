@@ -500,3 +500,59 @@ echo "203.0.113.10 via 192.0.2.1 dev eth0 src 192.0.2.10"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("install-wypie-node supports v1.4+ Synapse, L3.5 (esp->enable-esp), ICMP, STUN, and :443 flags", () => {
+  const res = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--enable-synapse",
+    "--l35-protos", "esp,gre,ipip,sctp",
+    "--enable-icmp-reply",
+    "--enable-stun-morph",
+    "--tls-listen", "0.0.0.0:443",
+    "--tls-decoy", "127.0.0.1:8443",
+    "--tls-sni", "cdn.example.com",
+    "--quic-bind", "0.0.0.0:443",
+    "--quic-decoy", "127.0.0.1:8443",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /enable_esp\s+=\s+true/);
+  assert.match(res.stdout, /enable_synapse\s+=\s+true/);
+  assert.match(res.stdout, /l35_protos\s+=\s+gre,ipip,sctp/);
+  assert.match(res.stdout, /--enable-synapse/);
+  assert.match(res.stdout, /--l35-protos gre,ipip,sctp/);
+  assert.match(res.stdout, /--enable-icmp-reply/);
+  assert.match(res.stdout, /--enable-stun-morph/);
+  assert.match(res.stdout, /--tls-listen 0\.0\.0\.0:443/);
+  assert.match(res.stdout, /--tls-decoy 127\.0\.0\.1:8443/);
+  assert.match(res.stdout, /--tls-sni cdn\.example\.com/);
+  assert.match(res.stdout, /--quic-bind 0\.0\.0\.0:443/);
+  assert.match(res.stdout, /--quic-decoy 127\.0\.0\.1:8443/);
+  assert.doesNotMatch(res.stdout, /--l35-protos esp/);
+
+  const badProto = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--l35-protos", "gre,invalid",
+    "--dry-run",
+  ]);
+  assert.equal(badProto.status, 2);
+
+  const badSni = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--tls-sni", "bad host!",
+    "--dry-run",
+  ]);
+  assert.equal(badSni.status, 2);
+
+  const scriptText = readFileSync(SCRIPT, "utf8");
+  assert.match(scriptText, /l35_proto_num\(\)/);
+  assert.match(scriptText, /--icmp-type echo-reply -j ACCEPT/);
+  assert.match(scriptText, /L35_PROTOS=\$\{L35_ENV\}/);
+});
