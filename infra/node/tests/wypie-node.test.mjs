@@ -555,4 +555,16 @@ test("install-wypie-node supports v1.4+ Synapse, L3.5 (esp->enable-esp), ICMP, S
   assert.match(scriptText, /l35_proto_num\(\)/);
   assert.match(scriptText, /--icmp-type echo-reply -j ACCEPT/);
   assert.match(scriptText, /L35_PROTOS=\$\{L35_ENV\}/);
+
+  const tcp2SitRes = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--enable-tcp2",
+    "--l35-protos", "sit",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(tcp2SitRes.status, 0, tcp2SitRes.stderr);
+  assert.match(tcp2SitRes.stdout, /--mtu 1340/);
 });

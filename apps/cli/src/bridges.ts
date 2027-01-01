@@ -941,23 +941,28 @@ function parseWytunnelOptions(args: string[], usage: string): {
   }
   const rawL35Protos = flagOf(args, "l35-protos");
   if (rawL35Protos !== undefined) {
-    const allowed = new Set(["esp", "gre", "l2tpv3", "mpls", "sit", "ipip", "udplite", "sctp"]);
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const part of rawL35Protos.split(",")) {
-      const p = part.trim().toLowerCase();
-      if (!p) continue;
-      if (!allowed.has(p)) {
-        throw new Error(
-          `--l35-protos entry "${part}" invalid (allowed: esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp)\n${usage}`,
-        );
+    const lowered = rawL35Protos.trim().toLowerCase();
+    if (lowered === "none" || lowered === "off" || lowered === "clear" || lowered === "") {
+      wypieCfg.l35Protos = [];
+    } else {
+      const allowed = new Set(["esp", "gre", "l2tpv3", "mpls", "sit", "ipip", "udplite", "sctp"]);
+      const seen = new Set<string>();
+      const list: string[] = [];
+      for (const part of rawL35Protos.split(",")) {
+        const p = part.trim().toLowerCase();
+        if (!p) continue;
+        if (!allowed.has(p)) {
+          throw new Error(
+            `--l35-protos entry "${part}" invalid (allowed: esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp)\n${usage}`,
+          );
+        }
+        if (!seen.has(p)) {
+          seen.add(p);
+          list.push(p);
+        }
       }
-      if (!seen.has(p)) {
-        seen.add(p);
-        list.push(p);
-      }
+      wypieCfg.l35Protos = list;
     }
-    wypieCfg.l35Protos = list;
   }
   const rawEnableIcmpReply = flagOf(args, "enable-icmp-reply");
   if (rawEnableIcmpReply !== undefined) {
@@ -967,20 +972,25 @@ function parseWytunnelOptions(args: string[], usage: string): {
   if (rawEnableStunMorph !== undefined) {
     wypieCfg.enableStunMorph = parseOnOffFlag(rawEnableStunMorph, "enable-stun-morph", usage);
   }
-  const rawTlsListen = flagOf(args, "tls-listen");
-  if (rawTlsListen !== undefined) wypieCfg.tlsListen = rawTlsListen.trim() || null;
-  const rawTlsRemote = flagOf(args, "tls-remote");
-  if (rawTlsRemote !== undefined) wypieCfg.tlsRemote = rawTlsRemote.trim() || null;
-  const rawTlsDecoy = flagOf(args, "tls-decoy");
-  if (rawTlsDecoy !== undefined) wypieCfg.tlsDecoy = rawTlsDecoy.trim() || null;
-  const rawTlsSni = flagOf(args, "tls-sni");
-  if (rawTlsSni !== undefined) wypieCfg.tlsSni = rawTlsSni.trim() || null;
-  const rawQuicBind = flagOf(args, "quic-bind");
-  if (rawQuicBind !== undefined) wypieCfg.quicBind = rawQuicBind.trim() || null;
-  const rawQuicRemote = flagOf(args, "quic-remote");
-  if (rawQuicRemote !== undefined) wypieCfg.quicRemote = rawQuicRemote.trim() || null;
-  const rawQuicDecoy = flagOf(args, "quic-decoy");
-  if (rawQuicDecoy !== undefined) wypieCfg.quicDecoy = rawQuicDecoy.trim() || null;
+  const clearableOpt = (raw: string | undefined): string | null | undefined => {
+    if (raw === undefined) return undefined;
+    const t = raw.trim();
+    return t === "" || t.toLowerCase() === "none" || t.toLowerCase() === "clear" ? null : t;
+  };
+  const tlsListenVal = clearableOpt(flagOf(args, "tls-listen"));
+  if (tlsListenVal !== undefined) wypieCfg.tlsListen = tlsListenVal;
+  const tlsRemoteVal = clearableOpt(flagOf(args, "tls-remote"));
+  if (tlsRemoteVal !== undefined) wypieCfg.tlsRemote = tlsRemoteVal;
+  const tlsDecoyVal = clearableOpt(flagOf(args, "tls-decoy"));
+  if (tlsDecoyVal !== undefined) wypieCfg.tlsDecoy = tlsDecoyVal;
+  const tlsSniVal = clearableOpt(flagOf(args, "tls-sni"));
+  if (tlsSniVal !== undefined) wypieCfg.tlsSni = tlsSniVal;
+  const quicBindVal = clearableOpt(flagOf(args, "quic-bind"));
+  if (quicBindVal !== undefined) wypieCfg.quicBind = quicBindVal;
+  const quicRemoteVal = clearableOpt(flagOf(args, "quic-remote"));
+  if (quicRemoteVal !== undefined) wypieCfg.quicRemote = quicRemoteVal;
+  const quicDecoyVal = clearableOpt(flagOf(args, "quic-decoy"));
+  if (quicDecoyVal !== undefined) wypieCfg.quicDecoy = quicDecoyVal;
   const tcp2PortStart = intFlag(args, "tcp2-port-start");
   if (tcp2PortStart !== undefined) wypieCfg.tcp2PortStart = tcp2PortStart;
   const tcp2PortEnd = intFlag(args, "tcp2-port-end");

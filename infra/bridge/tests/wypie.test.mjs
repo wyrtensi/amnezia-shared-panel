@@ -591,4 +591,16 @@ test("install-wypie-bridge supports v1.4+ Synapse, L3.5 (esp->enable-esp), ICMP,
   assert.match(scriptText, /l35_proto_num\(\)/);
   assert.match(scriptText, /--icmp-type echo-reply -j ACCEPT/);
   assert.match(scriptText, /L35_PROTOS=\$\{L35_ENV\}/);
+
+  const sitRes = run([
+    "--route-id", ROUTE_ID,
+    "--node-ip", "198.51.100.10",
+    "--remote-port", "41004",
+    "--transport-port", "15104",
+    "--l35-protos", "sit",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(sitRes.status, 0, sitRes.stderr);
+  assert.match(sitRes.stdout, /--mtu 1340/);
 });

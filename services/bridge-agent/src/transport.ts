@@ -58,7 +58,7 @@ const isValidSocketAddr = (value: string): boolean => {
   const v6 = /^\[([0-9A-Fa-f:]+)\]:([1-9]\d{0,4})$/.exec(value);
   if (v6) {
     const port = Number(v6[2]);
-    return v6[1]!.includes(":") && port >= 1 && port <= 65_535;
+    return isIP(v6[1]!) === 6 && port >= 1 && port <= 65_535;
   }
   return false;
 };
@@ -285,6 +285,13 @@ export const applyWypieSchema = z
         code: "custom",
         path: ["tcp2PortEnd"],
         message: "tcp2PortEnd must be >= tcp2PortStart",
+      });
+    }
+    if (v.l35Protos && new Set(v.l35Protos).size !== v.l35Protos.length) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["l35Protos"],
+        message: "l35Protos must not contain duplicate entries",
       });
     }
   });

@@ -235,7 +235,7 @@ describe("wypie status reader & transport schema", () => {
       quarantineTransitionsTotal: 3,
       peers: [
         {
-          synapsePhase: "Established",
+          synapsePhase: "VerifiedOnline",
           localRxCarrierMask: 3,
           peerRxCarrierMask: 7,
           pathDecision: "DirectBidirectional",
@@ -243,7 +243,7 @@ describe("wypie status reader & transport schema", () => {
         },
       ],
     });
-    expect(t.synapsePhase).toBe("Established");
+    expect(t.synapsePhase).toBe("VerifiedOnline");
     expect(t.localRxCarrierMask).toBe(3);
     expect(t.peerRxCarrierMask).toBe(7);
     expect(t.pathDecision).toBe("DirectBidirectional");
@@ -285,6 +285,32 @@ describe("wypie status reader & transport schema", () => {
         transportPort: 15104,
         psk: "a".repeat(64),
         l35Protos: ["bogus"],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        l35Protos: ["gre", "gre"],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        tlsListen: "[:::]:443",
       }).success,
     ).toBe(false);
   });

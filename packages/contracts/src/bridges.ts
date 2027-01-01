@@ -87,6 +87,7 @@ export const WYPIE_FALLBACK_TAG = "v1.0.1";
 export const WYPIE_CAPABILITY = "wypie.v1";
 export const WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 export const WYPIE_BIDIRECTIONAL_MIN_VERSION = "1.3.0";
+export const WYPIE_V14_MIN_VERSION = "1.4.0";
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START = 41100;
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END = 41131;
 export const BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS = 4;
@@ -140,7 +141,13 @@ const isValidWypieSocketAddr = (value: string): boolean => {
   const v6 = WYPIE_SOCKET_ADDR_V6_RE.exec(value);
   if (v6) {
     const port = Number(v6[2]);
-    return v6[1]!.includes(":") && port >= 1 && port <= 65_535;
+    if (!(port >= 1 && port <= 65_535)) return false;
+    try {
+      const parsed = new URL(`http://[${v6[1]!}]/`);
+      return parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]");
+    } catch {
+      return false;
+    }
   }
   return false;
 };
@@ -371,6 +378,30 @@ export const wypieConfigNeedsReversePort = (
 export const wypieTlsCarrierEnabled = (
   cfg: Pick<WypieTransportConfig, "tlsListen" | "tlsRemote">,
 ): boolean => Boolean(cfg.tlsListen || cfg.tlsRemote);
+
+export const wypieQuicCarrierEnabled = (
+  cfg: Pick<WypieTransportConfig, "quicBind" | "quicRemote">,
+): boolean => Boolean(cfg.quicBind || cfg.quicRemote);
+
+export const wypieConfigHasV14Features = (
+  cfg: Pick<
+    WypieTransportConfig,
+    | "enableSynapse"
+    | "l35Protos"
+    | "enableIcmpReply"
+    | "enableStunMorph"
+    | "tlsListen"
+    | "tlsRemote"
+    | "quicBind"
+    | "quicRemote"
+  >,
+): boolean =>
+  cfg.enableSynapse ||
+  cfg.l35Protos.length > 0 ||
+  cfg.enableIcmpReply ||
+  cfg.enableStunMorph ||
+  wypieTlsCarrierEnabled(cfg) ||
+  wypieQuicCarrierEnabled(cfg);
 
 export const normalizeWypieTransportConfig = (input: unknown): WypieTransportConfig => {
   const parsed = wypieTransportConfigSchema.safeParse(input ?? {});

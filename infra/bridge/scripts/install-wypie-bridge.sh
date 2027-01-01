@@ -419,6 +419,41 @@ else
   [ -n "$QUIC_BIND" ] && EXTRA_ARGS="${EXTRA_ARGS} --quic-bind ${QUIC_BIND}"
   [ -n "$QUIC_REMOTE" ] && EXTRA_ARGS="${EXTRA_ARGS} --quic-remote ${QUIC_REMOTE}"
   [ -n "$QUIC_DECOY" ] && EXTRA_ARGS="${EXTRA_ARGS} --quic-decoy ${QUIC_DECOY}"
+  # Compute PMTU-1500 safe inner MTU matching WyPie's startup guard (bridge full_l3_overhead=57).
+  _l35_extra=0
+  if [ -n "$L35_PROTOS_FILTERED" ]; then
+    IFS=',' read -ra _mtu_protos <<<"$L35_PROTOS_FILTERED"
+    for _mp in "${_mtu_protos[@]}"; do
+      case "$_mp" in
+        sit) _e=40 ;;
+        sctp) _e=31 ;;
+        ipip) _e=20 ;;
+        udplite) _e=8 ;;
+        gre|l2tpv3|mpls) _e=4 ;;
+        *) _e=0 ;;
+      esac
+      [ "$_e" -gt "$_l35_extra" ] && _l35_extra="$_e"
+    done
+  fi
+  _quic_extra=0
+  if [ -n "$QUIC_BIND" ] || [ -n "$QUIC_REMOTE" ]; then _quic_extra=11; fi
+  _extra_oh="$_l35_extra"
+  [ "$_quic_extra" -gt "$_extra_oh" ] && _extra_oh="$_quic_extra"
+  _any_v6=0
+  for _sa in "$TLS_LISTEN" "$TLS_REMOTE" "$QUIC_BIND" "$QUIC_REMOTE"; do
+    [[ "$_sa" == \[* ]] && _any_v6=1
+  done
+  if [ "$ENABLE_TCP2" = "true" ] && [ "$_any_v6" -eq 0 ]; then
+    _outer_budget=1448
+  elif [ "$_any_v6" -eq 1 ]; then
+    _outer_budget=1452
+  else
+    _outer_budget=1472
+  fi
+  _max_safe_mtu=$((_outer_budget - _extra_oh - 57))
+  if [ "$_max_safe_mtu" -lt 1380 ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --mtu 1340"
+  fi
   L35_ENV="${L35_PROTOS_FILTERED:--}"
 
   if [ "$DRY_RUN" -eq 1 ]; then

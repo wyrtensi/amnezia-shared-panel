@@ -801,12 +801,13 @@ describe("bidirectional wypie contracts", () => {
     expect(wypieTransportConfigSchema.safeParse({ l35Protos: ["tcp"] }).success).toBe(false);
     expect(wypieTransportConfigSchema.safeParse({ l35Protos: ["gre", "gre"] }).success).toBe(false);
     expect(wypieTransportConfigSchema.safeParse({ tlsListen: "not-a-sock" }).success).toBe(false);
+    expect(wypieTransportConfigSchema.safeParse({ tlsListen: "[:::]:443" }).success).toBe(false);
     expect(wypieTransportConfigSchema.safeParse({ tlsSni: "bad host!" }).success).toBe(false);
 
     const v14Tel = bridgeRouteTelemetrySchema.parse({
       version: "1.4.0",
       mode: "udp_relay",
-      synapsePhase: "Established",
+      synapsePhase: "VerifiedOnline",
       localRxCarrierMask: 5,
       peerRxCarrierMask: 7,
       pathDecision: "DirectBidirectional",
@@ -815,7 +816,7 @@ describe("bidirectional wypie contracts", () => {
       tlsStreamRotations: 4,
       quarantineTransitionsTotal: 2,
     });
-    expect(v14Tel.synapsePhase).toBe("Established");
+    expect(v14Tel.synapsePhase).toBe("VerifiedOnline");
     expect(v14Tel.localRxCarrierMask).toBe(5);
     expect(v14Tel.peerRxCarrierMask).toBe(7);
     expect(v14Tel.pathDecision).toBe("DirectBidirectional");

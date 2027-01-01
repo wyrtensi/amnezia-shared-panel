@@ -190,6 +190,17 @@ components:
         autoFailoverDelaySec: { type: integer, minimum: 5, maximum: 300 }
         autoFailback: { type: boolean }
         autoFailbackProbeSec: { type: integer, minimum: 30, maximum: 3600 }
+        enableSynapse: { type: boolean }
+        l35Protos: { type: array, maxItems: 8, items: { type: string, enum: [esp, gre, l2tpv3, mpls, sit, ipip, udplite, sctp] } }
+        enableIcmpReply: { type: boolean }
+        enableStunMorph: { type: boolean }
+        tlsListen: { type: string, minLength: 3, maxLength: 64 }
+        tlsRemote: { type: string, minLength: 3, maxLength: 64 }
+        tlsDecoy: { type: string, minLength: 3, maxLength: 64 }
+        tlsSni: { type: string, minLength: 1, maxLength: 253 }
+        quicBind: { type: string, minLength: 3, maxLength: 64 }
+        quicRemote: { type: string, minLength: 3, maxLength: 64 }
+        quicDecoy: { type: string, minLength: 3, maxLength: 64 }
     TransportStatus:
       type: object
       required: [operationId, state]

@@ -56,7 +56,7 @@ const isSocketAddr = (value: string | undefined): value is string => {
   const v6 = /^\[([0-9A-Fa-f:]+)\]:([1-9]\d{0,4})$/.exec(value);
   if (v6) {
     const port = Number(v6[2]);
-    return v6[1].includes(":") && port >= 1 && port <= 65_535;
+    return isIP(v6[1]) === 6 && port >= 1 && port <= 65_535;
   }
   return false;
 };

@@ -8,6 +8,7 @@ import {
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
   wypieConfigNeedsReversePort,
+  wypieQuicCarrierEnabled,
   wypieTlsCarrierEnabled,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresRawTransports,
@@ -161,13 +162,21 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       commonArgs.push(["--l35-protos", cfg.l35Protos.join(",")]);
     }
     const tlsEnabled = wypieTlsCarrierEnabled(cfg);
-    if (cfg.tlsListen) commonArgs.push(["--tls-listen", cfg.tlsListen]);
-    if (cfg.tlsRemote) commonArgs.push(["--tls-remote", cfg.tlsRemote]);
-    if (cfg.tlsDecoy) commonArgs.push(["--tls-decoy", cfg.tlsDecoy]);
+    const quicEnabled = wypieQuicCarrierEnabled(cfg);
+    const isReverseMode = cfg.connectMode === "reverse";
     if (tlsEnabled && cfg.tlsSni) commonArgs.push(["--tls-sni", cfg.tlsSni]);
-    if (cfg.quicBind) commonArgs.push(["--quic-bind", cfg.quicBind]);
-    if (cfg.quicRemote) commonArgs.push(["--quic-remote", cfg.quicRemote]);
-    if (cfg.quicDecoy) commonArgs.push(["--quic-decoy", cfg.quicDecoy]);
+    const listenerCarrierArgs: Array<[string, string | number]> = [
+      ...(tlsEnabled && cfg.tlsListen ? ([["--tls-listen", cfg.tlsListen]] as Array<[string, string]>) : []),
+      ...(tlsEnabled && cfg.tlsDecoy ? ([["--tls-decoy", cfg.tlsDecoy]] as Array<[string, string]>) : []),
+      ...(quicEnabled && cfg.quicBind ? ([["--quic-bind", cfg.quicBind]] as Array<[string, string]>) : []),
+      ...(quicEnabled && cfg.quicDecoy ? ([["--quic-decoy", cfg.quicDecoy]] as Array<[string, string]>) : []),
+    ];
+    const dialerCarrierArgs: Array<[string, string | number]> = [
+      ...(tlsEnabled && cfg.tlsRemote ? ([["--tls-remote", cfg.tlsRemote]] as Array<[string, string]>) : []),
+      ...(quicEnabled && cfg.quicRemote ? ([["--quic-remote", cfg.quicRemote]] as Array<[string, string]>) : []),
+    ];
+    const nodeCarrierArgs = isReverseMode ? dialerCarrierArgs : listenerCarrierArgs;
+    const bridgeCarrierArgs = isReverseMode ? listenerCarrierArgs : dialerCarrierArgs;
     if (wypieRepo && wypieRepo !== WYPIE_DEFAULT_REPO) {
       commonArgs.push(["--repo", wypieRepo]);
     }
@@ -194,6 +203,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
         ? ([["--bind-ip", cfg.nodeTargetIp.trim()]] as Array<[string, string]>)
         : []),
       ...commonArgs,
+      ...nodeCarrierArgs,
     ];
     const bridgeArgs: Array<[string, string | number]> = [
       ["--route-id", route.id],
@@ -202,6 +212,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--bridge-ip", route.bridgePublicIpv4],
       ["--psk-file", `/etc/amnezia-bridge/wypie/${route.id}.psk`],
       ...commonArgs,
+      ...bridgeCarrierArgs,
     ];
     const bridgeFlags: string[] = [
       ...commonFlags,
