@@ -87,6 +87,7 @@ export const WYPIE_FALLBACK_TAG = "v1.0.1";
 export const WYPIE_CAPABILITY = "wypie.v1";
 export const WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 export const WYPIE_BIDIRECTIONAL_MIN_VERSION = "1.3.0";
+export const WYPIE_V14_CAPABILITY = "wypie.synapse.v1" as const;
 export const WYPIE_V14_MIN_VERSION = "1.4.0";
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START = 41100;
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END = 41131;
@@ -362,6 +363,36 @@ export const wypieTransportConfigSchema = wypieTransportConfigBaseSchema.superRe
         code: "custom",
         path: ["l35Protos"],
         message: "l35Protos must not contain duplicate entries",
+      });
+    }
+    const tlsEnabled = Boolean(value.tlsListen || value.tlsRemote);
+    const quicEnabled = Boolean(value.quicBind || value.quicRemote);
+    if (Boolean(value.tlsListen) !== Boolean(value.tlsRemote)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.tlsListen ? "tlsRemote" : "tlsListen"],
+        message: "TLS carrier requires both tlsListen and tlsRemote endpoints",
+      });
+    }
+    if (Boolean(value.quicBind) !== Boolean(value.quicRemote)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.quicBind ? "quicRemote" : "quicBind"],
+        message: "QUIC carrier requires both quicBind and quicRemote endpoints",
+      });
+    }
+    const hasV14Carriers =
+      value.l35Protos.length > 0 ||
+      value.enableIcmpReply ||
+      value.enableStunMorph ||
+      tlsEnabled ||
+      quicEnabled;
+    if (hasV14Carriers && !value.enableSynapse) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["enableSynapse"],
+        message:
+          "enableSynapse must be true when v1.4+ carriers (l35Protos, enableIcmpReply, enableStunMorph, TLS, or QUIC) are configured",
       });
     }
   },
@@ -869,6 +900,13 @@ export const bridgeRouteTelemetrySchema = z.object({
   halfOpenHandshakes: z.int().nonnegative().nullable().optional(),
   tlsStreamRotations: z.int().nonnegative().nullable().optional(),
   quarantineTransitionsTotal: z.int().nonnegative().nullable().optional(),
+  activeUplinkCarrier: z.string().max(64).nullable().optional(),
+  activeDownlinkCarrier: z.string().max(64).nullable().optional(),
+  aliveCarriersMask: z.int().nonnegative().nullable().optional(),
+  carrierSwitchesTotal: z.int().nonnegative().nullable().optional(),
+  lastSwitchReason: z.string().max(128).nullable().optional(),
+  antiFlapCooldownMs: z.int().nonnegative().nullable().optional(),
+  zeroHeaderFallbackActive: z.boolean().nullable().optional(),
   connectMode: wytunnelConnectModeSchema.optional(),
   activeDirection: wytunnelActiveDirectionSchema.optional(),
   ebpfMode: z.enum(["nic", "userspace_fallback"]).optional(),

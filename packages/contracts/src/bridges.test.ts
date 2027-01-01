@@ -30,11 +30,16 @@ import {
   updateBridgeRequestSchema,
   updateBridgeRouteTransportRequestSchema,
   updateNodeRequestSchema,
+  DEFAULT_WYPIE_TRANSPORT_CONFIG,
   WYPIE_BIDIRECTIONAL_CAPABILITY,
   WYPIE_BIDIRECTIONAL_MIN_VERSION,
+  WYPIE_V14_CAPABILITY,
+  WYPIE_V14_MIN_VERSION,
   WYTUNNEL_DEFAULT_REPO,
   normalizeWypieTransportConfig,
   wypieConfigNeedsReversePort,
+  wypieQuicCarrierEnabled,
+  wypieTlsCarrierEnabled,
   wypieTransportConfigSchema,
   wytunnelReleaseSchema,
   wytunnelTransportConfigSchema,
@@ -774,6 +779,12 @@ describe("bidirectional wypie contracts", () => {
   });
 
   it("validates WyPie v1.4+ Synapse, L3.5, ICMP, STUN, and :443 carrier config and telemetry", () => {
+    expect(WYPIE_V14_CAPABILITY).toBe("wypie.synapse.v1");
+    expect(WYPIE_V14_MIN_VERSION).toBe("1.4.0");
+    // Defaults stay non-443-first.
+    expect(wypieTlsCarrierEnabled(DEFAULT_WYPIE_TRANSPORT_CONFIG)).toBe(false);
+    expect(wypieQuicCarrierEnabled(DEFAULT_WYPIE_TRANSPORT_CONFIG)).toBe(false);
+
     const def = normalizeWypieTransportConfig({});
     expect(def.enableSynapse).toBe(false);
     expect(def.l35Protos).toEqual([]);
@@ -798,11 +809,60 @@ describe("bidirectional wypie contracts", () => {
       }).success,
     ).toBe(true);
 
-    expect(wypieTransportConfigSchema.safeParse({ l35Protos: ["tcp"] }).success).toBe(false);
-    expect(wypieTransportConfigSchema.safeParse({ l35Protos: ["gre", "gre"] }).success).toBe(false);
-    expect(wypieTransportConfigSchema.safeParse({ tlsListen: "not-a-sock" }).success).toBe(false);
-    expect(wypieTransportConfigSchema.safeParse({ tlsListen: "[:::]:443" }).success).toBe(false);
-    expect(wypieTransportConfigSchema.safeParse({ tlsSni: "bad host!" }).success).toBe(false);
+    // Reject v1.4+ carriers when enableSynapse is false (prevents handshake deadlock).
+    for (const cfg of [
+      { enableSynapse: false, l35Protos: ["gre"] },
+      { enableSynapse: false, enableIcmpReply: true },
+      { enableSynapse: false, enableStunMorph: true },
+      { enableSynapse: false, tlsListen: "0.0.0.0:443", tlsRemote: "203.0.113.2:443" },
+      { enableSynapse: false, quicBind: "0.0.0.0:443", quicRemote: "203.0.113.2:443" },
+    ]) {
+      const parsed = wypieTransportConfigSchema.safeParse(cfg);
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues.some((i) => i.path.includes("enableSynapse"))).toBe(true);
+      }
+    }
+
+    // Reject half-configured TLS/QUIC endpoint pairs.
+    const tlsListenOnly = wypieTransportConfigSchema.safeParse({
+      enableSynapse: true,
+      tlsListen: "0.0.0.0:443",
+    });
+    expect(tlsListenOnly.success).toBe(false);
+    if (!tlsListenOnly.success) {
+      expect(tlsListenOnly.error.issues.some((i) => i.path.includes("tlsRemote"))).toBe(true);
+    }
+    const tlsRemoteOnly = wypieTransportConfigSchema.safeParse({
+      enableSynapse: true,
+      tlsRemote: "203.0.113.2:443",
+    });
+    expect(tlsRemoteOnly.success).toBe(false);
+    if (!tlsRemoteOnly.success) {
+      expect(tlsRemoteOnly.error.issues.some((i) => i.path.includes("tlsListen"))).toBe(true);
+    }
+    const quicBindOnly = wypieTransportConfigSchema.safeParse({
+      enableSynapse: true,
+      quicBind: "0.0.0.0:443",
+    });
+    expect(quicBindOnly.success).toBe(false);
+    if (!quicBindOnly.success) {
+      expect(quicBindOnly.error.issues.some((i) => i.path.includes("quicRemote"))).toBe(true);
+    }
+    const quicRemoteOnly = wypieTransportConfigSchema.safeParse({
+      enableSynapse: true,
+      quicRemote: "203.0.113.2:443",
+    });
+    expect(quicRemoteOnly.success).toBe(false);
+    if (!quicRemoteOnly.success) {
+      expect(quicRemoteOnly.error.issues.some((i) => i.path.includes("quicBind"))).toBe(true);
+    }
+
+    expect(wypieTransportConfigSchema.safeParse({ enableSynapse: true, l35Protos: ["tcp"] }).success).toBe(false);
+    expect(wypieTransportConfigSchema.safeParse({ enableSynapse: true, l35Protos: ["gre", "gre"] }).success).toBe(false);
+    expect(wypieTransportConfigSchema.safeParse({ enableSynapse: true, tlsListen: "not-a-sock", tlsRemote: "203.0.113.2:443" }).success).toBe(false);
+    expect(wypieTransportConfigSchema.safeParse({ enableSynapse: true, tlsListen: "[:::]:443", tlsRemote: "203.0.113.2:443" }).success).toBe(false);
+    expect(wypieTransportConfigSchema.safeParse({ enableSynapse: true, tlsSni: "bad host!" }).success).toBe(false);
 
     const v14Tel = bridgeRouteTelemetrySchema.parse({
       version: "1.4.0",
@@ -815,6 +875,13 @@ describe("bidirectional wypie contracts", () => {
       halfOpenHandshakes: 1,
       tlsStreamRotations: 4,
       quarantineTransitionsTotal: 2,
+      activeUplinkCarrier: "DirectUdp",
+      activeDownlinkCarrier: "RawEsp",
+      aliveCarriersMask: 0b1011,
+      carrierSwitchesTotal: 3,
+      lastSwitchReason: "loss_threshold_exceeded",
+      antiFlapCooldownMs: 15000,
+      zeroHeaderFallbackActive: false,
     });
     expect(v14Tel.synapsePhase).toBe("VerifiedOnline");
     expect(v14Tel.localRxCarrierMask).toBe(5);
@@ -824,6 +891,13 @@ describe("bidirectional wypie contracts", () => {
     expect(v14Tel.halfOpenHandshakes).toBe(1);
     expect(v14Tel.tlsStreamRotations).toBe(4);
     expect(v14Tel.quarantineTransitionsTotal).toBe(2);
+    expect(v14Tel.activeUplinkCarrier).toBe("DirectUdp");
+    expect(v14Tel.activeDownlinkCarrier).toBe("RawEsp");
+    expect(v14Tel.aliveCarriersMask).toBe(0b1011);
+    expect(v14Tel.carrierSwitchesTotal).toBe(3);
+    expect(v14Tel.lastSwitchReason).toBe("loss_threshold_exceeded");
+    expect(v14Tel.antiFlapCooldownMs).toBe(15000);
+    expect(v14Tel.zeroHeaderFallbackActive).toBe(false);
 
     const nullableTel = bridgeRouteTelemetrySchema.parse({
       version: "1.3.0",
@@ -835,7 +909,16 @@ describe("bidirectional wypie contracts", () => {
       halfOpenHandshakes: null,
       tlsStreamRotations: null,
       quarantineTransitionsTotal: null,
+      activeUplinkCarrier: null,
+      activeDownlinkCarrier: null,
+      aliveCarriersMask: null,
+      carrierSwitchesTotal: null,
+      lastSwitchReason: null,
+      antiFlapCooldownMs: null,
+      zeroHeaderFallbackActive: null,
     });
     expect(nullableTel.synapsePhase).toBeNull();
+    expect(nullableTel.activeUplinkCarrier).toBeNull();
+    expect(nullableTel.zeroHeaderFallbackActive).toBeNull();
   });
 });

@@ -163,7 +163,9 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     }
     const tlsEnabled = wypieTlsCarrierEnabled(cfg);
     const quicEnabled = wypieQuicCarrierEnabled(cfg);
-    const isReverseMode = cfg.connectMode === "reverse";
+    const isReverse443 =
+      cfg.connectMode === "reverse" ||
+      (cfg.connectMode === "auto" && cfg.autoPreferredDirection === "reverse");
     if (tlsEnabled && cfg.tlsSni) commonArgs.push(["--tls-sni", cfg.tlsSni]);
     const listenerCarrierArgs: Array<[string, string | number]> = [
       ...(tlsEnabled && cfg.tlsListen ? ([["--tls-listen", cfg.tlsListen]] as Array<[string, string]>) : []),
@@ -175,8 +177,8 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ...(tlsEnabled && cfg.tlsRemote ? ([["--tls-remote", cfg.tlsRemote]] as Array<[string, string]>) : []),
       ...(quicEnabled && cfg.quicRemote ? ([["--quic-remote", cfg.quicRemote]] as Array<[string, string]>) : []),
     ];
-    const nodeCarrierArgs = isReverseMode ? dialerCarrierArgs : listenerCarrierArgs;
-    const bridgeCarrierArgs = isReverseMode ? listenerCarrierArgs : dialerCarrierArgs;
+    const nodeCarrierArgs = isReverse443 ? dialerCarrierArgs : listenerCarrierArgs;
+    const bridgeCarrierArgs = isReverse443 ? listenerCarrierArgs : dialerCarrierArgs;
     if (wypieRepo && wypieRepo !== WYPIE_DEFAULT_REPO) {
       commonArgs.push(["--repo", wypieRepo]);
     }

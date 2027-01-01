@@ -154,9 +154,11 @@ describe("wypie status reader & transport schema", () => {
     };
     expect(identity(baseCtx).capabilities).not.toContain("wypie.v1");
     expect(identity(baseCtx).capabilities).not.toContain("wypie.bidirectional.v1");
+    expect(identity(baseCtx).capabilities).not.toContain("wypie.synapse.v1");
     const readyCaps = identity({ ...baseCtx, hasWypieRunDir: () => true }).capabilities;
     expect(readyCaps).toContain("wypie.v1");
     expect(readyCaps).toContain("wypie.bidirectional.v1");
+    expect(readyCaps).toContain("wypie.synapse.v1");
   });
 
   it("parses bidirectional WyPie telemetry and validates bidirectional apply_wypie fields", () => {
@@ -233,6 +235,13 @@ describe("wypie status reader & transport schema", () => {
       halfOpenHandshakes: 2,
       tlsStreamRotations: 5,
       quarantineTransitionsTotal: 3,
+      activeUplinkCarrier: "DirectUdp",
+      activeDownlinkCarrier: "RawEsp",
+      aliveCarriersMask: 0b1011,
+      carrierSwitchesTotal: 4,
+      lastSwitchReason: "probing_loss",
+      antiFlapCooldownMs: 12000,
+      zeroHeaderFallbackActive: true,
       peers: [
         {
           synapsePhase: "VerifiedOnline",
@@ -251,6 +260,51 @@ describe("wypie status reader & transport schema", () => {
     expect(t.halfOpenHandshakes).toBe(2);
     expect(t.tlsStreamRotations).toBe(5);
     expect(t.quarantineTransitionsTotal).toBe(3);
+    expect(t.activeUplinkCarrier).toBe("DirectUdp");
+    expect(t.activeDownlinkCarrier).toBe("RawEsp");
+    expect(t.aliveCarriersMask).toBe(0b1011);
+    expect(t.carrierSwitchesTotal).toBe(4);
+    expect(t.lastSwitchReason).toBe("probing_loss");
+    expect(t.antiFlapCooldownMs).toBe(12000);
+    expect(t.zeroHeaderFallbackActive).toBe(true);
+
+    // Peer-nested AdaptiveCarrierEngine fields are also supported, and v1.3.0 omits all 7 cleanly.
+    const tPeer = parseWypieTelemetry({
+      version: "1.4.0",
+      mode: "udp_relay",
+      peers: [
+        {
+          activeUplinkCarrier: "L35Gre",
+          activeDownlinkCarrier: "KernelTls443",
+          aliveCarriersMask: 5,
+          carrierSwitchesTotal: 1,
+          lastSwitchReason: "cooldown_clear",
+          antiFlapCooldownMs: 0,
+          zeroHeaderFallbackActive: false,
+        },
+      ],
+    });
+    expect(tPeer.activeUplinkCarrier).toBe("L35Gre");
+    expect(tPeer.activeDownlinkCarrier).toBe("KernelTls443");
+    expect(tPeer.aliveCarriersMask).toBe(5);
+    expect(tPeer.carrierSwitchesTotal).toBe(1);
+    expect(tPeer.lastSwitchReason).toBe("cooldown_clear");
+    expect(tPeer.antiFlapCooldownMs).toBe(0);
+    expect(tPeer.zeroHeaderFallbackActive).toBe(false);
+
+    const t130 = parseWypieTelemetry({
+      version: "1.3.0",
+      mode: "udp_relay",
+      handshakeComplete: true,
+      citadelAlive: 4,
+    });
+    expect(t130.activeUplinkCarrier).toBeUndefined();
+    expect(t130.activeDownlinkCarrier).toBeUndefined();
+    expect(t130.aliveCarriersMask).toBeUndefined();
+    expect(t130.carrierSwitchesTotal).toBeUndefined();
+    expect(t130.lastSwitchReason).toBeUndefined();
+    expect(t130.antiFlapCooldownMs).toBeUndefined();
+    expect(t130.zeroHeaderFallbackActive).toBeUndefined();
 
     expect(
       transportRequestSchema.safeParse({

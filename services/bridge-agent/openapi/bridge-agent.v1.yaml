@@ -160,7 +160,7 @@ components:
         bridgeId: { type: string, format: uuid }
         agentVersion: { type: string }
         apiVersion: { type: integer, enum: [1] }
-        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1", "wypie.v1", "wypie.bidirectional.v1"] }
+        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1", "wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"] }
     UpdateRequest:
       type: object
       required: [operationId, imageRepository, imageDigest, notAfter]
@@ -360,6 +360,13 @@ components:
                   halfOpenHandshakes: { type: integer, nullable: true, minimum: 0 }
                   tlsStreamRotations: { type: integer, nullable: true, minimum: 0 }
                   quarantineTransitionsTotal: { type: integer, nullable: true, minimum: 0 }
+                  activeUplinkCarrier: { type: string, nullable: true, maxLength: 64 }
+                  activeDownlinkCarrier: { type: string, nullable: true, maxLength: 64 }
+                  aliveCarriersMask: { type: integer, nullable: true, minimum: 0 }
+                  carrierSwitchesTotal: { type: integer, nullable: true, minimum: 0 }
+                  lastSwitchReason: { type: string, nullable: true, maxLength: 128 }
+                  antiFlapCooldownMs: { type: integer, nullable: true, minimum: 0 }
+                  zeroHeaderFallbackActive: { type: boolean, nullable: true }
         errors:
           type: array
           maxItems: 8

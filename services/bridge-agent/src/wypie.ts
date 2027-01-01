@@ -28,6 +28,13 @@ type RawPeer = {
   peerRxCarrierMask?: unknown;
   pathDecision?: unknown;
   bidirectionalDirect?: unknown;
+  activeUplinkCarrier?: unknown;
+  activeDownlinkCarrier?: unknown;
+  aliveCarriersMask?: unknown;
+  carrierSwitchesTotal?: unknown;
+  lastSwitchReason?: unknown;
+  antiFlapCooldownMs?: unknown;
+  zeroHeaderFallbackActive?: unknown;
   txPackets?: unknown;
   rxPackets?: unknown;
   carriers?: {
@@ -52,6 +59,13 @@ type RawWypieMetrics = {
   quarantineTransitionsTotal?: unknown;
   halfOpenHandshakes?: unknown;
   tlsStreamRotations?: unknown;
+  activeUplinkCarrier?: unknown;
+  activeDownlinkCarrier?: unknown;
+  aliveCarriersMask?: unknown;
+  carrierSwitchesTotal?: unknown;
+  lastSwitchReason?: unknown;
+  antiFlapCooldownMs?: unknown;
+  zeroHeaderFallbackActive?: unknown;
   activeEpoch?: unknown;
   ratchetCount?: unknown;
   gf256Recoveries?: unknown;
@@ -185,6 +199,30 @@ export const parseWypieTelemetry = (raw: RawWypieMetrics): WypieTelemetry => {
       : typeof firstPeer?.handshakeComplete === "boolean"
         ? firstPeer.handshakeComplete
         : undefined;
+  const pickStr = (a: unknown, b: unknown, maxLen: number): string | undefined =>
+    typeof a === "string" && a.length <= maxLen
+      ? a
+      : typeof b === "string" && b.length <= maxLen
+        ? b
+        : undefined;
+  const pickInt = (a: unknown, b: unknown): number | undefined =>
+    nonNegInt(a) ?? nonNegInt(b);
+  const pickBool = (a: unknown, b: unknown): boolean | undefined =>
+    typeof a === "boolean" ? a : typeof b === "boolean" ? b : undefined;
+  const activeUplinkCarrier = pickStr(raw.activeUplinkCarrier, firstPeer?.activeUplinkCarrier, 64);
+  const activeDownlinkCarrier = pickStr(
+    raw.activeDownlinkCarrier,
+    firstPeer?.activeDownlinkCarrier,
+    64,
+  );
+  const aliveCarriersMask = pickInt(raw.aliveCarriersMask, firstPeer?.aliveCarriersMask);
+  const carrierSwitchesTotal = pickInt(raw.carrierSwitchesTotal, firstPeer?.carrierSwitchesTotal);
+  const lastSwitchReason = pickStr(raw.lastSwitchReason, firstPeer?.lastSwitchReason, 128);
+  const antiFlapCooldownMs = pickInt(raw.antiFlapCooldownMs, firstPeer?.antiFlapCooldownMs);
+  const zeroHeaderFallbackActive = pickBool(
+    raw.zeroHeaderFallbackActive,
+    firstPeer?.zeroHeaderFallbackActive,
+  );
   return {
     ...(typeof raw.version === "string" && raw.version.length <= 64 ? { version: raw.version } : {}),
     ...(raw.mode === "udp_relay" || raw.mode === "fabric" ? { mode: raw.mode } : {}),
@@ -238,6 +276,13 @@ export const parseWypieTelemetry = (raw: RawWypieMetrics): WypieTelemetry => {
     ...(nonNegInt(raw.quarantineTransitionsTotal) !== undefined
       ? { quarantineTransitionsTotal: nonNegInt(raw.quarantineTransitionsTotal) }
       : {}),
+    ...(activeUplinkCarrier !== undefined ? { activeUplinkCarrier } : {}),
+    ...(activeDownlinkCarrier !== undefined ? { activeDownlinkCarrier } : {}),
+    ...(aliveCarriersMask !== undefined ? { aliveCarriersMask } : {}),
+    ...(carrierSwitchesTotal !== undefined ? { carrierSwitchesTotal } : {}),
+    ...(lastSwitchReason !== undefined ? { lastSwitchReason } : {}),
+    ...(antiFlapCooldownMs !== undefined ? { antiFlapCooldownMs } : {}),
+    ...(zeroHeaderFallbackActive !== undefined ? { zeroHeaderFallbackActive } : {}),
   };
 };
 

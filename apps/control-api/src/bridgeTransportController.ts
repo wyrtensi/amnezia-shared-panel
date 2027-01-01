@@ -7,6 +7,7 @@ import {
   BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
   WYPIE_BIDIRECTIONAL_CAPABILITY,
   WYPIE_BIDIRECTIONAL_MIN_VERSION,
+  WYPIE_V14_CAPABILITY,
   WYPIE_V14_MIN_VERSION,
   WYPIE_FALLBACK_TAG,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
@@ -702,6 +703,8 @@ export class BridgeTransportController {
     const bridgeWypieBidirectional = bridgeCap.capabilities.includes(
       WYPIE_BIDIRECTIONAL_CAPABILITY,
     );
+    const nodeWypieV14 = nodeCap.capabilities.includes(WYPIE_V14_CAPABILITY);
+    const bridgeWypieV14 = bridgeCap.capabilities.includes(WYPIE_V14_CAPABILITY);
 
     const cfg = normalizeWytunnelTransportConfig(ctx.route.transportConfigJson);
     const wypieCfg = normalizeWypieTransportConfig(ctx.route.transportConfigJson);
@@ -804,15 +807,28 @@ export class BridgeTransportController {
           );
         }
       }
-      if (
-        wypieConfigHasV14Features(wypieCfg) &&
-        isWypieVersionOutdated(version, WYPIE_V14_MIN_VERSION)
-      ) {
-        throw new ApiError(
-          409,
-          `WyPie ${version} does not support v1.4+ Synapse/L3.5/:443 transport options; requires >= v${WYPIE_V14_MIN_VERSION}`,
-          "WYPIE_VERSION_UNSUPPORTED",
-        );
+      if (wypieConfigHasV14Features(wypieCfg)) {
+        if (!bridgeWypieV14) {
+          throw new ApiError(
+            409,
+            "Bridge agent does not support WyPie v1.4+ Synapse/L3.5/:443 transport options (wypie.synapse.v1); update bridge-agent first",
+            "BRIDGE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (!nodeWypieV14) {
+          throw new ApiError(
+            409,
+            "Node agent does not support WyPie v1.4+ Synapse/L3.5/:443 transport options (wypie.synapse.v1); update node-agent first",
+            "NODE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (isWypieVersionOutdated(version, WYPIE_V14_MIN_VERSION)) {
+          throw new ApiError(
+            409,
+            `WyPie ${version} does not support v1.4+ Synapse/L3.5/:443 transport options; requires >= v${WYPIE_V14_MIN_VERSION}`,
+            "WYPIE_VERSION_UNSUPPORTED",
+          );
+        }
       }
       const udpPoolStart = ctx.bridge.udpPortStart || BRIDGE_DEFAULT_UDP_PORT_START;
       const transportPort =
@@ -856,7 +872,9 @@ export class BridgeTransportController {
 
       const tlsEnabled = wypieTlsCarrierEnabled(wypieCfg);
       const quicEnabled = wypieQuicCarrierEnabled(wypieCfg);
-      const isReverseMode = wypieCfg.connectMode === "reverse";
+      const isReverse443 =
+        wypieCfg.connectMode === "reverse" ||
+        (wypieCfg.connectMode === "auto" && wypieCfg.autoPreferredDirection === "reverse");
       const listenerCarrierFields: Record<string, unknown> = {
         ...(tlsEnabled && wypieCfg.tlsListen ? { tlsListen: wypieCfg.tlsListen } : {}),
         ...(tlsEnabled && wypieCfg.tlsDecoy ? { tlsDecoy: wypieCfg.tlsDecoy } : {}),
@@ -867,10 +885,10 @@ export class BridgeTransportController {
         ...(tlsEnabled && wypieCfg.tlsRemote ? { tlsRemote: wypieCfg.tlsRemote } : {}),
         ...(quicEnabled && wypieCfg.quicRemote ? { quicRemote: wypieCfg.quicRemote } : {}),
       };
-      const exitCarrierFields: Record<string, unknown> = isReverseMode
+      const exitCarrierFields: Record<string, unknown> = isReverse443
         ? dialerCarrierFields
         : listenerCarrierFields;
-      const bridgeCarrierFields: Record<string, unknown> = isReverseMode
+      const bridgeCarrierFields: Record<string, unknown> = isReverse443
         ? listenerCarrierFields
         : dialerCarrierFields;
       const commonWypieFields: Record<string, unknown> = {

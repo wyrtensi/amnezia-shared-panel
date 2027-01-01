@@ -567,4 +567,120 @@ test("install-wypie-node supports v1.4+ Synapse, L3.5 (esp->enable-esp), ICMP, S
   ]);
   assert.equal(tcp2SitRes.status, 0, tcp2SitRes.stderr);
   assert.match(tcp2SitRes.stdout, /--mtu 1340/);
+
+  const badV6 = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--tls-listen", "[:::]:443",
+    "--dry-run",
+  ]);
+  assert.equal(badV6.status, 2);
+});
+
+test("install-wypie-node fw helper emits decoy-aware, IPv6 ip6tables, sctp/udplite suppression, and symmetric prune rules", () => {
+  const src = readFileSync(SCRIPT, "utf8");
+  const fwMatch = /cat >"\$NEW_FW" <<'FWEOF'\n([\s\S]*?)\nFWEOF/.exec(src);
+  assert.ok(fwMatch, "embedded fw.sh heredoc not found");
+
+  const dir = mkdtempSync(join(tmpdir(), "wp-node-fw-"));
+  try {
+    const fwPath = join(dir, "fw.sh");
+    writeFileSync(fwPath, fwMatch[1] + "\n", { mode: 0o755 });
+    const mockBin = join(dir, "mock-bin");
+    mkdirSync(mockBin, { recursive: true });
+    const fwLog = join(dir, "fw.log");
+    const mockTool = (name) =>
+      `#!/bin/bash
+printf '%s %s\\n' ${JSON.stringify(name)} "$*" >> ${JSON.stringify(fwLog)}
+if [[ "$*" == *" -D "* ]]; then
+  exit 1
+fi
+exit 0
+`;
+    writeFileSync(join(mockBin, "iptables"), mockTool("iptables"), { mode: 0o755 });
+    writeFileSync(join(mockBin, "ip6tables"), mockTool("ip6tables"), { mode: 0o755 });
+
+    const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+
+    // 1. Decoy-active TLS + decoy-inactive QUIC + udplite + sctp.
+    let res = spawnSync(
+      "bash",
+      [
+        fwPath, "up", ROUTE_ID,
+        "203.0.113.10", "15104", "eth0", "false", "false", "41100", "41131",
+        "forward", "udplite,sctp", "443", "8443", "false",
+        "1", "0", "v4", "v4", "-",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    let log = readFileSync(fwLog, "utf8");
+    assert.match(log, /iptables -w 5 -t filter -I INPUT 1 -i eth0 -p tcp --dport 443 -j ACCEPT/);
+    assert.doesNotMatch(log, /-s 203\.0\.113\.10\/32 -p tcp --dport 443/);
+    assert.match(log, /iptables -w 5 -t filter -I INPUT 1 -i eth0 -s 203\.0\.113\.10\/32 -p udp --dport 8443 -j ACCEPT/);
+    assert.match(log, /iptables -w 5 -t filter -I OUTPUT 1 -o eth0 -d 203\.0\.113\.10\/32 -p icmp --icmp-type port-unreachable -j DROP/);
+    assert.match(log, /iptables -w 5 -t filter -I OUTPUT 1 -o eth0 -d 203\.0\.113\.10\/32 -p sctp -m sctp --chunk-types any ABORT -j DROP/);
+
+    // 2. Prune symmetry: changing decoy from 1 -> 0 and removing sctp/udplite deletes exact old rules.
+    writeFileSync(fwLog, "");
+    res = spawnSync(
+      "bash",
+      [
+        fwPath, "prune", ROUTE_ID,
+        // old (17 args)
+        "203.0.113.10", "15104", "eth0", "false", "false", "41100", "41131",
+        "forward", "udplite,sctp", "443", "8443", "false",
+        "1", "0", "v4", "v4", "-",
+        // new (17 args)
+        "203.0.113.10", "15104", "eth0", "false", "false", "41100", "41131",
+        "forward", "-", "443", "8443", "false",
+        "0", "0", "v4", "v4", "-",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    log = readFileSync(fwLog, "utf8");
+    assert.match(log, /iptables -w 5 -t filter -D INPUT -i eth0 -p tcp --dport 443 -j ACCEPT/);
+    assert.match(log, /iptables -w 5 -t filter -D OUTPUT -o eth0 -d 203\.0\.113\.10\/32 -p icmp --icmp-type port-unreachable -j DROP/);
+    assert.match(log, /iptables -w 5 -t filter -D OUTPUT -o eth0 -d 203\.0\.113\.10\/32 -p sctp -m sctp --chunk-types any ABORT -j DROP/);
+    assert.doesNotMatch(log, /--dport 8443/);
+
+    // 3. IPv6 listener uses ip6tables (unscoped when decoy=1, peer_ipv6-scoped when decoy=0).
+    writeFileSync(fwLog, "");
+    res = spawnSync(
+      "bash",
+      [
+        fwPath, "up", ROUTE_ID,
+        "203.0.113.10", "15104", "eth0", "false", "false", "41100", "41131",
+        "forward", "-", "443", "8443", "false",
+        "1", "0", "v6", "v6", "2001:db8::1",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    log = readFileSync(fwLog, "utf8");
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -p tcp --dport 443 -j ACCEPT/);
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8::1\/128 -p udp --dport 8443 -j ACCEPT/);
+
+    // 4. Fail fast when ip6tables is unavailable for IPv6 bind.
+    const noV6Bin = join(dir, "no-v6-bin");
+    mkdirSync(noV6Bin, { recursive: true });
+    writeFileSync(join(noV6Bin, "iptables"), mockTool("iptables"), { mode: 0o755 });
+    const bashBin = existsSync("/bin/bash") ? "/bin/bash" : "bash";
+    const noV6Res = spawnSync(
+      bashBin,
+      [
+        fwPath, "up", ROUTE_ID,
+        "203.0.113.10", "15104", "eth0", "false", "false", "41100", "41131",
+        "forward", "-", "443", "0", "false",
+        "1", "0", "v6", "v4", "-",
+      ],
+      { encoding: "utf8", env: { ...process.env, PATH: noV6Bin } },
+    );
+    assert.notEqual(noV6Res.status, 0);
+    assert.match(noV6Res.stderr, /ip6tables/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

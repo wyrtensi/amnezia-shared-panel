@@ -294,10 +294,11 @@ describe("TransportService", () => {
     expect(stopped.action).toBe("stop_wypie");
   });
 
-  it("advertises wypie.bidirectional.v1 and validates bidirectional stage_wypie fields", async () => {
+  it("advertises wypie.bidirectional.v1 and wypie.synapse.v1 and validates bidirectional stage_wypie fields", async () => {
     const svc = new TransportService({ spoolDir });
     const st = await svc.getStatus();
     expect(st.capabilities).toContain("wypie.bidirectional.v1");
+    expect(st.capabilities).toContain("wypie.synapse.v1");
 
     const psk = "d".repeat(64);
     const staged = await svc.requestTransport({

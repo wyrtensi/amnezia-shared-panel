@@ -44,6 +44,8 @@ export const BRIDGE_AGENT_WYTUNNEL_RAW_TRANSPORTS_CAPABILITY = "wytunnel.raw_tra
 export const BRIDGE_AGENT_WYPIE_CAPABILITY = "wypie.v1";
 /** Capability reported by bridge-agents and node-agents supporting bidirectional WyPie (`reverse`/`auto`, `>= 1.3.0`). */
 export const BRIDGE_AGENT_WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
+/** Capability reported by bridge-agents and node-agents supporting WyPie v1.4+ Synapse/L3.5/:443 transports. */
+export const BRIDGE_AGENT_WYPIE_V14_CAPABILITY = "wypie.synapse.v1";
 
 const wytunnelReleaseTagSchema = z.string().regex(/^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/);
 const wytunnelRepoSchema = z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/);

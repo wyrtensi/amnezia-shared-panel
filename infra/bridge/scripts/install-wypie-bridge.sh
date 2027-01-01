@@ -61,6 +61,11 @@ QUIC_REMOTE=""
 QUIC_DECOY=""
 TLS_PORT=0
 QUIC_PORT=0
+TLS_DECOY_ACTIVE=0
+QUIC_DECOY_ACTIVE=0
+TLS_FAMILY="v4"
+QUIC_FAMILY="v4"
+PEER_IPV6="-"
 WAN_IF=""
 BINARY_DIR=""
 DOWNLOAD_URL=""
@@ -213,12 +218,35 @@ is_ipv4() {
 is_port() {
   [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
+is_ipv6() {
+  local ip="$1"
+  [[ "$ip" == *:* ]] || return 1
+  [[ "$ip" =~ ^[0-9A-Fa-f:]+$ ]] || return 1
+  [[ "$ip" != *:::* ]] || return 1
+  local without_first="${ip/::/}"
+  [[ "$without_first" != *::* ]] || return 1
+  if [[ "$ip" == :* ]] && [[ "$ip" != ::* ]]; then return 1; fi
+  if [[ "$ip" == *: ]] && [[ "$ip" != *:: ]]; then return 1; fi
+  local parts=() p count=0
+  IFS=':' read -ra parts <<<"$ip"
+  for p in "${parts[@]}"; do
+    if [ -n "$p" ]; then
+      [[ "$p" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+      count=$((count + 1))
+    fi
+  done
+  if [[ "$ip" == *::* ]]; then
+    [ "$count" -le 7 ]
+  else
+    [ "$count" -eq 8 ]
+  fi
+}
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
 is_socket_addr() {
   local val="$1" host port
   if [[ "$val" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
     host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}"
-    [[ "$host" == *:* ]] && is_port "$port"
+    is_ipv6 "$host" && is_port "$port"
     return $?
   elif [[ "$val" =~ ^([0-9.]+):([0-9]+)$ ]]; then
     host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}"
@@ -357,8 +385,34 @@ else
       exit 2
     fi
   fi
-  [ -n "$TLS_LISTEN" ] && TLS_PORT="${TLS_LISTEN##*:}" || TLS_PORT=0
-  [ -n "$QUIC_BIND" ] && QUIC_PORT="${QUIC_BIND##*:}" || QUIC_PORT=0
+  TLS_PORT=0
+  TLS_FAMILY="v4"
+  if [ -n "$TLS_LISTEN" ]; then
+    TLS_PORT="${TLS_LISTEN##*:}"
+    [[ "$TLS_LISTEN" == \[* ]] && TLS_FAMILY="v6"
+  fi
+  QUIC_PORT=0
+  QUIC_FAMILY="v4"
+  if [ -n "$QUIC_BIND" ]; then
+    QUIC_PORT="${QUIC_BIND##*:}"
+    [[ "$QUIC_BIND" == \[* ]] && QUIC_FAMILY="v6"
+  fi
+  TLS_DECOY_ACTIVE=0
+  [ -n "$TLS_DECOY" ] && TLS_DECOY_ACTIVE=1
+  QUIC_DECOY_ACTIVE=0
+  [ -n "$QUIC_DECOY" ] && QUIC_DECOY_ACTIVE=1
+  PEER_IPV6="-"
+  if [[ "$TLS_REMOTE" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
+    PEER_IPV6="${BASH_REMATCH[1]}"
+  elif [[ "$QUIC_REMOTE" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
+    PEER_IPV6="${BASH_REMATCH[1]}"
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && { [ "$TLS_FAMILY" = "v6" ] || [ "$QUIC_FAMILY" = "v6" ]; }; then
+    if ! command -v ip6tables >/dev/null 2>&1; then
+      echo "Error: IPv6 --tls-listen/--quic-bind requires ip6tables, which is unavailable on this host" >&2
+      exit 2
+    fi
+  fi
   if [ -z "$PSK_FILE" ]; then
     PSK_FILE="${ETC_DIR}/${ROUTE_ID}.psk"
   fi
@@ -771,9 +825,10 @@ COMMENT="amnezia-wp-${ROUTE_ID}"
 shift 2
 
 del_rule() {
-  local table="$1" chain="$2" n=0
-  shift 2
-  while [ "$n" -lt 16 ] && iptables -w 5 -t "$table" -D "$chain" "$@" 2>/dev/null; do
+  local tool="$1" table="$2" chain="$3" n=0
+  shift 3
+  command -v "$tool" >/dev/null 2>&1 || return 0
+  while [ "$n" -lt 16 ] && "$tool" -w 5 -t "$table" -D "$chain" "$@" 2>/dev/null; do
     n=$((n + 1))
   done
 }
@@ -792,13 +847,13 @@ l35_proto_num() {
 }
 
 route_rules() {
-  local node_ip="$1" wan_if="$2" enable_esp="$3" enable_tcp2="$4" tcp2_start="$5" tcp2_end="$6" connect_mode="${7:-forward}" reverse_port="${8:-0}" l35_protos="${9:--}" tls_port="${10:-0}" quic_port="${11:-0}" enable_icmp_reply="${12:-false}"
-  local need_proto_unreach=0 p num
+  local node_ip="$1" wan_if="$2" enable_esp="$3" enable_tcp2="$4" tcp2_start="$5" tcp2_end="$6" connect_mode="${7:-forward}" reverse_port="${8:-0}" l35_protos="${9:--}" tls_port="${10:-0}" quic_port="${11:-0}" enable_icmp_reply="${12:-false}" tls_decoy_active="${13:-0}" quic_decoy_active="${14:-0}" tls_family="${15:-v4}" quic_family="${16:-v4}" peer_ipv6="${17:--}"
+  local need_proto_unreach=0 need_port_unreach=0 need_sctp_abort=0 p num
   if [ "$connect_mode" != "forward" ] && [[ "$reverse_port" =~ ^[0-9]+$ ]] && [ "$reverse_port" -ge 1 ] && [ "$reverse_port" -le 65535 ]; then
-    echo "filter INPUT -i ${wan_if} -s ${node_ip}/32 -p udp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p udp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
   fi
   if [ "$enable_esp" = "true" ]; then
-    echo "filter INPUT -i ${wan_if} -s ${node_ip}/32 -p 50 -j ACCEPT -m comment --comment ${COMMENT}"
+    echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p 50 -j ACCEPT -m comment --comment ${COMMENT}"
     need_proto_unreach=1
   fi
   if [ -n "$l35_protos" ] && [ "$l35_protos" != "-" ]; then
@@ -806,26 +861,54 @@ route_rules() {
     for p in "${_protos[@]}"; do
       num="$(l35_proto_num "$p")"
       if [ -n "$num" ]; then
-        echo "filter INPUT -i ${wan_if} -s ${node_ip}/32 -p ${num} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p ${num} -j ACCEPT -m comment --comment ${COMMENT}"
         need_proto_unreach=1
+        [ "$p" = "udplite" ] && need_port_unreach=1
+        [ "$p" = "sctp" ] && need_sctp_abort=1
       fi
     done
   fi
   if [ "$need_proto_unreach" -eq 1 ]; then
-    echo "filter OUTPUT -o ${wan_if} -d ${node_ip}/32 -p icmp --icmp-type protocol-unreachable -j DROP -m comment --comment ${COMMENT}"
+    echo "iptables filter OUTPUT -o ${wan_if} -d ${node_ip}/32 -p icmp --icmp-type protocol-unreachable -j DROP -m comment --comment ${COMMENT}"
+  fi
+  if [ "$need_port_unreach" -eq 1 ]; then
+    echo "iptables filter OUTPUT -o ${wan_if} -d ${node_ip}/32 -p icmp --icmp-type port-unreachable -j DROP -m comment --comment ${COMMENT}"
+  fi
+  if [ "$need_sctp_abort" -eq 1 ]; then
+    echo "iptables filter OUTPUT -o ${wan_if} -d ${node_ip}/32 -p sctp -m sctp --chunk-types any ABORT -j DROP -m comment --comment ${COMMENT}"
   fi
   if [ "$enable_tcp2" = "true" ]; then
-    echo "filter INPUT -i ${wan_if} -s ${node_ip}/32 -p tcp --dport ${tcp2_start}:${tcp2_end} -j ACCEPT -m comment --comment ${COMMENT}"
-    echo "filter OUTPUT -o ${wan_if} -d ${node_ip}/32 -p tcp --sport ${tcp2_start}:${tcp2_end} --tcp-flags RST RST -j DROP -m comment --comment ${COMMENT}"
+    echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p tcp --dport ${tcp2_start}:${tcp2_end} -j ACCEPT -m comment --comment ${COMMENT}"
+    echo "iptables filter OUTPUT -o ${wan_if} -d ${node_ip}/32 -p tcp --sport ${tcp2_start}:${tcp2_end} --tcp-flags RST RST -j DROP -m comment --comment ${COMMENT}"
   fi
   if [[ "$tls_port" =~ ^[0-9]+$ ]] && [ "$tls_port" -ge 1 ] && [ "$tls_port" -le 65535 ]; then
-    echo "filter INPUT -i ${wan_if} -s ${node_ip}/32 -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    if [ "$tls_family" = "v6" ]; then
+      if [ "$tls_decoy_active" = "1" ] || [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
+        echo "ip6tables filter INPUT -i ${wan_if} -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      else
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+    elif [ "$tls_decoy_active" = "1" ]; then
+      echo "iptables filter INPUT -i ${wan_if} -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    else
+      echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    fi
   fi
   if [[ "$quic_port" =~ ^[0-9]+$ ]] && [ "$quic_port" -ge 1 ] && [ "$quic_port" -le 65535 ]; then
-    echo "filter INPUT -i ${wan_if} -s ${node_ip}/32 -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    if [ "$quic_family" = "v6" ]; then
+      if [ "$quic_decoy_active" = "1" ] || [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
+        echo "ip6tables filter INPUT -i ${wan_if} -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      else
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+    elif [ "$quic_decoy_active" = "1" ]; then
+      echo "iptables filter INPUT -i ${wan_if} -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    else
+      echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    fi
   fi
   if [ "$enable_icmp_reply" = "true" ]; then
-    echo "filter INPUT -i ${wan_if} -s ${node_ip}/32 -p icmp --icmp-type echo-reply -j ACCEPT -m comment --comment ${COMMENT}"
+    echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p icmp --icmp-type echo-reply -j ACCEPT -m comment --comment ${COMMENT}"
   fi
 }
 
@@ -836,6 +919,9 @@ if [ "$ACTION" = "prune" ]; then
   elif [ "$#" -eq 24 ]; then
     old_rules="$(route_rules "${@:1:12}")"
     current="$(route_rules "${@:13:12}")"
+  elif [ "$#" -eq 34 ]; then
+    old_rules="$(route_rules "${@:1:17}")"
+    current="$(route_rules "${@:18:17}")"
   else
     exit 2
   fi
@@ -849,7 +935,7 @@ if [ "$ACTION" = "prune" ]; then
   exit 0
 fi
 
-[ "$#" -eq 6 ] || [ "$#" -eq 8 ] || [ "$#" -eq 12 ] || exit 2
+[ "$#" -eq 6 ] || [ "$#" -eq 8 ] || [ "$#" -eq 12 ] || [ "$#" -eq 17 ] || exit 2
 while IFS= read -r rule; do
   [ -n "$rule" ] || continue
   read -ra args <<<"$rule"
@@ -859,7 +945,11 @@ if [ "$ACTION" = "up" ]; then
   while IFS= read -r rule; do
     [ -n "$rule" ] || continue
     read -ra args <<<"$rule"
-    iptables -w 5 -t "${args[0]}" -I "${args[1]}" 1 "${args[@]:2}"
+    if ! command -v "${args[0]}" >/dev/null 2>&1; then
+      echo "Error: ${args[0]} is required for WyPie route ${ROUTE_ID} firewall rules" >&2
+      exit 1
+    fi
+    "${args[0]}" -w 5 -t "${args[1]}" -I "${args[2]}" 1 "${args[@]:3}"
   done < <(route_rules "$@")
 fi
 FWEOF
@@ -877,10 +967,10 @@ Type=simple
 EnvironmentFile=${ETC_DIR}/%i.env
 RuntimeDirectory=amnezia-wypie
 RuntimeDirectoryPreserve=yes
-ExecStartPre=${FW_HELPER} up %i \${NODE_IP} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE} \${REVERSE_PORT} \${L35_PROTOS} \${TLS_PORT} \${QUIC_PORT} \${ENABLE_ICMP_REPLY}
+ExecStartPre=${FW_HELPER} up %i \${NODE_IP} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE} \${REVERSE_PORT} \${L35_PROTOS} \${TLS_PORT} \${QUIC_PORT} \${ENABLE_ICMP_REPLY} \${TLS_DECOY_ACTIVE} \${QUIC_DECOY_ACTIVE} \${TLS_FAMILY} \${QUIC_FAMILY} \${PEER_IPV6}
 ExecStartPre=${FW_HELPER} meta %i ${RUN_DIR} \${REMOTE_PORT} \${TRANSPORT_PORT}
 ExecStart=${WYPIE_BIN} --role bridge --udp-listen 0.0.0.0:\${REMOTE_PORT} --peer 1:exit=\${NODE_IP}:\${TRANSPORT_PORT} --psk-file \${PSK_FILE} --control-sock ${RUN_DIR}/bridge-%i.sock \$EXTRA_ARGS
-ExecStopPost=-${FW_HELPER} down %i \${NODE_IP} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE} \${REVERSE_PORT} \${L35_PROTOS} \${TLS_PORT} \${QUIC_PORT} \${ENABLE_ICMP_REPLY}
+ExecStopPost=-${FW_HELPER} down %i \${NODE_IP} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE} \${REVERSE_PORT} \${L35_PROTOS} \${TLS_PORT} \${QUIC_PORT} \${ENABLE_ICMP_REPLY} \${TLS_DECOY_ACTIVE} \${QUIC_DECOY_ACTIVE} \${TLS_FAMILY} \${QUIC_FAMILY} \${PEER_IPV6}
 ExecStopPost=-/bin/rm -f ${RUN_DIR}/bridge-%i.sock ${RUN_DIR}/bridge-%i.meta.json
 Restart=always
 RestartSec=2
@@ -908,6 +998,11 @@ REVERSE_PORT=${REVERSE_PORT}
 L35_PROTOS=${L35_ENV}
 TLS_PORT=${TLS_PORT}
 QUIC_PORT=${QUIC_PORT}
+TLS_DECOY_ACTIVE=${TLS_DECOY_ACTIVE}
+QUIC_DECOY_ACTIVE=${QUIC_DECOY_ACTIVE}
+TLS_FAMILY=${TLS_FAMILY}
+QUIC_FAMILY=${QUIC_FAMILY}
+PEER_IPV6=${PEER_IPV6}
 ENABLE_ICMP_REPLY=${ENABLE_ICMP_REPLY}
 EXTRA_ARGS=${EXTRA_ARGS}
 EOF
@@ -946,6 +1041,16 @@ prune_rules() {
     settings+=("${value:-0}")
     value="$(sed -n "s/^ENABLE_ICMP_REPLY=//p" "$file" | tail -n 1)"
     settings+=("${value:-false}")
+    value="$(sed -n "s/^TLS_DECOY_ACTIVE=//p" "$file" | tail -n 1)"
+    settings+=("${value:-0}")
+    value="$(sed -n "s/^QUIC_DECOY_ACTIVE=//p" "$file" | tail -n 1)"
+    settings+=("${value:-0}")
+    value="$(sed -n "s/^TLS_FAMILY=//p" "$file" | tail -n 1)"
+    settings+=("${value:-v4}")
+    value="$(sed -n "s/^QUIC_FAMILY=//p" "$file" | tail -n 1)"
+    settings+=("${value:-v4}")
+    value="$(sed -n "s/^PEER_IPV6=//p" "$file" | tail -n 1)"
+    settings+=("${value:--}")
   done
   "$FW_HELPER" prune "$ROUTE_ID" "${settings[@]}" || true
 }

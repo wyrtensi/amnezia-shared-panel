@@ -528,6 +528,7 @@ describe("bridge setup commands", () => {
       nodePublicIp: "45.10.20.99",
       wypieConfig: {
         connectMode: "reverse",
+        enableSynapse: true,
         tlsListen: "0.0.0.0:443",
         tlsRemote: "198.51.100.7:443",
         tlsDecoy: "127.0.0.1:8443",
@@ -543,6 +544,40 @@ describe("bridge setup commands", () => {
     expect(revCmd.install).toContain("--tls-sni cdn.example.com");
     expect(revCmd.install).not.toContain("--tls-listen");
     expect(revCmd.install).not.toContain("--tls-decoy");
+
+    // Auto + preferred reverse: Bridge listens (+ decoy), Exit dials (+ remote).
+    const autoRevCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      transport: "wypie",
+      transportPort: 15109,
+      nodePublicIp: "45.10.20.99",
+      wypieConfig: {
+        connectMode: "auto",
+        autoPreferredDirection: "reverse",
+        enableSynapse: true,
+        tlsListen: "0.0.0.0:443",
+        tlsRemote: "198.51.100.7:443",
+        tlsDecoy: "127.0.0.1:8443",
+        tlsSni: "cdn.example.com",
+        quicBind: "0.0.0.0:443",
+        quicRemote: "198.51.100.7:443",
+        quicDecoy: "127.0.0.1:8443",
+      },
+    });
+    expect(autoRevCmd.bridgeInstall ?? "").toContain("--tls-listen 0.0.0.0:443");
+    expect(autoRevCmd.bridgeInstall ?? "").toContain("--tls-decoy 127.0.0.1:8443");
+    expect(autoRevCmd.bridgeInstall ?? "").toContain("--quic-bind 0.0.0.0:443");
+    expect(autoRevCmd.bridgeInstall ?? "").toContain("--quic-decoy 127.0.0.1:8443");
+    expect(autoRevCmd.bridgeInstall ?? "").not.toContain("--tls-remote");
+    expect(autoRevCmd.bridgeInstall ?? "").not.toContain("--quic-remote");
+    expect(autoRevCmd.install).toContain("--tls-remote 198.51.100.7:443");
+    expect(autoRevCmd.install).toContain("--quic-remote 198.51.100.7:443");
+    expect(autoRevCmd.install).not.toContain("--tls-listen");
+    expect(autoRevCmd.install).not.toContain("--quic-bind");
 
     // Decoy flags must be omitted when TLS/QUIC carrier is disabled.
     const decoyOnlyCmd = routeSetupCommands({

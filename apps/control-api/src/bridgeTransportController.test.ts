@@ -2377,4 +2377,224 @@ describe("BridgeTransportController", () => {
       autoFailbackProbeSec: 240,
     });
   });
+
+  it("gates WyPie v1.4+ on wypie.synapse.v1 before stopping active routes and assigns :443 endpoints correctly under auto+reverse", async () => {
+    const pskHex = "4".repeat(64);
+    const encPsk = makeEncrypted(pskHex);
+
+    const makeSetup = (opts: {
+      bridgeCaps: string[];
+      nodeCaps: string[];
+      wypieTag: string;
+    }) => {
+      const { db, baseRow } = makeFakeDb({});
+      Object.assign(baseRow, {
+        routeTransport: "wypie",
+        transportPort: 15104,
+        reverseTransportPort: 15204,
+        frpsEnabled: false,
+        transportPskCiphertext: encPsk.ciphertext,
+        transportPskNonce: encPsk.nonce,
+        transportPskAuthTag: encPsk.authTag,
+        transportPskKeyVersion: encPsk.keyVersion,
+        transportConfigJson: {
+          nodeTargetIp: "45.10.20.99",
+          connectMode: "auto",
+          autoPreferredDirection: "reverse",
+          reverseTransportPort: 15204,
+          enableSynapse: true,
+          l35Protos: ["gre", "sctp"],
+          tlsListen: "0.0.0.0:443",
+          tlsRemote: "45.10.20.10:443",
+          tlsDecoy: "127.0.0.1:8443",
+          tlsSni: "cdn.example.com",
+          quicBind: "0.0.0.0:443",
+          quicRemote: "45.10.20.10:443",
+          quicDecoy: "127.0.0.1:8443",
+        },
+      });
+      const bridgePayloads: Array<Record<string, unknown>> = [];
+      const nodePayloads: Array<Record<string, unknown>> = [];
+      let currentBridgeOpId = "";
+      let lastBridgeAction = "";
+      const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/server/transport") && method === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                available: true,
+                capabilities: opts.nodeCaps,
+                id: "op-node-v14",
+                state: "succeeded",
+                message: "ok",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/server/transport") && method === "POST") {
+          nodePayloads.push(parseJsonBody(init));
+          return Promise.resolve(
+            new Response(JSON.stringify({ id: "op-node-v14", accepted: true }), { status: 202 }),
+          );
+        }
+        if (url.endsWith("/v1/identity")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                bridgeId,
+                agentVersion: "0.7.0",
+                apiVersion: 1,
+                capabilities: opts.bridgeCaps,
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/v1/transport") && method === "POST") {
+          const body = parseJsonBody(init);
+          currentBridgeOpId = String(body.operationId);
+          lastBridgeAction = String(body.action);
+          bridgePayloads.push(body);
+          return Promise.resolve(
+            new Response(JSON.stringify({ accepted: true, operationId: currentBridgeOpId }), {
+              status: 202,
+            }),
+          );
+        }
+        if (url.includes("/v1/transport?operationId=")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                state: "succeeded",
+                operationId: currentBridgeOpId,
+                action: lastBridgeAction,
+                message: "ok",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/v1/status")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                bridgeId,
+                agentVersion: "0.7.0",
+                apiVersion: 1,
+                observedAt: "2027-01-01T00:00:00Z",
+                frps: { enabled: false, reachable: false, version: null },
+                applied: { controlTcpPort: 7000, udpPortStart: 41000, udpPortEnd: 41031 },
+                proxies: [],
+                wypie: [
+                  {
+                    routeId,
+                    remotePort: 41000,
+                    online: true,
+                    registrationMarker: "wp-v14-1",
+                    telemetry: {
+                      version: "1.4.0",
+                      mode: "udp_relay",
+                      synapsePhase: "VerifiedOnline",
+                    },
+                  },
+                ],
+                errors: [],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 503 }));
+      }) as unknown as typeof fetch;
+
+      const controller = new BridgeTransportController({
+        db,
+        keyring,
+        managementHosts: ["host.docker.internal"],
+        wypieRelease: () =>
+          Promise.resolve({
+            repository: "wyrtensi/wypie",
+            tag: opts.wypieTag,
+            version: opts.wypieTag.replace(/^v/, ""),
+            htmlUrl: `https://github.com/wyrtensi/wypie/releases/tag/${opts.wypieTag}`,
+            publishedAt: null,
+            source: "local_dir" as const,
+            isPrivate: true,
+            assets: { amd64: null, arm64: null },
+          }),
+        fetchImpl,
+        pollIntervalMs: 0,
+        postApplyPollDelayMs: 0,
+      });
+      return { controller, bridgePayloads, nodePayloads };
+    };
+
+    // Rolling upgrade: bridge-agent lacks wypie.synapse.v1 -> must reject BEFORE any POST (zero traffic disruption).
+    const noBridgeV14 = makeSetup({
+      bridgeCaps: ["status.v1", "transport.v1", "wypie.v1", "wypie.bidirectional.v1"],
+      nodeCaps: ["wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"],
+      wypieTag: "v1.4.0",
+    });
+    await expect(
+      noBridgeV14.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "BRIDGE_TRANSPORT_UNSUPPORTED" });
+    expect(noBridgeV14.bridgePayloads).toEqual([]);
+    expect(noBridgeV14.nodePayloads).toEqual([]);
+
+    // Rolling upgrade: node-agent lacks wypie.synapse.v1 -> must reject BEFORE any POST.
+    const noNodeV14 = makeSetup({
+      bridgeCaps: ["status.v1", "transport.v1", "wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"],
+      nodeCaps: ["wypie.v1", "wypie.bidirectional.v1"],
+      wypieTag: "v1.4.0",
+    });
+    await expect(
+      noNodeV14.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "NODE_TRANSPORT_UNSUPPORTED" });
+    expect(noNodeV14.bridgePayloads).toEqual([]);
+    expect(noNodeV14.nodePayloads).toEqual([]);
+
+    // Old WyPie binary (< v1.4.0) -> rejected cleanly before any POST.
+    const oldBinary = makeSetup({
+      bridgeCaps: ["status.v1", "transport.v1", "wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"],
+      nodeCaps: ["wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"],
+      wypieTag: "v1.3.0",
+    });
+    await expect(
+      oldBinary.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "WYPIE_VERSION_UNSUPPORTED" });
+    expect(oldBinary.bridgePayloads).toEqual([]);
+    expect(oldBinary.nodePayloads).toEqual([]);
+
+    // Both agents capable + v1.4.0 + auto/reverse: Bridge listens on :443, Node dials Bridge's :443.
+    const okSetup = makeSetup({
+      bridgeCaps: ["status.v1", "transport.v1", "wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"],
+      nodeCaps: ["wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"],
+      wypieTag: "v1.4.0",
+    });
+    const res = await okSetup.controller.applyRouteTransport(admin, routeId, { mode: "apply" });
+    expect(res.ok).toBe(true);
+    const bridgeApply = okSetup.bridgePayloads.find((p) => p.action === "apply_wypie");
+    const nodeStage = okSetup.nodePayloads.find((p) => p.action === "stage_wypie");
+    expect(bridgeApply).toMatchObject({
+      tlsListen: "0.0.0.0:443",
+      tlsDecoy: "127.0.0.1:8443",
+      quicBind: "0.0.0.0:443",
+      quicDecoy: "127.0.0.1:8443",
+      tlsSni: "cdn.example.com",
+    });
+    expect(bridgeApply).not.toHaveProperty("tlsRemote");
+    expect(bridgeApply).not.toHaveProperty("quicRemote");
+    expect(nodeStage).toMatchObject({
+      tlsRemote: "45.10.20.10:443",
+      quicRemote: "45.10.20.10:443",
+      tlsSni: "cdn.example.com",
+    });
+    expect(nodeStage).not.toHaveProperty("tlsListen");
+    expect(nodeStage).not.toHaveProperty("tlsDecoy");
+    expect(nodeStage).not.toHaveProperty("quicBind");
+    expect(nodeStage).not.toHaveProperty("quicDecoy");
+  });
 });

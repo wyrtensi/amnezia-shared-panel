@@ -66,6 +66,7 @@ const NODE_TRANSPORT_CAPABILITIES = [
   "wytunnel.raw_transports.v1",
   "wypie.v1",
   "wypie.bidirectional.v1",
+  "wypie.synapse.v1",
 ] as const;
 
 const VALID_ACTIONS = new Set<NodeTransportAction>([
