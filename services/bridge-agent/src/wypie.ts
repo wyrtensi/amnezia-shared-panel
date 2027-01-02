@@ -35,6 +35,16 @@ type RawPeer = {
   lastSwitchReason?: unknown;
   antiFlapCooldownMs?: unknown;
   zeroHeaderFallbackActive?: unknown;
+  activeMorphProfile?: unknown;
+  effectiveInnerMtu?: unknown;
+  uplinkPlane?: unknown;
+  downlinkPlane?: unknown;
+  spoofedSrcDrops?: unknown;
+  decoySplicesTotal?: unknown;
+  quicRxFrames?: unknown;
+  tlsRxFrames?: unknown;
+  wsRxFrames?: unknown;
+  turnRxFrames?: unknown;
   txPackets?: unknown;
   rxPackets?: unknown;
   carriers?: {
@@ -66,6 +76,16 @@ type RawWypieMetrics = {
   lastSwitchReason?: unknown;
   antiFlapCooldownMs?: unknown;
   zeroHeaderFallbackActive?: unknown;
+  activeMorphProfile?: unknown;
+  effectiveInnerMtu?: unknown;
+  uplinkPlane?: unknown;
+  downlinkPlane?: unknown;
+  spoofedSrcDrops?: unknown;
+  decoySplicesTotal?: unknown;
+  quicRxFrames?: unknown;
+  tlsRxFrames?: unknown;
+  wsRxFrames?: unknown;
+  turnRxFrames?: unknown;
   activeEpoch?: unknown;
   ratchetCount?: unknown;
   gf256Recoveries?: unknown;
@@ -223,6 +243,16 @@ export const parseWypieTelemetry = (raw: RawWypieMetrics): WypieTelemetry => {
     raw.zeroHeaderFallbackActive,
     firstPeer?.zeroHeaderFallbackActive,
   );
+  const activeMorphProfile = pickStr(raw.activeMorphProfile, firstPeer?.activeMorphProfile, 64);
+  const effectiveInnerMtu = pickInt(raw.effectiveInnerMtu, firstPeer?.effectiveInnerMtu);
+  const uplinkPlane = pickStr(raw.uplinkPlane, firstPeer?.uplinkPlane, 64);
+  const downlinkPlane = pickStr(raw.downlinkPlane, firstPeer?.downlinkPlane, 64);
+  const spoofedSrcDrops = pickInt(raw.spoofedSrcDrops, firstPeer?.spoofedSrcDrops);
+  const decoySplicesTotal = pickInt(raw.decoySplicesTotal, firstPeer?.decoySplicesTotal);
+  const quicRxFrames = pickInt(raw.quicRxFrames, firstPeer?.quicRxFrames);
+  const tlsRxFrames = pickInt(raw.tlsRxFrames, firstPeer?.tlsRxFrames);
+  const wsRxFrames = pickInt(raw.wsRxFrames, firstPeer?.wsRxFrames);
+  const turnRxFrames = pickInt(raw.turnRxFrames, firstPeer?.turnRxFrames);
   return {
     ...(typeof raw.version === "string" && raw.version.length <= 64 ? { version: raw.version } : {}),
     ...(raw.mode === "udp_relay" || raw.mode === "fabric" ? { mode: raw.mode } : {}),
@@ -283,6 +313,16 @@ export const parseWypieTelemetry = (raw: RawWypieMetrics): WypieTelemetry => {
     ...(lastSwitchReason !== undefined ? { lastSwitchReason } : {}),
     ...(antiFlapCooldownMs !== undefined ? { antiFlapCooldownMs } : {}),
     ...(zeroHeaderFallbackActive !== undefined ? { zeroHeaderFallbackActive } : {}),
+    ...(activeMorphProfile !== undefined ? { activeMorphProfile } : {}),
+    ...(effectiveInnerMtu !== undefined ? { effectiveInnerMtu } : {}),
+    ...(uplinkPlane !== undefined ? { uplinkPlane } : {}),
+    ...(downlinkPlane !== undefined ? { downlinkPlane } : {}),
+    ...(spoofedSrcDrops !== undefined ? { spoofedSrcDrops } : {}),
+    ...(decoySplicesTotal !== undefined ? { decoySplicesTotal } : {}),
+    ...(quicRxFrames !== undefined ? { quicRxFrames } : {}),
+    ...(tlsRxFrames !== undefined ? { tlsRxFrames } : {}),
+    ...(wsRxFrames !== undefined ? { wsRxFrames } : {}),
+    ...(turnRxFrames !== undefined ? { turnRxFrames } : {}),
   };
 };
 

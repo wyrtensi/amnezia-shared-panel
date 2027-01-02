@@ -1,15 +1,24 @@
 import {
   BRIDGE_PANEL_DOOR_DEFAULT_LOCAL_PORT,
+  BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS,
   WYPIE_DEFAULT_REPO,
   WYTUNNEL_DEFAULT_REPO,
   deriveWypieTransportPort,
   deriveWytunnelTransportPort,
+  extractWypieSocketHost,
   isSymmetricFaketcpConfig,
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
+  wypieAltTlsCarrierEnabled,
+  wypieAnyTlsCarrierEnabled,
+  wypieCdnWsCarrierEnabled,
+  wypieConfigHasV21Features,
   wypieConfigNeedsReversePort,
   wypieQuicCarrierEnabled,
+  wypieSrtpCarrierEnabled,
+  wypieSshCarrierEnabled,
   wypieTlsCarrierEnabled,
+  wypieTurnCarrierEnabled,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresRawTransports,
   type BridgePanelDoorMode,
@@ -154,6 +163,9 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
         ["--tcp2-port-start", cfg.tcp2PortStart],
         ["--tcp2-port-end", cfg.tcp2PortEnd],
       );
+      if (cfg.tcp2Mode !== "stateful") {
+        commonArgs.push(["--tcp2-mode", cfg.tcp2Mode]);
+      }
     }
     if (cfg.enableCanary) {
       commonArgs.push(["--canary-interval-ms", cfg.canaryIntervalMs]);
@@ -161,24 +173,115 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     if (cfg.l35Protos.length > 0) {
       commonArgs.push(["--l35-protos", cfg.l35Protos.join(",")]);
     }
+    const hasV21 = wypieConfigHasV21Features(cfg);
     const tlsEnabled = wypieTlsCarrierEnabled(cfg);
+    const altTlsEnabled = wypieAltTlsCarrierEnabled(cfg);
+    const anyTlsEnabled = wypieAnyTlsCarrierEnabled(cfg);
     const quicEnabled = wypieQuicCarrierEnabled(cfg);
+    const srtpEnabled = wypieSrtpCarrierEnabled(cfg);
+    const sshEnabled = wypieSshCarrierEnabled(cfg);
+    const cdnWsEnabled = wypieCdnWsCarrierEnabled(cfg);
+    const turnEnabled = wypieTurnCarrierEnabled(cfg);
     const isReverse443 =
       cfg.connectMode === "reverse" ||
       (cfg.connectMode === "auto" && cfg.autoPreferredDirection === "reverse");
-    if (tlsEnabled && cfg.tlsSni) commonArgs.push(["--tls-sni", cfg.tlsSni]);
+    const listenerOnBridge =
+      cfg.carrierListenerSide === "bridge"
+        ? true
+        : cfg.carrierListenerSide === "node"
+          ? false
+          : isReverse443;
+    const listenerPeerIpv6 = listenerOnBridge
+      ? cfg.nodeIpv6AnyipAddr
+      : cfg.bridgeIpv6AnyipAddr;
+    const hasIpv6Listener = [
+      tlsEnabled ? cfg.tlsListen : null,
+      altTlsEnabled ? cfg.altTlsListen : null,
+      sshEnabled ? cfg.sshListen : null,
+      quicEnabled ? cfg.quicBind : null,
+      srtpEnabled ? cfg.srtpBind : null,
+      turnEnabled ? cfg.turnBind : null,
+    ].some((addr) => typeof addr === "string" && addr.trim().startsWith("["));
+    const firewallPeerIpv6 =
+      hasV21 && hasIpv6Listener && listenerPeerIpv6 ? listenerPeerIpv6 : null;
+    const firewallTurnRelayIp =
+      hasV21 && turnEnabled && cfg.turnRelay
+        ? extractWypieSocketHost(cfg.turnRelay)
+        : null;
+    if (anyTlsEnabled && cfg.tlsSni) commonArgs.push(["--tls-sni", cfg.tlsSni]);
+    if (anyTlsEnabled && cfg.tlsStreamQuantumBytes > 0) {
+      commonArgs.push(["--tls-stream-quantum-bytes", cfg.tlsStreamQuantumBytes]);
+    }
+    if (cdnWsEnabled && cfg.cdnWsHost) commonArgs.push(["--cdn-ws-host", cfg.cdnWsHost]);
+    if (cdnWsEnabled && cfg.cdnWsPath) commonArgs.push(["--cdn-ws-path", cfg.cdnWsPath]);
+    if (turnEnabled) commonArgs.push(["--turn-channel", cfg.turnChannel]);
+    if (cfg.adaptProbeSecs !== BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS) {
+      commonArgs.push(["--adapt-probe-secs", cfg.adaptProbeSecs]);
+    }
+    if (cfg.mirageMode !== "off") commonArgs.push(["--mirage-mode", cfg.mirageMode]);
+    if (cfg.morphProfile !== "auto") commonArgs.push(["--morph-profile", cfg.morphProfile]);
+    if (cfg.parasiteProfile !== "off") {
+      commonArgs.push(["--parasite-profile", cfg.parasiteProfile]);
+    }
     const listenerCarrierArgs: Array<[string, string | number]> = [
       ...(tlsEnabled && cfg.tlsListen ? ([["--tls-listen", cfg.tlsListen]] as Array<[string, string]>) : []),
-      ...(tlsEnabled && cfg.tlsDecoy ? ([["--tls-decoy", cfg.tlsDecoy]] as Array<[string, string]>) : []),
+      ...(anyTlsEnabled && cfg.tlsDecoy ? ([["--tls-decoy", cfg.tlsDecoy]] as Array<[string, string]>) : []),
+      ...(altTlsEnabled && cfg.altTlsListen ? ([["--alt-tls-listen", cfg.altTlsListen]] as Array<[string, string]>) : []),
+      ...(sshEnabled && cfg.sshListen ? ([["--ssh-listen", cfg.sshListen]] as Array<[string, string]>) : []),
+      ...(sshEnabled && cfg.sshDecoy ? ([["--ssh-decoy", cfg.sshDecoy]] as Array<[string, string]>) : []),
       ...(quicEnabled && cfg.quicBind ? ([["--quic-bind", cfg.quicBind]] as Array<[string, string]>) : []),
       ...(quicEnabled && cfg.quicDecoy ? ([["--quic-decoy", cfg.quicDecoy]] as Array<[string, string]>) : []),
+      ...(srtpEnabled && cfg.srtpBind ? ([["--srtp-bind", cfg.srtpBind]] as Array<[string, string]>) : []),
+      ...(cdnWsEnabled && cfg.cdnWsListen ? ([["--cdn-ws-listen", cfg.cdnWsListen]] as Array<[string, string]>) : []),
+      ...(turnEnabled && cfg.turnBind ? ([["--turn-bind", cfg.turnBind]] as Array<[string, string]>) : []),
+      ...(firewallPeerIpv6
+        ? ([["--firewall-peer-ipv6", firewallPeerIpv6]] as Array<[string, string]>)
+        : []),
+      ...(firewallTurnRelayIp
+        ? ([["--firewall-turn-relay-ip", firewallTurnRelayIp]] as Array<[string, string]>)
+        : []),
     ];
     const dialerCarrierArgs: Array<[string, string | number]> = [
       ...(tlsEnabled && cfg.tlsRemote ? ([["--tls-remote", cfg.tlsRemote]] as Array<[string, string]>) : []),
+      ...(altTlsEnabled && cfg.altTlsRemote ? ([["--alt-tls-remote", cfg.altTlsRemote]] as Array<[string, string]>) : []),
+      ...(sshEnabled && cfg.sshRemote ? ([["--ssh-remote", cfg.sshRemote]] as Array<[string, string]>) : []),
       ...(quicEnabled && cfg.quicRemote ? ([["--quic-remote", cfg.quicRemote]] as Array<[string, string]>) : []),
+      ...(srtpEnabled && cfg.srtpRemote ? ([["--srtp-remote", cfg.srtpRemote]] as Array<[string, string]>) : []),
+      ...(cdnWsEnabled && cfg.cdnWsRemote ? ([["--cdn-ws-remote", cfg.cdnWsRemote]] as Array<[string, string]>) : []),
+      ...(cdnWsEnabled && cfg.cdnWsTls && cfg.cdnWsSpkiPin
+        ? ([["--cdn-ws-spki-pin", cfg.cdnWsSpkiPin]] as Array<[string, string]>)
+        : []),
+      ...(turnEnabled && cfg.turnRelay ? ([["--turn-relay", cfg.turnRelay]] as Array<[string, string]>) : []),
     ];
-    const nodeCarrierArgs = isReverse443 ? dialerCarrierArgs : listenerCarrierArgs;
-    const bridgeCarrierArgs = isReverse443 ? listenerCarrierArgs : dialerCarrierArgs;
+    const dialerCarrierFlags: string[] = [
+      ...(cdnWsEnabled && cfg.cdnWsTls ? ["--cdn-ws-tls"] : []),
+    ];
+    const nodeCarrierArgs = listenerOnBridge ? dialerCarrierArgs : listenerCarrierArgs;
+    const bridgeCarrierArgs = listenerOnBridge ? listenerCarrierArgs : dialerCarrierArgs;
+    const nodeCarrierFlags = listenerOnBridge ? dialerCarrierFlags : [];
+    const bridgeCarrierFlags = listenerOnBridge ? [] : dialerCarrierFlags;
+    const nodeAnyipArgs: Array<[string, string | number]> = [
+      ...(cfg.nodeIpv6AnyipPrefix
+        ? ([["--ipv6-anyip-prefix", cfg.nodeIpv6AnyipPrefix]] as Array<[string, string]>)
+        : []),
+      ...(cfg.bridgeIpv6AnyipPrefix
+        ? ([["--ipv6-anyip-peer-prefix", cfg.bridgeIpv6AnyipPrefix]] as Array<[string, string]>)
+        : []),
+      ...(cfg.bridgeIpv6AnyipAddr
+        ? ([["--ipv6-anyip-peer-addr", cfg.bridgeIpv6AnyipAddr]] as Array<[string, string]>)
+        : []),
+    ];
+    const bridgeAnyipArgs: Array<[string, string | number]> = [
+      ...(cfg.bridgeIpv6AnyipPrefix
+        ? ([["--ipv6-anyip-prefix", cfg.bridgeIpv6AnyipPrefix]] as Array<[string, string]>)
+        : []),
+      ...(cfg.nodeIpv6AnyipPrefix
+        ? ([["--ipv6-anyip-peer-prefix", cfg.nodeIpv6AnyipPrefix]] as Array<[string, string]>)
+        : []),
+      ...(cfg.nodeIpv6AnyipAddr
+        ? ([["--ipv6-anyip-peer-addr", cfg.nodeIpv6AnyipAddr]] as Array<[string, string]>)
+        : []),
+    ];
     if (wypieRepo && wypieRepo !== WYPIE_DEFAULT_REPO) {
       commonArgs.push(["--repo", wypieRepo]);
     }
@@ -191,6 +294,10 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ...(cfg.enableSynapse ? ["--enable-synapse"] : []),
       ...(cfg.enableIcmpReply ? ["--enable-icmp-reply"] : []),
       ...(cfg.enableStunMorph ? ["--enable-stun-morph"] : []),
+      ...(cfg.ipv6AnyipZeroHeader ? ["--ipv6-anyip-zero-header"] : []),
+      ...(cfg.chiralBipartiteAf ? ["--chiral-bipartite-af"] : []),
+      ...(cfg.pqHybrid ? ["--pq-hybrid"] : []),
+      ...(anyTlsEnabled && cfg.tlsPqClientHello ? ["--tls-pq-client-hello"] : []),
       ...(!cfg.enableCanary ? ["--no-canary"] : []),
       ...(isBidirectional && cfg.connectMode === "auto"
         ? [cfg.autoFailback ? "--auto-failback" : "--no-auto-failback"]
@@ -206,6 +313,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
         : []),
       ...commonArgs,
       ...nodeCarrierArgs,
+      ...nodeAnyipArgs,
     ];
     const bridgeArgs: Array<[string, string | number]> = [
       ["--route-id", route.id],
@@ -215,14 +323,17 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--psk-file", `/etc/amnezia-bridge/wypie/${route.id}.psk`],
       ...commonArgs,
       ...bridgeCarrierArgs,
+      ...bridgeAnyipArgs,
     ];
+    const nodeFlags: string[] = [...commonFlags, ...nodeCarrierFlags];
     const bridgeFlags: string[] = [
       ...commonFlags,
+      ...bridgeCarrierFlags,
       ...(route.bridgeFrpsEnabled === false ? ["--disable-frps"] : []),
     ];
     return {
-      install: command(NODE_WYPIE_SCRIPT, nodeArgs, commonFlags, "bash"),
-      dryRun: command(NODE_WYPIE_SCRIPT, nodeArgs, [...commonFlags, "--dry-run"], "bash"),
+      install: command(NODE_WYPIE_SCRIPT, nodeArgs, nodeFlags, "bash"),
+      dryRun: command(NODE_WYPIE_SCRIPT, nodeArgs, [...nodeFlags, "--dry-run"], "bash"),
       remove: command(NODE_WYPIE_SCRIPT, [["--route-id", route.id]], ["--remove"], "bash"),
       bridgeInstall: command(BRIDGE_WYPIE_SCRIPT, bridgeArgs, bridgeFlags, "bash"),
       bridgeDryRun: command(BRIDGE_WYPIE_SCRIPT, bridgeArgs, [...bridgeFlags, "--dry-run"], "bash"),

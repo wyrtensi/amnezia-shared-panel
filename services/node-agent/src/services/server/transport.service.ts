@@ -30,6 +30,7 @@ const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
 const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
 const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
+const SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$/;
 const SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const DOWNLOAD_BASE_URL_RE = /^https:\/\/[^\s"'<>]{1,500}$/;
 const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
@@ -43,7 +44,32 @@ const WYPIE_L35_PROTOS = new Set([
   "ipip",
   "udplite",
   "sctp",
+  "ipcomp",
+  "rohc",
+  "wesp",
+  "dccp",
+  "ah",
+  "etherip",
+  "hip",
+  "shim6",
 ]);
+const WYPIE_TCP2_MODES = new Set(["stateful", "phantom", "half-chiral"]);
+const WYPIE_MIRAGE_MODES = new Set(["off", "citadel", "full"]);
+const WYPIE_MORPH_PROFILES = new Set(["auto", "uniform", "srtp", "quic", "dns-edns0"]);
+const WYPIE_PARASITE_PROFILES = new Set(["off", "openssh-git", "webrtc-720p", "dot-853"]);
+
+const isIpv6 = (value: string | undefined): value is string =>
+  typeof value === "string" && value.length >= 2 && value.length <= 45 && isIP(value) === 6;
+
+const isIpv6AnyipPrefix = (value: string | undefined): value is string => {
+  if (typeof value !== "string" || value.length < 4 || value.length > 48) return false;
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash !== value.lastIndexOf("/")) return false;
+  const addr = value.slice(0, slash);
+  const prefixLen = value.slice(slash + 1);
+  if (prefixLen !== "48" && prefixLen !== "64") return false;
+  return isIP(addr) === 6;
+};
 
 const isSocketAddr = (value: string | undefined): value is string => {
   if (typeof value !== "string" || value.length < 3 || value.length > 64) return false;
@@ -67,6 +93,7 @@ const NODE_TRANSPORT_CAPABILITIES = [
   "wypie.v1",
   "wypie.bidirectional.v1",
   "wypie.synapse.v1",
+  "wypie.v21.v1",
 ] as const;
 
 const VALID_ACTIONS = new Set<NodeTransportAction>([
@@ -356,7 +383,7 @@ export class TransportService {
         throw invalid();
       }
       if (payload.l35Protos !== undefined) {
-        if (!Array.isArray(payload.l35Protos) || payload.l35Protos.length > 8) {
+        if (!Array.isArray(payload.l35Protos) || payload.l35Protos.length > 16) {
           throw invalid();
         }
         const seen = new Set<string>();
@@ -380,6 +407,17 @@ export class TransportService {
         payload.quicBind,
         payload.quicRemote,
         payload.quicDecoy,
+        payload.altTlsListen,
+        payload.altTlsRemote,
+        payload.srtpBind,
+        payload.srtpRemote,
+        payload.sshListen,
+        payload.sshRemote,
+        payload.sshDecoy,
+        payload.cdnWsListen,
+        payload.cdnWsRemote,
+        payload.turnBind,
+        payload.turnRelay,
       ]) {
         if (addr !== undefined && !isSocketAddr(addr)) {
           throw invalid();
@@ -388,6 +426,128 @@ export class TransportService {
       if (
         payload.tlsSni !== undefined &&
         (payload.tlsSni.length > 253 || !SNI_RE.test(payload.tlsSni))
+      ) {
+        throw invalid();
+      }
+      if (payload.tcp2Mode !== undefined && !WYPIE_TCP2_MODES.has(payload.tcp2Mode)) {
+        throw invalid();
+      }
+      if (
+        payload.cdnWsHost !== undefined &&
+        (payload.cdnWsHost.length > 253 || !SNI_RE.test(payload.cdnWsHost))
+      ) {
+        throw invalid();
+      }
+      if (payload.cdnWsPath !== undefined && !PATH_RE.test(payload.cdnWsPath)) {
+        throw invalid();
+      }
+      if (payload.cdnWsTls !== undefined && typeof payload.cdnWsTls !== "boolean") {
+        throw invalid();
+      }
+      if (
+        payload.cdnWsSpkiPin !== undefined &&
+        (typeof payload.cdnWsSpkiPin !== "string" || !SPKI_PIN_RE.test(payload.cdnWsSpkiPin))
+      ) {
+        throw invalid();
+      }
+      if (payload.cdnWsTls === true && !payload.cdnWsSpkiPin) {
+        throw invalid();
+      }
+      if (payload.cdnWsSpkiPin !== undefined && payload.cdnWsTls !== true) {
+        throw invalid();
+      }
+      if (
+        payload.turnChannel !== undefined &&
+        (!Number.isInteger(payload.turnChannel) ||
+          payload.turnChannel < 16_384 ||
+          payload.turnChannel > 32_767)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.ipv6AnyipPrefix !== undefined &&
+        !isIpv6AnyipPrefix(payload.ipv6AnyipPrefix)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.ipv6AnyipPeerPrefix !== undefined &&
+        !isIpv6AnyipPrefix(payload.ipv6AnyipPeerPrefix)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.ipv6AnyipPeerAddr !== undefined &&
+        !isIpv6(payload.ipv6AnyipPeerAddr)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.ipv6AnyipZeroHeader !== undefined &&
+        typeof payload.ipv6AnyipZeroHeader !== "boolean"
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.ipv6AnyipZeroHeader === true &&
+        (!payload.ipv6AnyipPrefix || !payload.ipv6AnyipPeerPrefix)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.chiralBipartiteAf !== undefined &&
+        typeof payload.chiralBipartiteAf !== "boolean"
+      ) {
+        throw invalid();
+      }
+      if (payload.pqHybrid !== undefined && typeof payload.pqHybrid !== "boolean") {
+        throw invalid();
+      }
+      if (
+        payload.tlsPqClientHello !== undefined &&
+        typeof payload.tlsPqClientHello !== "boolean"
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.tlsStreamQuantumBytes !== undefined &&
+        (!Number.isInteger(payload.tlsStreamQuantumBytes) ||
+          (payload.tlsStreamQuantumBytes !== 0 &&
+            (payload.tlsStreamQuantumBytes < 65_536 ||
+              payload.tlsStreamQuantumBytes > 134_217_728)))
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.adaptProbeSecs !== undefined &&
+        (!Number.isInteger(payload.adaptProbeSecs) ||
+          payload.adaptProbeSecs < 5 ||
+          payload.adaptProbeSecs > 3_600)
+      ) {
+        throw invalid();
+      }
+      if (payload.mirageMode !== undefined && !WYPIE_MIRAGE_MODES.has(payload.mirageMode)) {
+        throw invalid();
+      }
+      if (payload.morphProfile !== undefined && !WYPIE_MORPH_PROFILES.has(payload.morphProfile)) {
+        throw invalid();
+      }
+      if (
+        payload.parasiteProfile !== undefined &&
+        !WYPIE_PARASITE_PROFILES.has(payload.parasiteProfile)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.firewallPeerIpv6 !== undefined &&
+        !isIpv6(payload.firewallPeerIpv6)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.firewallTurnRelayIp !== undefined &&
+        !isIpv4(payload.firewallTurnRelayIp) &&
+        !isIpv6(payload.firewallTurnRelayIp)
       ) {
         throw invalid();
       }

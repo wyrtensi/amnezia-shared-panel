@@ -4,11 +4,14 @@ import {
   BRIDGE_AGENT_REQUEST_TIMEOUT_MS,
   BRIDGE_AGENT_WYPIE_CAPABILITY,
   BRIDGE_DEFAULT_UDP_PORT_START,
+  BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS,
   BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
   WYPIE_BIDIRECTIONAL_CAPABILITY,
   WYPIE_BIDIRECTIONAL_MIN_VERSION,
   WYPIE_V14_CAPABILITY,
   WYPIE_V14_MIN_VERSION,
+  WYPIE_V21_CAPABILITY,
+  WYPIE_V21_MIN_VERSION,
   WYPIE_FALLBACK_TAG,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_MIN_VERSION,
@@ -19,6 +22,7 @@ import {
   bridgeRouteTelemetrySchema,
   deriveWypieTransportPort,
   deriveWytunnelTransportPort,
+  extractWypieSocketHost,
   isAllowedBridgeManagementUrl,
   isPureRawWytunnelConfig,
   isSymmetricFaketcpConfig,
@@ -27,10 +31,17 @@ import {
   isWytunnelVersionOutdated,
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
+  wypieAltTlsCarrierEnabled,
+  wypieAnyTlsCarrierEnabled,
+  wypieCdnWsCarrierEnabled,
   wypieConfigHasV14Features,
+  wypieConfigHasV21Features,
   wypieConfigNeedsReversePort,
   wypieQuicCarrierEnabled,
+  wypieSrtpCarrierEnabled,
+  wypieSshCarrierEnabled,
   wypieTlsCarrierEnabled,
+  wypieTurnCarrierEnabled,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresPsk,
   wytunnelConfigRequiresRawTransports,
@@ -705,6 +716,8 @@ export class BridgeTransportController {
     );
     const nodeWypieV14 = nodeCap.capabilities.includes(WYPIE_V14_CAPABILITY);
     const bridgeWypieV14 = bridgeCap.capabilities.includes(WYPIE_V14_CAPABILITY);
+    const nodeWypieV21 = nodeCap.capabilities.includes(WYPIE_V21_CAPABILITY);
+    const bridgeWypieV21 = bridgeCap.capabilities.includes(WYPIE_V21_CAPABILITY);
 
     const cfg = normalizeWytunnelTransportConfig(ctx.route.transportConfigJson);
     const wypieCfg = normalizeWypieTransportConfig(ctx.route.transportConfigJson);
@@ -830,6 +843,30 @@ export class BridgeTransportController {
           );
         }
       }
+      const hasV21 = wypieConfigHasV21Features(wypieCfg);
+      if (hasV21) {
+        if (!bridgeWypieV21) {
+          throw new ApiError(
+            409,
+            "Bridge agent does not support WyPie v2.1+ transport options (wypie.v21.v1); update bridge-agent first",
+            "BRIDGE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (!nodeWypieV21) {
+          throw new ApiError(
+            409,
+            "Node agent does not support WyPie v2.1+ transport options (wypie.v21.v1); update node-agent first",
+            "NODE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (isWypieVersionOutdated(version, WYPIE_V21_MIN_VERSION)) {
+          throw new ApiError(
+            409,
+            `WyPie ${version} does not support v2.1+ transport options; requires >= v${WYPIE_V21_MIN_VERSION}`,
+            "WYPIE_VERSION_UNSUPPORTED",
+          );
+        }
+      }
       const udpPoolStart = ctx.bridge.udpPortStart || BRIDGE_DEFAULT_UDP_PORT_START;
       const transportPort =
         ctx.route.transportPort ??
@@ -871,26 +908,108 @@ export class BridgeTransportController {
       }
 
       const tlsEnabled = wypieTlsCarrierEnabled(wypieCfg);
+      const altTlsEnabled = wypieAltTlsCarrierEnabled(wypieCfg);
+      const anyTlsEnabled = wypieAnyTlsCarrierEnabled(wypieCfg);
       const quicEnabled = wypieQuicCarrierEnabled(wypieCfg);
+      const srtpEnabled = wypieSrtpCarrierEnabled(wypieCfg);
+      const sshEnabled = wypieSshCarrierEnabled(wypieCfg);
+      const cdnWsEnabled = wypieCdnWsCarrierEnabled(wypieCfg);
+      const turnEnabled = wypieTurnCarrierEnabled(wypieCfg);
       const isReverse443 =
         wypieCfg.connectMode === "reverse" ||
         (wypieCfg.connectMode === "auto" && wypieCfg.autoPreferredDirection === "reverse");
+      const listenerOnBridge =
+        wypieCfg.carrierListenerSide === "bridge"
+          ? true
+          : wypieCfg.carrierListenerSide === "node"
+            ? false
+            : isReverse443;
+      const listenerPeerIpv6 = listenerOnBridge
+        ? wypieCfg.nodeIpv6AnyipAddr
+        : wypieCfg.bridgeIpv6AnyipAddr;
+      const hasIpv6Listener = [
+        tlsEnabled ? wypieCfg.tlsListen : null,
+        altTlsEnabled ? wypieCfg.altTlsListen : null,
+        sshEnabled ? wypieCfg.sshListen : null,
+        quicEnabled ? wypieCfg.quicBind : null,
+        srtpEnabled ? wypieCfg.srtpBind : null,
+        turnEnabled ? wypieCfg.turnBind : null,
+      ].some((addr) => typeof addr === "string" && addr.trim().startsWith("["));
+      const firewallPeerIpv6 =
+        hasV21 && hasIpv6Listener && listenerPeerIpv6 ? listenerPeerIpv6 : null;
+      const firewallTurnRelayIp =
+        hasV21 && turnEnabled && wypieCfg.turnRelay
+          ? extractWypieSocketHost(wypieCfg.turnRelay)
+          : null;
       const listenerCarrierFields: Record<string, unknown> = {
         ...(tlsEnabled && wypieCfg.tlsListen ? { tlsListen: wypieCfg.tlsListen } : {}),
-        ...(tlsEnabled && wypieCfg.tlsDecoy ? { tlsDecoy: wypieCfg.tlsDecoy } : {}),
+        ...(anyTlsEnabled && wypieCfg.tlsDecoy ? { tlsDecoy: wypieCfg.tlsDecoy } : {}),
+        ...(hasV21 && altTlsEnabled && wypieCfg.altTlsListen
+          ? { altTlsListen: wypieCfg.altTlsListen }
+          : {}),
+        ...(hasV21 && sshEnabled && wypieCfg.sshListen ? { sshListen: wypieCfg.sshListen } : {}),
+        ...(hasV21 && sshEnabled && wypieCfg.sshDecoy ? { sshDecoy: wypieCfg.sshDecoy } : {}),
         ...(quicEnabled && wypieCfg.quicBind ? { quicBind: wypieCfg.quicBind } : {}),
         ...(quicEnabled && wypieCfg.quicDecoy ? { quicDecoy: wypieCfg.quicDecoy } : {}),
+        ...(hasV21 && srtpEnabled && wypieCfg.srtpBind ? { srtpBind: wypieCfg.srtpBind } : {}),
+        ...(hasV21 && cdnWsEnabled && wypieCfg.cdnWsListen
+          ? { cdnWsListen: wypieCfg.cdnWsListen }
+          : {}),
+        ...(hasV21 && turnEnabled && wypieCfg.turnBind ? { turnBind: wypieCfg.turnBind } : {}),
+        ...(firewallPeerIpv6 ? { firewallPeerIpv6 } : {}),
+        ...(firewallTurnRelayIp ? { firewallTurnRelayIp } : {}),
       };
       const dialerCarrierFields: Record<string, unknown> = {
         ...(tlsEnabled && wypieCfg.tlsRemote ? { tlsRemote: wypieCfg.tlsRemote } : {}),
+        ...(hasV21 && altTlsEnabled && wypieCfg.altTlsRemote
+          ? { altTlsRemote: wypieCfg.altTlsRemote }
+          : {}),
+        ...(hasV21 && sshEnabled && wypieCfg.sshRemote ? { sshRemote: wypieCfg.sshRemote } : {}),
         ...(quicEnabled && wypieCfg.quicRemote ? { quicRemote: wypieCfg.quicRemote } : {}),
+        ...(hasV21 && srtpEnabled && wypieCfg.srtpRemote
+          ? { srtpRemote: wypieCfg.srtpRemote }
+          : {}),
+        ...(hasV21 && cdnWsEnabled && wypieCfg.cdnWsRemote
+          ? { cdnWsRemote: wypieCfg.cdnWsRemote }
+          : {}),
+        ...(hasV21 && cdnWsEnabled && wypieCfg.cdnWsTls ? { cdnWsTls: true } : {}),
+        ...(hasV21 && cdnWsEnabled && wypieCfg.cdnWsTls && wypieCfg.cdnWsSpkiPin
+          ? { cdnWsSpkiPin: wypieCfg.cdnWsSpkiPin }
+          : {}),
+        ...(hasV21 && turnEnabled && wypieCfg.turnRelay ? { turnRelay: wypieCfg.turnRelay } : {}),
       };
-      const exitCarrierFields: Record<string, unknown> = isReverse443
+      const exitCarrierFields: Record<string, unknown> = listenerOnBridge
         ? dialerCarrierFields
         : listenerCarrierFields;
-      const bridgeCarrierFields: Record<string, unknown> = isReverse443
+      const bridgeCarrierFields: Record<string, unknown> = listenerOnBridge
         ? listenerCarrierFields
         : dialerCarrierFields;
+      const nodeAnyipFields: Record<string, unknown> = hasV21
+        ? {
+            ...(wypieCfg.nodeIpv6AnyipPrefix
+              ? { ipv6AnyipPrefix: wypieCfg.nodeIpv6AnyipPrefix }
+              : {}),
+            ...(wypieCfg.bridgeIpv6AnyipPrefix
+              ? { ipv6AnyipPeerPrefix: wypieCfg.bridgeIpv6AnyipPrefix }
+              : {}),
+            ...(wypieCfg.bridgeIpv6AnyipAddr
+              ? { ipv6AnyipPeerAddr: wypieCfg.bridgeIpv6AnyipAddr }
+              : {}),
+          }
+        : {};
+      const bridgeAnyipFields: Record<string, unknown> = hasV21
+        ? {
+            ...(wypieCfg.bridgeIpv6AnyipPrefix
+              ? { ipv6AnyipPrefix: wypieCfg.bridgeIpv6AnyipPrefix }
+              : {}),
+            ...(wypieCfg.nodeIpv6AnyipPrefix
+              ? { ipv6AnyipPeerPrefix: wypieCfg.nodeIpv6AnyipPrefix }
+              : {}),
+            ...(wypieCfg.nodeIpv6AnyipAddr
+              ? { ipv6AnyipPeerAddr: wypieCfg.nodeIpv6AnyipAddr }
+              : {}),
+          }
+        : {};
       const commonWypieFields: Record<string, unknown> = {
         enableEsp: wypieCfg.enableEsp,
         enableTcp2: wypieCfg.enableTcp2,
@@ -907,7 +1026,32 @@ export class BridgeTransportController {
         ...(wypieCfg.l35Protos.length > 0 ? { l35Protos: wypieCfg.l35Protos } : {}),
         ...(wypieCfg.enableIcmpReply ? { enableIcmpReply: true } : {}),
         ...(wypieCfg.enableStunMorph ? { enableStunMorph: true } : {}),
-        ...(tlsEnabled && wypieCfg.tlsSni ? { tlsSni: wypieCfg.tlsSni } : {}),
+        ...(anyTlsEnabled && wypieCfg.tlsSni ? { tlsSni: wypieCfg.tlsSni } : {}),
+        ...(hasV21 && anyTlsEnabled && wypieCfg.tlsPqClientHello
+          ? { tlsPqClientHello: true }
+          : {}),
+        ...(hasV21 && anyTlsEnabled && wypieCfg.tlsStreamQuantumBytes > 0
+          ? { tlsStreamQuantumBytes: wypieCfg.tlsStreamQuantumBytes }
+          : {}),
+        ...(hasV21 && wypieCfg.enableTcp2 && wypieCfg.tcp2Mode !== "stateful"
+          ? { tcp2Mode: wypieCfg.tcp2Mode }
+          : {}),
+        ...(hasV21 && cdnWsEnabled && wypieCfg.cdnWsHost ? { cdnWsHost: wypieCfg.cdnWsHost } : {}),
+        ...(hasV21 && cdnWsEnabled && wypieCfg.cdnWsPath ? { cdnWsPath: wypieCfg.cdnWsPath } : {}),
+        ...(hasV21 && turnEnabled ? { turnChannel: wypieCfg.turnChannel } : {}),
+        ...(hasV21 && wypieCfg.ipv6AnyipZeroHeader ? { ipv6AnyipZeroHeader: true } : {}),
+        ...(hasV21 && wypieCfg.chiralBipartiteAf ? { chiralBipartiteAf: true } : {}),
+        ...(hasV21 && wypieCfg.pqHybrid ? { pqHybrid: true } : {}),
+        ...(hasV21 && wypieCfg.adaptProbeSecs !== BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS
+          ? { adaptProbeSecs: wypieCfg.adaptProbeSecs }
+          : {}),
+        ...(hasV21 && wypieCfg.mirageMode !== "off" ? { mirageMode: wypieCfg.mirageMode } : {}),
+        ...(hasV21 && wypieCfg.morphProfile !== "auto"
+          ? { morphProfile: wypieCfg.morphProfile }
+          : {}),
+        ...(hasV21 && wypieCfg.parasiteProfile !== "off"
+          ? { parasiteProfile: wypieCfg.parasiteProfile }
+          : {}),
         ...(isWypieBidirectional
           ? {
               connectMode: wypieCfg.connectMode,
@@ -967,6 +1111,7 @@ export class BridgeTransportController {
             transportPort,
             ...commonWypieFields,
             ...exitCarrierFields,
+            ...nodeAnyipFields,
           });
           steps.push({ target: "node", action: "stage_wypie", ...nodeStage });
           if (!nodeStage.ok) {
@@ -1003,6 +1148,7 @@ export class BridgeTransportController {
                 transportPort,
                 ...commonWypieFields,
                 ...bridgeCarrierFields,
+                ...bridgeAnyipFields,
               });
               steps.push({ target: "bridge", action: "apply_wypie", ...bridgeApply });
               if (!bridgeApply.ok) {

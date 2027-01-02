@@ -89,6 +89,10 @@ export const WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 export const WYPIE_BIDIRECTIONAL_MIN_VERSION = "1.3.0";
 export const WYPIE_V14_CAPABILITY = "wypie.synapse.v1" as const;
 export const WYPIE_V14_MIN_VERSION = "1.4.0";
+export const WYPIE_V21_CAPABILITY = "wypie.v21.v1" as const;
+export const WYPIE_V21_MIN_VERSION = "2.1.0";
+export const BRIDGE_WYPIE_DEFAULT_TURN_CHANNEL = 16_385;
+export const BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS = 30;
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START = 41100;
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END = 41131;
 export const BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS = 4;
@@ -112,6 +116,18 @@ export const WYPIE_ACTIVE_DIRECTIONS = ["forward", "reverse", "none"] as const;
 export const wypieActiveDirectionSchema = z.enum(WYPIE_ACTIVE_DIRECTIONS);
 export type WypieActiveDirection = z.infer<typeof wypieActiveDirectionSchema>;
 
+export const WYPIE_V21_L35_PROTOS = [
+  "ipcomp",
+  "rohc",
+  "wesp",
+  "dccp",
+  "ah",
+  "etherip",
+  "hip",
+  "shim6",
+] as const;
+export type WypieV21L35Proto = (typeof WYPIE_V21_L35_PROTOS)[number];
+
 export const WYPIE_L35_PROTOS = [
   "esp",
   "gre",
@@ -121,9 +137,94 @@ export const WYPIE_L35_PROTOS = [
   "ipip",
   "udplite",
   "sctp",
+  ...WYPIE_V21_L35_PROTOS,
 ] as const;
 export const wypieL35ProtoSchema = z.enum(WYPIE_L35_PROTOS);
 export type WypieL35Proto = z.infer<typeof wypieL35ProtoSchema>;
+
+export const WYPIE_TCP2_MODES = ["stateful", "phantom", "half-chiral"] as const;
+export const wypieTcp2ModeSchema = z.enum(WYPIE_TCP2_MODES);
+export type WypieTcp2Mode = z.infer<typeof wypieTcp2ModeSchema>;
+
+export const WYPIE_CARRIER_LISTENER_SIDES = ["auto", "node", "bridge"] as const;
+export const wypieCarrierListenerSideSchema = z.enum(WYPIE_CARRIER_LISTENER_SIDES);
+export type WypieCarrierListenerSide = z.infer<typeof wypieCarrierListenerSideSchema>;
+
+export const WYPIE_MIRAGE_MODES = ["off", "citadel", "full"] as const;
+export const wypieMirageModeSchema = z.enum(WYPIE_MIRAGE_MODES);
+export type WypieMirageMode = z.infer<typeof wypieMirageModeSchema>;
+
+export const WYPIE_MORPH_PROFILES = [
+  "auto",
+  "uniform",
+  "srtp",
+  "quic",
+  "dns-edns0",
+] as const;
+export const wypieMorphProfileSchema = z.enum(WYPIE_MORPH_PROFILES);
+export type WypieMorphProfile = z.infer<typeof wypieMorphProfileSchema>;
+
+export const WYPIE_PARASITE_PROFILES = [
+  "off",
+  "openssh-git",
+  "webrtc-720p",
+  "dot-853",
+] as const;
+export const wypieParasiteProfileSchema = z.enum(WYPIE_PARASITE_PROFILES);
+export type WypieParasiteProfile = z.infer<typeof wypieParasiteProfileSchema>;
+
+const WYPIE_CDN_WS_PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
+const WYPIE_SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$/;
+
+const isValidIpv6Literal = (value: string): boolean => z.ipv6().safeParse(value).success;
+
+const isValidWypieIpv6AnyipPrefix = (value: string): boolean => {
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash !== value.lastIndexOf("/")) return false;
+  const addr = value.slice(0, slash);
+  const prefixLen = value.slice(slash + 1);
+  if (prefixLen !== "48" && prefixLen !== "64") return false;
+  return isValidIpv6Literal(addr);
+};
+
+export const wypieCdnWsPathSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(WYPIE_CDN_WS_PATH_RE, "Must be a URL path starting with '/'");
+
+export const wypieSpkiPinSchema = z
+  .string()
+  .trim()
+  .regex(
+    WYPIE_SPKI_PIN_RE,
+    "Must be a 64-char hex or 43-char base64 SHA-256 SPKI pin",
+  );
+
+export const wypieIpv6AnyipPrefixSchema = z
+  .string()
+  .trim()
+  .min(4)
+  .max(48)
+  .refine(isValidWypieIpv6AnyipPrefix, {
+    message: "Must be a valid IPv6 /48 or /64 CIDR prefix",
+  });
+
+export const wypieIpv6AddrSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(45)
+  .refine(isValidIpv6Literal, {
+    message: "Must be a valid plain IPv6 address",
+  });
+
+export const wypieTlsStreamQuantumBytesSchema = z
+  .int()
+  .refine((v) => v === 0 || (v >= 65_536 && v <= 134_217_728), {
+    message: "tlsStreamQuantumBytes must be 0 (off) or between 65536 and 134217728",
+  });
 
 const WYPIE_TLS_SNI_RE =
   /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
@@ -151,6 +252,24 @@ const isValidWypieSocketAddr = (value: string): boolean => {
     }
   }
   return false;
+};
+
+/**
+ * Extract the bare IPv4 or IPv6 host literal from a WyPie socket address
+ * (`IPv4:PORT` or `[IPv6]:PORT`, stripping brackets and `:PORT`).
+ * Returns `null` when absent or malformed.
+ */
+export const extractWypieSocketHost = (
+  addr: string | null | undefined,
+): string | null => {
+  const trimmed = addr?.trim() ?? "";
+  if (!trimmed || !isValidWypieSocketAddr(trimmed)) return null;
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    return end > 1 ? trimmed.slice(1, end) : null;
+  }
+  const colon = trimmed.lastIndexOf(":");
+  return colon > 0 ? trimmed.slice(0, colon) : null;
 };
 
 export const wypieSocketAddrSchema = z
@@ -275,7 +394,7 @@ const wypieTransportConfigFields = {
   /** Enable Chiral Rendezvous Protocol (64B Synapse multi-carrier handshake, WyPie v1.4+). */
   enableSynapse: z.boolean(),
   /** Plane 2 L3.5 carrier protocols (`esp` maps to `--enable-esp` on WyPie; others pass to `--l35-protos`). */
-  l35Protos: z.array(wypieL35ProtoSchema).max(8),
+  l35Protos: z.array(wypieL35ProtoSchema).max(16),
   /** Enable stateless ICMP Echo Reply (Type 0 / Type 129) carrier (WyPie v1.4+). */
   enableIcmpReply: z.boolean(),
   /** Enable RFC 5389 STUN Binding morphing for UDP Synapse capsules (WyPie v1.4+). */
@@ -284,9 +403,9 @@ const wypieTransportConfigFields = {
   tlsListen: wypieSocketAddrSchema.nullable().optional(),
   /** Optional remote TCP :443 endpoint for KernelTlsCarrier. */
   tlsRemote: wypieSocketAddrSchema.nullable().optional(),
-  /** Optional local HTTPS decoy backend address for KernelTlsCarrier. */
+  /** Optional local HTTPS decoy backend address for KernelTlsCarrier (applies to TLS and Alt-TLS). */
   tlsDecoy: wypieSocketAddrSchema.nullable().optional(),
-  /** Optional SNI hostname for KernelTlsCarrier (passed to both Bridge and Exit when TLS is enabled). */
+  /** Optional SNI hostname for KernelTlsCarrier (passed to both Bridge and Exit when TLS or Alt-TLS is enabled). */
   tlsSni: wypieTlsSniSchema.nullable().optional(),
   /** Optional UDP :443 bind address for QuicShortHeaderCarrier. */
   quicBind: wypieSocketAddrSchema.nullable().optional(),
@@ -294,6 +413,68 @@ const wypieTransportConfigFields = {
   quicRemote: wypieSocketAddrSchema.nullable().optional(),
   /** Optional local UDP HTTP/3 decoy backend address for QuicShortHeaderCarrier. */
   quicDecoy: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional non-443 TLS listener address (WyPie v2.1+). */
+  altTlsListen: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional non-443 TLS remote endpoint (WyPie v2.1+). */
+  altTlsRemote: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional SRTP UDP bind address (WyPie v2.1+). */
+  srtpBind: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional SRTP UDP remote endpoint (WyPie v2.1+). */
+  srtpRemote: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional SSH carrier listener address (WyPie v2.1+). */
+  sshListen: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional SSH carrier remote endpoint (WyPie v2.1+). */
+  sshRemote: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional local SSH decoy backend address (WyPie v2.1+). */
+  sshDecoy: wypieSocketAddrSchema.nullable().optional(),
+  /** TCP2 mode (`stateful` | `phantom` | `half-chiral`, WyPie v2.1+). */
+  tcp2Mode: wypieTcp2ModeSchema,
+  /** Explicit listener side override for Synapse carriers (`auto` | `node` | `bridge`, WyPie v2.1+). */
+  carrierListenerSide: wypieCarrierListenerSideSchema,
+  /** Optional CDN WebSocket listener address (WyPie v2.1+). */
+  cdnWsListen: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional CDN WebSocket remote endpoint (WyPie v2.1+). */
+  cdnWsRemote: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional CDN WebSocket Host header / SNI (WyPie v2.1+). */
+  cdnWsHost: wypieTlsSniSchema.nullable().optional(),
+  /** Optional CDN WebSocket request path (WyPie v2.1+). */
+  cdnWsPath: wypieCdnWsPathSchema.nullable().optional(),
+  /** Enable TLS on CDN WebSocket dialer (requires `cdnWsSpkiPin`, WyPie v2.1+). */
+  cdnWsTls: z.boolean(),
+  /** Required SHA-256 SPKI pin when `cdnWsTls === true` (WyPie v2.1+). */
+  cdnWsSpkiPin: wypieSpkiPinSchema.nullable().optional(),
+  /** Optional TURN carrier UDP bind address (WyPie v2.1+). */
+  turnBind: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional TURN relay address (WyPie v2.1+). */
+  turnRelay: wypieSocketAddrSchema.nullable().optional(),
+  /** TURN ChannelData channel number (`16384..=32767`, default `16385`, WyPie v2.1+). */
+  turnChannel: z.int().min(16_384).max(32_767),
+  /** Optional bridge IPv6 AnyIP `/48` or `/64` prefix (WyPie v2.1+). */
+  bridgeIpv6AnyipPrefix: wypieIpv6AnyipPrefixSchema.nullable().optional(),
+  /** Optional node IPv6 AnyIP `/48` or `/64` prefix (WyPie v2.1+). */
+  nodeIpv6AnyipPrefix: wypieIpv6AnyipPrefixSchema.nullable().optional(),
+  /** Optional bridge plain IPv6 AnyIP address (WyPie v2.1+). */
+  bridgeIpv6AnyipAddr: wypieIpv6AddrSchema.nullable().optional(),
+  /** Optional node plain IPv6 AnyIP address (WyPie v2.1+). */
+  nodeIpv6AnyipAddr: wypieIpv6AddrSchema.nullable().optional(),
+  /** Enable IPv6 AnyIP zero-header mode (requires both bridge and node prefixes, WyPie v2.1+). */
+  ipv6AnyipZeroHeader: z.boolean(),
+  /** Enable chiral bipartite IPv4/IPv6 address-family split (WyPie v2.1+). */
+  chiralBipartiteAf: z.boolean(),
+  /** Enable post-quantum hybrid key exchange (WyPie v2.1+). */
+  pqHybrid: z.boolean(),
+  /** Enable PQ ClientHello mimicry on TLS / Alt-TLS carriers (WyPie v2.1+). */
+  tlsPqClientHello: z.boolean(),
+  /** TLS stream rotation quantum in bytes (`0` or `65536..=134217728`, WyPie v2.1+). */
+  tlsStreamQuantumBytes: wypieTlsStreamQuantumBytesSchema,
+  /** Adaptive carrier probe interval in seconds (`5..=3600`, default `30`, WyPie v2.1+). */
+  adaptProbeSecs: z.int().min(5).max(3_600),
+  /** Mirage decoy cover traffic mode (`off` | `citadel` | `full`, WyPie v2.1+). */
+  mirageMode: wypieMirageModeSchema,
+  /** Packet morphing profile (`auto` | `uniform` | `srtp` | `quic` | `dns-edns0`, WyPie v2.1+). */
+  morphProfile: wypieMorphProfileSchema,
+  /** Traffic parasite mimicry profile (`off` | `openssh-git` | `webrtc-720p` | `dot-853`, WyPie v2.1+). */
+  parasiteProfile: wypieParasiteProfileSchema,
 };
 
 export const wypieTransportConfigBaseSchema = z.object({
@@ -336,6 +517,41 @@ export const wypieTransportConfigBaseSchema = z.object({
   l35Protos: wypieTransportConfigFields.l35Protos.default([]),
   enableIcmpReply: wypieTransportConfigFields.enableIcmpReply.default(false),
   enableStunMorph: wypieTransportConfigFields.enableStunMorph.default(false),
+  altTlsListen: wypieTransportConfigFields.altTlsListen.default(null),
+  altTlsRemote: wypieTransportConfigFields.altTlsRemote.default(null),
+  srtpBind: wypieTransportConfigFields.srtpBind.default(null),
+  srtpRemote: wypieTransportConfigFields.srtpRemote.default(null),
+  sshListen: wypieTransportConfigFields.sshListen.default(null),
+  sshRemote: wypieTransportConfigFields.sshRemote.default(null),
+  sshDecoy: wypieTransportConfigFields.sshDecoy.default(null),
+  tcp2Mode: wypieTransportConfigFields.tcp2Mode.default("stateful"),
+  carrierListenerSide: wypieTransportConfigFields.carrierListenerSide.default("auto"),
+  cdnWsListen: wypieTransportConfigFields.cdnWsListen.default(null),
+  cdnWsRemote: wypieTransportConfigFields.cdnWsRemote.default(null),
+  cdnWsHost: wypieTransportConfigFields.cdnWsHost.default(null),
+  cdnWsPath: wypieTransportConfigFields.cdnWsPath.default(null),
+  cdnWsTls: wypieTransportConfigFields.cdnWsTls.default(false),
+  cdnWsSpkiPin: wypieTransportConfigFields.cdnWsSpkiPin.default(null),
+  turnBind: wypieTransportConfigFields.turnBind.default(null),
+  turnRelay: wypieTransportConfigFields.turnRelay.default(null),
+  turnChannel: wypieTransportConfigFields.turnChannel.default(
+    BRIDGE_WYPIE_DEFAULT_TURN_CHANNEL,
+  ),
+  bridgeIpv6AnyipPrefix: wypieTransportConfigFields.bridgeIpv6AnyipPrefix.default(null),
+  nodeIpv6AnyipPrefix: wypieTransportConfigFields.nodeIpv6AnyipPrefix.default(null),
+  bridgeIpv6AnyipAddr: wypieTransportConfigFields.bridgeIpv6AnyipAddr.default(null),
+  nodeIpv6AnyipAddr: wypieTransportConfigFields.nodeIpv6AnyipAddr.default(null),
+  ipv6AnyipZeroHeader: wypieTransportConfigFields.ipv6AnyipZeroHeader.default(false),
+  chiralBipartiteAf: wypieTransportConfigFields.chiralBipartiteAf.default(false),
+  pqHybrid: wypieTransportConfigFields.pqHybrid.default(false),
+  tlsPqClientHello: wypieTransportConfigFields.tlsPqClientHello.default(false),
+  tlsStreamQuantumBytes: wypieTransportConfigFields.tlsStreamQuantumBytes.default(0),
+  adaptProbeSecs: wypieTransportConfigFields.adaptProbeSecs.default(
+    BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS,
+  ),
+  mirageMode: wypieTransportConfigFields.mirageMode.default("off"),
+  morphProfile: wypieTransportConfigFields.morphProfile.default("auto"),
+  parasiteProfile: wypieTransportConfigFields.parasiteProfile.default("off"),
 });
 
 export const wypieTransportConfigPatchSchema = z
@@ -366,12 +582,24 @@ export const wypieTransportConfigSchema = wypieTransportConfigBaseSchema.superRe
       });
     }
     const tlsEnabled = Boolean(value.tlsListen || value.tlsRemote);
+    const altTlsEnabled = Boolean(value.altTlsListen || value.altTlsRemote);
     const quicEnabled = Boolean(value.quicBind || value.quicRemote);
+    const srtpEnabled = Boolean(value.srtpBind || value.srtpRemote);
+    const sshEnabled = Boolean(value.sshListen || value.sshRemote);
+    const cdnWsEnabled = Boolean(value.cdnWsListen || value.cdnWsRemote);
+    const turnEnabled = Boolean(value.turnBind || value.turnRelay);
     if (Boolean(value.tlsListen) !== Boolean(value.tlsRemote)) {
       ctx.addIssue({
         code: "custom",
         path: [value.tlsListen ? "tlsRemote" : "tlsListen"],
         message: "TLS carrier requires both tlsListen and tlsRemote endpoints",
+      });
+    }
+    if (Boolean(value.altTlsListen) !== Boolean(value.altTlsRemote)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.altTlsListen ? "altTlsRemote" : "altTlsListen"],
+        message: "Alt-TLS carrier requires both altTlsListen and altTlsRemote endpoints",
       });
     }
     if (Boolean(value.quicBind) !== Boolean(value.quicRemote)) {
@@ -381,18 +609,83 @@ export const wypieTransportConfigSchema = wypieTransportConfigBaseSchema.superRe
         message: "QUIC carrier requires both quicBind and quicRemote endpoints",
       });
     }
-    const hasV14Carriers =
+    if (Boolean(value.srtpBind) !== Boolean(value.srtpRemote)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.srtpBind ? "srtpRemote" : "srtpBind"],
+        message: "SRTP carrier requires both srtpBind and srtpRemote endpoints",
+      });
+    }
+    if (Boolean(value.sshListen) !== Boolean(value.sshRemote)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.sshListen ? "sshRemote" : "sshListen"],
+        message: "SSH carrier requires both sshListen and sshRemote endpoints",
+      });
+    }
+    if (Boolean(value.cdnWsListen) !== Boolean(value.cdnWsRemote)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.cdnWsListen ? "cdnWsRemote" : "cdnWsListen"],
+        message: "CDN WS carrier requires both cdnWsListen and cdnWsRemote endpoints",
+      });
+    }
+    if (Boolean(value.turnBind) !== Boolean(value.turnRelay)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.turnBind ? "turnRelay" : "turnBind"],
+        message: "TURN carrier requires both turnBind and turnRelay endpoints",
+      });
+    }
+    if (value.cdnWsTls && value.cdnWsSpkiPin == null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cdnWsSpkiPin"],
+        message: "cdnWsSpkiPin is required when cdnWsTls is true",
+      });
+    }
+    if (!value.cdnWsTls && value.cdnWsSpkiPin != null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cdnWsTls"],
+        message: "cdnWsTls must be true when cdnWsSpkiPin is set",
+      });
+    }
+    if (value.ipv6AnyipZeroHeader) {
+      if (value.bridgeIpv6AnyipPrefix == null) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["bridgeIpv6AnyipPrefix"],
+          message:
+            "bridgeIpv6AnyipPrefix is required when ipv6AnyipZeroHeader is true",
+        });
+      }
+      if (value.nodeIpv6AnyipPrefix == null) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["nodeIpv6AnyipPrefix"],
+          message:
+            "nodeIpv6AnyipPrefix is required when ipv6AnyipZeroHeader is true",
+        });
+      }
+    }
+    const hasSynapseCarriers =
       value.l35Protos.length > 0 ||
       value.enableIcmpReply ||
       value.enableStunMorph ||
       tlsEnabled ||
-      quicEnabled;
-    if (hasV14Carriers && !value.enableSynapse) {
+      altTlsEnabled ||
+      quicEnabled ||
+      srtpEnabled ||
+      sshEnabled ||
+      cdnWsEnabled ||
+      turnEnabled;
+    if (hasSynapseCarriers && !value.enableSynapse) {
       ctx.addIssue({
         code: "custom",
         path: ["enableSynapse"],
         message:
-          "enableSynapse must be true when v1.4+ carriers (l35Protos, enableIcmpReply, enableStunMorph, TLS, or QUIC) are configured",
+          "enableSynapse must be true when Synapse carriers (l35Protos, enableIcmpReply, enableStunMorph, TLS, Alt-TLS, QUIC, SRTP, SSH, CDN-WS, or TURN) are configured",
       });
     }
   },
@@ -410,9 +703,36 @@ export const wypieTlsCarrierEnabled = (
   cfg: Pick<WypieTransportConfig, "tlsListen" | "tlsRemote">,
 ): boolean => Boolean(cfg.tlsListen || cfg.tlsRemote);
 
+export const wypieAltTlsCarrierEnabled = (
+  cfg: Pick<WypieTransportConfig, "altTlsListen" | "altTlsRemote">,
+): boolean => Boolean(cfg.altTlsListen || cfg.altTlsRemote);
+
+export const wypieAnyTlsCarrierEnabled = (
+  cfg: Pick<
+    WypieTransportConfig,
+    "tlsListen" | "tlsRemote" | "altTlsListen" | "altTlsRemote"
+  >,
+): boolean => wypieTlsCarrierEnabled(cfg) || wypieAltTlsCarrierEnabled(cfg);
+
 export const wypieQuicCarrierEnabled = (
   cfg: Pick<WypieTransportConfig, "quicBind" | "quicRemote">,
 ): boolean => Boolean(cfg.quicBind || cfg.quicRemote);
+
+export const wypieSshCarrierEnabled = (
+  cfg: Pick<WypieTransportConfig, "sshListen" | "sshRemote">,
+): boolean => Boolean(cfg.sshListen || cfg.sshRemote);
+
+export const wypieSrtpCarrierEnabled = (
+  cfg: Pick<WypieTransportConfig, "srtpBind" | "srtpRemote">,
+): boolean => Boolean(cfg.srtpBind || cfg.srtpRemote);
+
+export const wypieCdnWsCarrierEnabled = (
+  cfg: Pick<WypieTransportConfig, "cdnWsListen" | "cdnWsRemote">,
+): boolean => Boolean(cfg.cdnWsListen || cfg.cdnWsRemote);
+
+export const wypieTurnCarrierEnabled = (
+  cfg: Pick<WypieTransportConfig, "turnBind" | "turnRelay">,
+): boolean => Boolean(cfg.turnBind || cfg.turnRelay);
 
 export const wypieConfigHasV14Features = (
   cfg: Pick<
@@ -433,6 +753,79 @@ export const wypieConfigHasV14Features = (
   cfg.enableStunMorph ||
   wypieTlsCarrierEnabled(cfg) ||
   wypieQuicCarrierEnabled(cfg);
+
+const WYPIE_V21_L35_PROTO_SET: ReadonlySet<string> = new Set(WYPIE_V21_L35_PROTOS);
+
+export const wypieConfigHasV21Features = (
+  cfg: Pick<
+    WypieTransportConfig,
+    | "l35Protos"
+    | "altTlsListen"
+    | "altTlsRemote"
+    | "srtpBind"
+    | "srtpRemote"
+    | "sshListen"
+    | "sshRemote"
+    | "sshDecoy"
+    | "enableTcp2"
+    | "tcp2Mode"
+    | "carrierListenerSide"
+    | "cdnWsListen"
+    | "cdnWsRemote"
+    | "cdnWsHost"
+    | "cdnWsPath"
+    | "cdnWsTls"
+    | "cdnWsSpkiPin"
+    | "turnBind"
+    | "turnRelay"
+    | "turnChannel"
+    | "bridgeIpv6AnyipPrefix"
+    | "nodeIpv6AnyipPrefix"
+    | "bridgeIpv6AnyipAddr"
+    | "nodeIpv6AnyipAddr"
+    | "ipv6AnyipZeroHeader"
+    | "chiralBipartiteAf"
+    | "pqHybrid"
+    | "tlsPqClientHello"
+    | "tlsStreamQuantumBytes"
+    | "adaptProbeSecs"
+    | "mirageMode"
+    | "morphProfile"
+    | "parasiteProfile"
+  >,
+): boolean =>
+  cfg.l35Protos.some((proto) => WYPIE_V21_L35_PROTO_SET.has(proto)) ||
+  cfg.altTlsListen != null ||
+  cfg.altTlsRemote != null ||
+  cfg.srtpBind != null ||
+  cfg.srtpRemote != null ||
+  cfg.sshListen != null ||
+  cfg.sshRemote != null ||
+  cfg.sshDecoy != null ||
+  (cfg.enableTcp2 && cfg.tcp2Mode !== "stateful") ||
+  cfg.carrierListenerSide !== "auto" ||
+  cfg.cdnWsListen != null ||
+  cfg.cdnWsRemote != null ||
+  cfg.cdnWsHost != null ||
+  cfg.cdnWsPath != null ||
+  cfg.cdnWsSpkiPin != null ||
+  cfg.cdnWsTls === true ||
+  cfg.turnBind != null ||
+  cfg.turnRelay != null ||
+  cfg.turnChannel !== BRIDGE_WYPIE_DEFAULT_TURN_CHANNEL ||
+  cfg.bridgeIpv6AnyipPrefix != null ||
+  cfg.nodeIpv6AnyipPrefix != null ||
+  cfg.bridgeIpv6AnyipAddr != null ||
+  cfg.nodeIpv6AnyipAddr != null ||
+  cfg.ipv6AnyipZeroHeader === true ||
+  cfg.chiralBipartiteAf === true ||
+  cfg.pqHybrid === true ||
+  cfg.tlsPqClientHello === true ||
+  cfg.tlsStreamQuantumBytes > 0 ||
+  cfg.adaptProbeSecs !== BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS ||
+  cfg.mirageMode !== "off" ||
+  cfg.morphProfile !== "auto" ||
+  cfg.parasiteProfile !== "off";
 
 export const normalizeWypieTransportConfig = (input: unknown): WypieTransportConfig => {
   const parsed = wypieTransportConfigSchema.safeParse(input ?? {});
@@ -907,6 +1300,16 @@ export const bridgeRouteTelemetrySchema = z.object({
   lastSwitchReason: z.string().max(128).nullable().optional(),
   antiFlapCooldownMs: z.int().nonnegative().nullable().optional(),
   zeroHeaderFallbackActive: z.boolean().nullable().optional(),
+  activeMorphProfile: z.string().max(64).nullable().optional(),
+  effectiveInnerMtu: z.int().nonnegative().nullable().optional(),
+  uplinkPlane: z.string().max(64).nullable().optional(),
+  downlinkPlane: z.string().max(64).nullable().optional(),
+  spoofedSrcDrops: z.int().nonnegative().nullable().optional(),
+  decoySplicesTotal: z.int().nonnegative().nullable().optional(),
+  quicRxFrames: z.int().nonnegative().nullable().optional(),
+  tlsRxFrames: z.int().nonnegative().nullable().optional(),
+  wsRxFrames: z.int().nonnegative().nullable().optional(),
+  turnRxFrames: z.int().nonnegative().nullable().optional(),
   connectMode: wytunnelConnectModeSchema.optional(),
   activeDirection: wytunnelActiveDirectionSchema.optional(),
   ebpfMode: z.enum(["nic", "userspace_fallback"]).optional(),

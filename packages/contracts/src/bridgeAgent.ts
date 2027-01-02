@@ -8,10 +8,19 @@ import {
   bridgeTrafficTodaySchema,
   publicIpv4Schema,
   wypieAutoDirectionSchema,
+  wypieCdnWsPathSchema,
   wypieConnectModeSchema,
+  wypieIpv6AddrSchema,
+  wypieIpv6AnyipPrefixSchema,
   wypieL35ProtoSchema,
+  wypieMirageModeSchema,
+  wypieMorphProfileSchema,
+  wypieParasiteProfileSchema,
   wypieSocketAddrSchema,
+  wypieSpkiPinSchema,
+  wypieTcp2ModeSchema,
   wypieTlsSniSchema,
+  wypieTlsStreamQuantumBytesSchema,
   wytunnelAutoDirectionSchema,
   wytunnelCipherSchema,
   wytunnelConnectModeSchema,
@@ -46,6 +55,8 @@ export const BRIDGE_AGENT_WYPIE_CAPABILITY = "wypie.v1";
 export const BRIDGE_AGENT_WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 /** Capability reported by bridge-agents and node-agents supporting WyPie v1.4+ Synapse/L3.5/:443 transports. */
 export const BRIDGE_AGENT_WYPIE_V14_CAPABILITY = "wypie.synapse.v1";
+/** Capability reported by bridge-agents and node-agents supporting WyPie v2.1+ non-443/AnyIP/PQ/morph transports. */
+export const BRIDGE_AGENT_WYPIE_V21_CAPABILITY = "wypie.v21.v1";
 
 const wytunnelReleaseTagSchema = z.string().regex(/^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/);
 const wytunnelRepoSchema = z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/);
@@ -141,7 +152,7 @@ export const bridgeAgentTransportApplyWypieRequestSchema = z.strictObject({
   autoFailback: z.boolean().optional(),
   autoFailbackProbeSec: z.int().min(30).max(3600).optional(),
   enableSynapse: z.boolean().optional(),
-  l35Protos: z.array(wypieL35ProtoSchema).max(8).optional(),
+  l35Protos: z.array(wypieL35ProtoSchema).max(16).optional(),
   enableIcmpReply: z.boolean().optional(),
   enableStunMorph: z.boolean().optional(),
   tlsListen: wypieSocketAddrSchema.optional(),
@@ -151,8 +162,88 @@ export const bridgeAgentTransportApplyWypieRequestSchema = z.strictObject({
   quicBind: wypieSocketAddrSchema.optional(),
   quicRemote: wypieSocketAddrSchema.optional(),
   quicDecoy: wypieSocketAddrSchema.optional(),
+  altTlsListen: wypieSocketAddrSchema.optional(),
+  altTlsRemote: wypieSocketAddrSchema.optional(),
+  srtpBind: wypieSocketAddrSchema.optional(),
+  srtpRemote: wypieSocketAddrSchema.optional(),
+  sshListen: wypieSocketAddrSchema.optional(),
+  sshRemote: wypieSocketAddrSchema.optional(),
+  sshDecoy: wypieSocketAddrSchema.optional(),
+  tcp2Mode: wypieTcp2ModeSchema.optional(),
+  cdnWsListen: wypieSocketAddrSchema.optional(),
+  cdnWsRemote: wypieSocketAddrSchema.optional(),
+  cdnWsHost: wypieTlsSniSchema.optional(),
+  cdnWsPath: wypieCdnWsPathSchema.optional(),
+  cdnWsTls: z.boolean().optional(),
+  cdnWsSpkiPin: wypieSpkiPinSchema.optional(),
+  turnBind: wypieSocketAddrSchema.optional(),
+  turnRelay: wypieSocketAddrSchema.optional(),
+  turnChannel: z.int().min(16_384).max(32_767).optional(),
+  ipv6AnyipPrefix: wypieIpv6AnyipPrefixSchema.optional(),
+  ipv6AnyipPeerPrefix: wypieIpv6AnyipPrefixSchema.optional(),
+  ipv6AnyipPeerAddr: wypieIpv6AddrSchema.optional(),
+  ipv6AnyipZeroHeader: z.boolean().optional(),
+  chiralBipartiteAf: z.boolean().optional(),
+  pqHybrid: z.boolean().optional(),
+  tlsPqClientHello: z.boolean().optional(),
+  tlsStreamQuantumBytes: wypieTlsStreamQuantumBytesSchema.optional(),
+  adaptProbeSecs: z.int().min(5).max(3_600).optional(),
+  mirageMode: wypieMirageModeSchema.optional(),
+  morphProfile: wypieMorphProfileSchema.optional(),
+  parasiteProfile: wypieParasiteProfileSchema.optional(),
+  firewallPeerIpv6: z.ipv6().optional(),
+  firewallTurnRelayIp: z.union([z.ipv4(), z.ipv6()]).optional(),
   version: wytunnelReleaseTagSchema.optional(),
   repo: wytunnelRepoSchema.optional(),
+}).superRefine((value, ctx) => {
+  if (
+    value.tcp2PortStart !== undefined &&
+    value.tcp2PortEnd !== undefined &&
+    value.tcp2PortStart > value.tcp2PortEnd
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["tcp2PortEnd"],
+      message: "tcp2PortEnd must be greater than or equal to tcp2PortStart",
+    });
+  }
+  if (value.l35Protos && new Set(value.l35Protos).size !== value.l35Protos.length) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["l35Protos"],
+      message: "l35Protos must not contain duplicate entries",
+    });
+  }
+  if (value.cdnWsTls === true && value.cdnWsSpkiPin == null) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cdnWsSpkiPin"],
+      message: "cdnWsSpkiPin is required when cdnWsTls is true",
+    });
+  }
+  if (value.cdnWsSpkiPin != null && value.cdnWsTls !== true) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cdnWsTls"],
+      message: "cdnWsTls must be true when cdnWsSpkiPin is set",
+    });
+  }
+  if (value.ipv6AnyipZeroHeader === true) {
+    if (value.ipv6AnyipPrefix == null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["ipv6AnyipPrefix"],
+        message: "ipv6AnyipPrefix is required when ipv6AnyipZeroHeader is true",
+      });
+    }
+    if (value.ipv6AnyipPeerPrefix == null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["ipv6AnyipPeerPrefix"],
+        message: "ipv6AnyipPeerPrefix is required when ipv6AnyipZeroHeader is true",
+      });
+    }
+  }
 });
 
 export const bridgeAgentTransportStopWypieRequestSchema = z.strictObject({

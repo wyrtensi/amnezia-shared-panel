@@ -31,16 +31,31 @@ import {
   updateBridgeRouteTransportRequestSchema,
   updateNodeRequestSchema,
   DEFAULT_WYPIE_TRANSPORT_CONFIG,
+  BRIDGE_AGENT_WYPIE_V21_CAPABILITY,
   WYPIE_BIDIRECTIONAL_CAPABILITY,
   WYPIE_BIDIRECTIONAL_MIN_VERSION,
+  WYPIE_L35_PROTOS,
   WYPIE_V14_CAPABILITY,
   WYPIE_V14_MIN_VERSION,
+  WYPIE_V21_CAPABILITY,
+  WYPIE_V21_L35_PROTOS,
+  WYPIE_V21_MIN_VERSION,
   WYTUNNEL_DEFAULT_REPO,
+  bridgeAgentTransportApplyWypieRequestSchema,
+  extractWypieSocketHost,
   normalizeWypieTransportConfig,
+  wypieAltTlsCarrierEnabled,
+  wypieAnyTlsCarrierEnabled,
+  wypieCdnWsCarrierEnabled,
+  wypieConfigHasV21Features,
   wypieConfigNeedsReversePort,
   wypieQuicCarrierEnabled,
+  wypieSpkiPinSchema,
+  wypieSrtpCarrierEnabled,
+  wypieSshCarrierEnabled,
   wypieTlsCarrierEnabled,
   wypieTransportConfigSchema,
+  wypieTurnCarrierEnabled,
   wytunnelReleaseSchema,
   wytunnelTransportConfigSchema,
 } from "./index.js";
@@ -920,5 +935,490 @@ describe("bidirectional wypie contracts", () => {
     expect(nullableTel.synapsePhase).toBeNull();
     expect(nullableTel.activeUplinkCarrier).toBeNull();
     expect(nullableTel.zeroHeaderFallbackActive).toBeNull();
+  });
+
+  it("exports WyPie v2.1 constants, expands L3.5 protos to 16, and detects v2.1 features accurately", () => {
+    expect(WYPIE_V21_CAPABILITY).toBe("wypie.v21.v1");
+    expect(BRIDGE_AGENT_WYPIE_V21_CAPABILITY).toBe("wypie.v21.v1");
+    expect(WYPIE_V21_MIN_VERSION).toBe("2.1.0");
+    expect(WYPIE_V21_L35_PROTOS).toEqual([
+      "ipcomp",
+      "rohc",
+      "wesp",
+      "dccp",
+      "ah",
+      "etherip",
+      "hip",
+      "shim6",
+    ]);
+    expect(WYPIE_L35_PROTOS).toHaveLength(16);
+
+    // Defaults and pure v1.4 configs must NOT trigger v2.1 gate.
+    const def = normalizeWypieTransportConfig({});
+    expect(wypieConfigHasV21Features(def)).toBe(false);
+    expect(wypieConfigHasV21Features(DEFAULT_WYPIE_TRANSPORT_CONFIG)).toBe(false);
+    const v14Only = wypieTransportConfigSchema.parse({
+      enableSynapse: true,
+      enableEsp: true,
+      enableTcp2: true,
+      l35Protos: ["esp", "gre", "l2tpv3", "mpls", "sit", "ipip", "udplite", "sctp"],
+      enableIcmpReply: true,
+      enableStunMorph: true,
+      tlsListen: "0.0.0.0:443",
+      tlsRemote: "203.0.113.2:443",
+      tlsDecoy: "127.0.0.1:8443",
+      tlsSni: "cdn.example.com",
+      quicBind: "0.0.0.0:443",
+      quicRemote: "203.0.113.2:443",
+      quicDecoy: "127.0.0.1:8443",
+    });
+    expect(wypieConfigHasV21Features(v14Only)).toBe(false);
+    // tcp2Mode non-stateful without enableTcp2 does not trigger v2.1 gate.
+    expect(
+      wypieConfigHasV21Features({ ...def, enableTcp2: false, tcp2Mode: "phantom" }),
+    ).toBe(false);
+
+    // Every single v2.1 trigger field individually sets wypieConfigHasV21Features to true.
+    const v21Triggers: Array<Partial<typeof def>> = [
+      ...WYPIE_V21_L35_PROTOS.map((p) => ({ l35Protos: [p] })),
+      { altTlsListen: "0.0.0.0:8443" },
+      { altTlsRemote: "203.0.113.2:8443" },
+      { srtpBind: "0.0.0.0:5004" },
+      { srtpRemote: "203.0.113.2:5004" },
+      { sshListen: "0.0.0.0:2222" },
+      { sshRemote: "203.0.113.2:2222" },
+      { sshDecoy: "127.0.0.1:22" },
+      { enableTcp2: true, tcp2Mode: "phantom" },
+      { enableTcp2: true, tcp2Mode: "half-chiral" },
+      { carrierListenerSide: "node" },
+      { carrierListenerSide: "bridge" },
+      { cdnWsListen: "0.0.0.0:8080" },
+      { cdnWsRemote: "203.0.113.2:8080" },
+      { cdnWsHost: "ws.example.com" },
+      { cdnWsPath: "/stream" },
+      { cdnWsSpkiPin: "a".repeat(64) },
+      { cdnWsTls: true },
+      { turnBind: "0.0.0.0:3478" },
+      { turnRelay: "203.0.113.9:3478" },
+      { turnChannel: 16386 },
+      { bridgeIpv6AnyipPrefix: "2001:db8:1::/64" },
+      { nodeIpv6AnyipPrefix: "2001:db8:2::/48" },
+      { bridgeIpv6AnyipAddr: "2001:db8:1::10" },
+      { nodeIpv6AnyipAddr: "2001:db8:2::20" },
+      { ipv6AnyipZeroHeader: true },
+      { chiralBipartiteAf: true },
+      { pqHybrid: true },
+      { tlsPqClientHello: true },
+      { tlsStreamQuantumBytes: 65_536 },
+      { adaptProbeSecs: 15 },
+      { mirageMode: "citadel" },
+      { morphProfile: "quic" },
+      { parasiteProfile: "openssh-git" },
+    ];
+    for (const patch of v21Triggers) {
+      expect(
+        wypieConfigHasV21Features({ ...def, ...patch }),
+        JSON.stringify(patch),
+      ).toBe(true);
+    }
+
+    // Carrier helpers.
+    expect(wypieAltTlsCarrierEnabled(def)).toBe(false);
+    expect(wypieAnyTlsCarrierEnabled(def)).toBe(false);
+    expect(wypieSshCarrierEnabled(def)).toBe(false);
+    expect(wypieSrtpCarrierEnabled(def)).toBe(false);
+    expect(wypieCdnWsCarrierEnabled(def)).toBe(false);
+    expect(wypieTurnCarrierEnabled(def)).toBe(false);
+    expect(
+      wypieAnyTlsCarrierEnabled({
+        ...def,
+        altTlsListen: "0.0.0.0:8443",
+        altTlsRemote: "203.0.113.2:8443",
+      }),
+    ).toBe(true);
+    expect(
+      wypieAltTlsCarrierEnabled({
+        ...def,
+        altTlsListen: "0.0.0.0:8443",
+        altTlsRemote: "203.0.113.2:8443",
+      }),
+    ).toBe(true);
+    expect(
+      wypieSshCarrierEnabled({ ...def, sshListen: "0.0.0.0:2222", sshRemote: "203.0.113.2:2222" }),
+    ).toBe(true);
+    expect(
+      wypieSrtpCarrierEnabled({ ...def, srtpBind: "0.0.0.0:5004", srtpRemote: "203.0.113.2:5004" }),
+    ).toBe(true);
+    expect(
+      wypieCdnWsCarrierEnabled({
+        ...def,
+        cdnWsListen: "0.0.0.0:8080",
+        cdnWsRemote: "203.0.113.2:8080",
+      }),
+    ).toBe(true);
+    expect(
+      wypieTurnCarrierEnabled({ ...def, turnBind: "0.0.0.0:3478", turnRelay: "203.0.113.2:3478" }),
+    ).toBe(true);
+  });
+
+  it("validates WyPie v2.1 fields, cdnWsTls<->cdnWsSpkiPin, ipv6AnyipZeroHeader, wire schema, and telemetry", () => {
+    const hexPin = "0123456789abcdef".repeat(4);
+    const b64Pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    const full = wypieTransportConfigSchema.parse({
+      enableSynapse: true,
+      enableTcp2: true,
+      tcp2Mode: "half-chiral",
+      carrierListenerSide: "node",
+      l35Protos: [...WYPIE_L35_PROTOS],
+      altTlsListen: "0.0.0.0:8443",
+      altTlsRemote: "203.0.113.2:8443",
+      tlsDecoy: "127.0.0.1:9443",
+      tlsSni: "alt.example.com",
+      tlsPqClientHello: true,
+      tlsStreamQuantumBytes: 1_048_576,
+      srtpBind: "0.0.0.0:5004",
+      srtpRemote: "203.0.113.2:5004",
+      sshListen: "0.0.0.0:2222",
+      sshRemote: "203.0.113.2:2222",
+      sshDecoy: "127.0.0.1:22",
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsRemote: "203.0.113.2:443",
+      cdnWsHost: "edge.example.com",
+      cdnWsPath: "/ws/v2",
+      cdnWsTls: true,
+      cdnWsSpkiPin: hexPin,
+      turnBind: "0.0.0.0:3478",
+      turnRelay: "203.0.113.9:3478",
+      turnChannel: 20_000,
+      bridgeIpv6AnyipPrefix: "2001:db8:1::/64",
+      nodeIpv6AnyipPrefix: "2001:db8:2::/48",
+      bridgeIpv6AnyipAddr: "2001:db8:1::10",
+      nodeIpv6AnyipAddr: "2001:db8:2::20",
+      ipv6AnyipZeroHeader: true,
+      chiralBipartiteAf: true,
+      pqHybrid: true,
+      adaptProbeSecs: 45,
+      mirageMode: "full",
+      morphProfile: "dns-edns0",
+      parasiteProfile: "dot-853",
+    });
+    expect(full.l35Protos).toHaveLength(16);
+    expect(full.cdnWsSpkiPin).toBe(hexPin);
+
+    // Base64 SPKI pins: accept exact 32-byte (64-hex, 43-char unpadded, 43-char + '='), reject 33-byte (44-char + '==') & malformed.
+    const b64UnpaddedPin = "A".repeat(43);
+    const b64UrlSafePin = `${"A".repeat(41)}-_`;
+    const b64Padded33BytePin = `${"A".repeat(44)}==`;
+    const b64Unpadded44Pin = "A".repeat(44);
+    const b64DoubleEq43Pin = `${"A".repeat(43)}==`;
+    for (const validPin of [hexPin, b64Pin, b64UnpaddedPin, b64UrlSafePin]) {
+      expect(wypieSpkiPinSchema.safeParse(validPin).success, validPin).toBe(true);
+      expect(
+        wypieTransportConfigSchema.safeParse({
+          enableSynapse: true,
+          cdnWsListen: "0.0.0.0:8080",
+          cdnWsRemote: "203.0.113.2:443",
+          cdnWsTls: true,
+          cdnWsSpkiPin: validPin,
+        }).success,
+        validPin,
+      ).toBe(true);
+    }
+    for (const badPin of [b64Padded33BytePin, b64Unpadded44Pin, b64DoubleEq43Pin, "A".repeat(42)]) {
+      expect(wypieSpkiPinSchema.safeParse(badPin).success, badPin).toBe(false);
+      expect(
+        wypieTransportConfigSchema.safeParse({
+          enableSynapse: true,
+          cdnWsListen: "0.0.0.0:8080",
+          cdnWsRemote: "203.0.113.2:443",
+          cdnWsTls: true,
+          cdnWsSpkiPin: badPin,
+        }).success,
+        badPin,
+      ).toBe(false);
+    }
+
+    // Socket host extraction helper strips brackets and :port cleanly.
+    expect(extractWypieSocketHost("45.10.20.99:3478")).toBe("45.10.20.99");
+    expect(extractWypieSocketHost("[2001:db8:9::5]:3478")).toBe("2001:db8:9::5");
+    expect(extractWypieSocketHost(" [::1]:443 ")).toBe("::1");
+    expect(extractWypieSocketHost("45.10.20.99")).toBeNull();
+    expect(extractWypieSocketHost("[:::]:443")).toBeNull();
+    expect(extractWypieSocketHost("not-a-socket")).toBeNull();
+    expect(extractWypieSocketHost(null)).toBeNull();
+    expect(extractWypieSocketHost(undefined)).toBeNull();
+
+    // cdnWsTls <-> cdnWsSpkiPin mutual requirement.
+    const tlsWithoutPin = wypieTransportConfigSchema.safeParse({
+      enableSynapse: true,
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsRemote: "203.0.113.2:443",
+      cdnWsTls: true,
+    });
+    expect(tlsWithoutPin.success).toBe(false);
+    if (!tlsWithoutPin.success) {
+      expect(tlsWithoutPin.error.issues.some((i) => i.path.includes("cdnWsSpkiPin"))).toBe(true);
+    }
+    const pinWithoutTls = wypieTransportConfigSchema.safeParse({
+      enableSynapse: true,
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsRemote: "203.0.113.2:443",
+      cdnWsTls: false,
+      cdnWsSpkiPin: hexPin,
+    });
+    expect(pinWithoutTls.success).toBe(false);
+    if (!pinWithoutTls.success) {
+      expect(pinWithoutTls.error.issues.some((i) => i.path.includes("cdnWsTls"))).toBe(true);
+    }
+
+    // ipv6AnyipZeroHeader requires BOTH bridgeIpv6AnyipPrefix and nodeIpv6AnyipPrefix.
+    for (const badZero of [
+      { ipv6AnyipZeroHeader: true },
+      { ipv6AnyipZeroHeader: true, bridgeIpv6AnyipPrefix: "2001:db8:1::/64" },
+      { ipv6AnyipZeroHeader: true, nodeIpv6AnyipPrefix: "2001:db8:2::/64" },
+    ]) {
+      expect(
+        wypieTransportConfigSchema.safeParse(badZero).success,
+        JSON.stringify(badZero),
+      ).toBe(false);
+    }
+
+    // Invalid formats and bounds.
+    for (const bad of [
+      { cdnWsPath: "no-leading-slash" },
+      { cdnWsTls: true, cdnWsSpkiPin: "short" },
+      { turnChannel: 16_383 },
+      { turnChannel: 32_768 },
+      { bridgeIpv6AnyipPrefix: "2001:db8::/56" },
+      { bridgeIpv6AnyipPrefix: "2001:db8::/128" },
+      { nodeIpv6AnyipPrefix: "192.0.2.0/64" },
+      { bridgeIpv6AnyipAddr: "192.0.2.1" },
+      { nodeIpv6AnyipAddr: "2001:db8::1/64" },
+      { tlsStreamQuantumBytes: 1 },
+      { tlsStreamQuantumBytes: 65_535 },
+      { tlsStreamQuantumBytes: 134_217_729 },
+      { adaptProbeSecs: 4 },
+      { adaptProbeSecs: 3_601 },
+      { enableSynapse: true, altTlsListen: "0.0.0.0:8443" },
+      { enableSynapse: true, srtpBind: "0.0.0.0:5004" },
+      { enableSynapse: true, sshListen: "0.0.0.0:2222" },
+      { enableSynapse: true, cdnWsListen: "0.0.0.0:8080" },
+      { enableSynapse: true, turnBind: "0.0.0.0:3478" },
+      { enableSynapse: false, altTlsListen: "0.0.0.0:8443", altTlsRemote: "203.0.113.2:8443" },
+    ]) {
+      expect(
+        wypieTransportConfigSchema.safeParse(bad).success,
+        JSON.stringify(bad),
+      ).toBe(false);
+    }
+
+    // Partial patch does NOT materialize v2.1 defaults.
+    expect(
+      updateBridgeRouteTransportRequestSchema.parse({ wypieConfig: { pqHybrid: true } }),
+    ).toEqual({ wypieConfig: { pqHybrid: true } });
+
+    // Agent wire schema accepts v2.1 fields and strictly rejects cdnWsInsecure.
+    const wireBase = {
+      operationId: "11111111-1111-4111-8111-111111111111",
+      action: "apply_wypie" as const,
+      routeId: "22222222-2222-4222-8222-222222222222",
+      remotePort: 41000,
+      nodeIp: "45.10.20.40",
+      transportPort: 15100,
+      psk: "a".repeat(64),
+      l35Protos: [...WYPIE_L35_PROTOS],
+      altTlsListen: "0.0.0.0:8443",
+      tcp2Mode: "phantom" as const,
+      cdnWsTls: true,
+      cdnWsSpkiPin: hexPin,
+      ipv6AnyipPrefix: "2001:db8:1::/64",
+      ipv6AnyipPeerPrefix: "2001:db8:2::/48",
+      ipv6AnyipPeerAddr: "2001:db8:2::20",
+      pqHybrid: true,
+      mirageMode: "citadel" as const,
+      morphProfile: "srtp" as const,
+      parasiteProfile: "webrtc-720p" as const,
+    };
+    expect(bridgeAgentTransportApplyWypieRequestSchema.safeParse(wireBase).success).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        cdnWsSpkiPin: b64UnpaddedPin,
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        cdnWsSpkiPin: b64Pin,
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        cdnWsSpkiPin: b64Padded33BytePin,
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallPeerIpv6: "2001:db8:1::10",
+        firewallTurnRelayIp: "203.0.113.9",
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallTurnRelayIp: "2001:db8:9::5",
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallPeerIpv6: "203.0.113.9",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallPeerIpv6: "[2001:db8:1::10]",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallTurnRelayIp: "203.0.113.9:3478",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallTurnRelayIp: "relay.example.com",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        cdnWsInsecure: true,
+      }).success,
+    ).toBe(false);
+
+    // Cross-field guards on bridgeAgentTransportApplyWypieRequestSchema.
+    const wireMinimal = {
+      operationId: "11111111-1111-4111-8111-111111111111",
+      action: "apply_wypie" as const,
+      routeId: "22222222-2222-4222-8222-222222222222",
+      remotePort: 41000,
+      nodeIp: "45.10.20.40",
+      transportPort: 15100,
+      psk: "a".repeat(64),
+    };
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        tcp2PortStart: 41110,
+        tcp2PortEnd: 41100,
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        tcp2PortStart: 41100,
+        tcp2PortEnd: 41100,
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        l35Protos: ["gre", "gre"],
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        cdnWsTls: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        cdnWsSpkiPin: hexPin,
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        cdnWsTls: false,
+        cdnWsSpkiPin: hexPin,
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        ipv6AnyipZeroHeader: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        ipv6AnyipZeroHeader: true,
+        ipv6AnyipPrefix: "2001:db8:1::/64",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        ipv6AnyipZeroHeader: true,
+        ipv6AnyipPeerPrefix: "2001:db8:2::/48",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireMinimal,
+        ipv6AnyipZeroHeader: true,
+        ipv6AnyipPrefix: "2001:db8:1::/64",
+        ipv6AnyipPeerPrefix: "2001:db8:2::/48",
+      }).success,
+    ).toBe(true);
+
+    // v2.1 telemetry fields.
+    const v21Tel = bridgeRouteTelemetrySchema.parse({
+      version: "2.1.0",
+      activeMorphProfile: "quic",
+      effectiveInnerMtu: 1280,
+      uplinkPlane: "plane3_tls",
+      downlinkPlane: "plane2_esp",
+      spoofedSrcDrops: 4,
+      decoySplicesTotal: 12,
+      quicRxFrames: 100,
+      tlsRxFrames: 250,
+      wsRxFrames: 50,
+      turnRxFrames: 10,
+    });
+    expect(v21Tel.activeMorphProfile).toBe("quic");
+    expect(v21Tel.effectiveInnerMtu).toBe(1280);
+    expect(v21Tel.uplinkPlane).toBe("plane3_tls");
+    expect(v21Tel.downlinkPlane).toBe("plane2_esp");
+    expect(v21Tel.spoofedSrcDrops).toBe(4);
+    expect(v21Tel.decoySplicesTotal).toBe(12);
+    expect(v21Tel.quicRxFrames).toBe(100);
+    expect(v21Tel.tlsRxFrames).toBe(250);
+    expect(v21Tel.wsRxFrames).toBe(50);
+    expect(v21Tel.turnRxFrames).toBe(10);
+
+    const v21NullTel = bridgeRouteTelemetrySchema.parse({
+      activeMorphProfile: null,
+      effectiveInnerMtu: null,
+      uplinkPlane: null,
+      downlinkPlane: null,
+      spoofedSrcDrops: null,
+      decoySplicesTotal: null,
+      quicRxFrames: null,
+      tlsRxFrames: null,
+      wsRxFrames: null,
+      turnRxFrames: null,
+    });
+    expect(v21NullTel.activeMorphProfile).toBeNull();
+    expect(v21NullTel.turnRxFrames).toBeNull();
   });
 });

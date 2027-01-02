@@ -255,7 +255,24 @@ export type NodeTransportRequestPayload = {
   canaryIntervalMs?: number;
   grantPps?: number;
   enableSynapse?: boolean;
-  l35Protos?: Array<"esp" | "gre" | "l2tpv3" | "mpls" | "sit" | "ipip" | "udplite" | "sctp">;
+  l35Protos?: Array<
+    | "esp"
+    | "gre"
+    | "l2tpv3"
+    | "mpls"
+    | "sit"
+    | "ipip"
+    | "udplite"
+    | "sctp"
+    | "ipcomp"
+    | "rohc"
+    | "wesp"
+    | "dccp"
+    | "ah"
+    | "etherip"
+    | "hip"
+    | "shim6"
+  >;
   enableIcmpReply?: boolean;
   enableStunMorph?: boolean;
   tlsListen?: string;
@@ -265,6 +282,37 @@ export type NodeTransportRequestPayload = {
   quicBind?: string;
   quicRemote?: string;
   quicDecoy?: string;
+  altTlsListen?: string;
+  altTlsRemote?: string;
+  srtpBind?: string;
+  srtpRemote?: string;
+  sshListen?: string;
+  sshRemote?: string;
+  sshDecoy?: string;
+  tcp2Mode?: "stateful" | "phantom" | "half-chiral";
+  cdnWsListen?: string;
+  cdnWsRemote?: string;
+  cdnWsHost?: string;
+  cdnWsPath?: string;
+  cdnWsTls?: boolean;
+  cdnWsSpkiPin?: string;
+  turnBind?: string;
+  turnRelay?: string;
+  turnChannel?: number;
+  ipv6AnyipPrefix?: string;
+  ipv6AnyipPeerPrefix?: string;
+  ipv6AnyipPeerAddr?: string;
+  ipv6AnyipZeroHeader?: boolean;
+  chiralBipartiteAf?: boolean;
+  pqHybrid?: boolean;
+  tlsPqClientHello?: boolean;
+  tlsStreamQuantumBytes?: number;
+  adaptProbeSecs?: number;
+  mirageMode?: "off" | "citadel" | "full";
+  morphProfile?: "auto" | "uniform" | "srtp" | "quic" | "dns-edns0";
+  parasiteProfile?: "off" | "openssh-git" | "webrtc-720p" | "dot-853";
+  firewallPeerIpv6?: string;
+  firewallTurnRelayIp?: string;
 };
 
 export type NodeTransportStatus = {

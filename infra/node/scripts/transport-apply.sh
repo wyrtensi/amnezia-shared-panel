@@ -13,7 +13,9 @@ LOG_PUBLIC="${SPOOL_DIR}/apply.log"
 
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+PATH_RE='^/[A-Za-z0-9._~:@+%,/-]{0,127}$'
 PSK_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
+SPKI_PIN_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$'
 WYTUNNEL_ETC_DIR="${WYTUNNEL_ETC_DIR:-/etc/amnezia-node/wytunnel}"
 WYPIE_ETC_DIR="${WYPIE_ETC_DIR:-/etc/amnezia-node/wypie}"
 
@@ -77,11 +79,47 @@ is_port() {
   [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
+is_ipv6() {
+  local ip="$1"
+  [[ "$ip" == *:* ]] || return 1
+  [[ "$ip" =~ ^[0-9A-Fa-f:]+$ ]] || return 1
+  [[ "$ip" != *:::* ]] || return 1
+  local without_first="${ip/::/}"
+  [[ "$without_first" != *::* ]] || return 1
+  if [[ "$ip" == :* ]] && [[ "$ip" != ::* ]]; then return 1; fi
+  if [[ "$ip" == *: ]] && [[ "$ip" != *:: ]]; then return 1; fi
+  local parts=() p count=0
+  IFS=':' read -ra parts <<<"$ip"
+  for p in "${parts[@]}"; do
+    if [ -n "$p" ]; then
+      [[ "$p" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+      count=$((count + 1))
+    fi
+  done
+  if [[ "$ip" == *::* ]]; then
+    [ "$count" -le 7 ]
+  else
+    [ "$count" -eq 8 ]
+  fi
+}
+
+is_ipv6_anyip_prefix() {
+  local val="$1" addr prefix_len
+  [[ "$val" == */* ]] || return 1
+  addr="${val%/*}"
+  prefix_len="${val#*/}"
+  [[ "$addr" != */* ]] || return 1
+  if [ "$prefix_len" != "48" ] && [ "$prefix_len" != "64" ]; then
+    return 1
+  fi
+  is_ipv6 "$addr"
+}
+
 is_socket_addr() {
   local val="$1" host port
   if [[ "$val" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
     host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}"
-    [[ "$host" == *:* ]] && is_port "$port"
+    is_ipv6 "$host" && is_port "$port"
     return $?
   elif [[ "$val" =~ ^([0-9.]+):([0-9]+)$ ]]; then
     host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}"
@@ -92,16 +130,22 @@ is_socket_addr() {
 }
 
 validate_l35_protos() {
-  local csv="$1" raw_p p
+  local csv="$1" raw_p p seen="," count=0
   [ -n "$csv" ] || return 0
   IFS=',' read -ra _items <<<"$csv"
   for raw_p in "${_items[@]}"; do
     p="$(printf '%s' "$raw_p" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
     [ -n "$p" ] || continue
     case "$p" in
-      esp|gre|l2tpv3|mpls|sit|ipip|udplite|sctp) ;;
+      esp|gre|l2tpv3|mpls|sit|ipip|udplite|sctp|ipcomp|rohc|wesp|dccp|ah|etherip|hip|shim6) ;;
       *) return 1 ;;
     esac
+    if [[ "$seen" == *",${p},"* ]]; then
+      return 1
+    fi
+    seen="${seen}${p},"
+    count=$((count + 1))
+    [ "$count" -le 16 ] || return 1
   done
   return 0
 }
@@ -438,6 +482,37 @@ case "$ACTION" in
     QUIC_BIND="$(json_string quicBind)"
     QUIC_REMOTE="$(json_string quicRemote)"
     QUIC_DECOY="$(json_string quicDecoy)"
+    ALT_TLS_LISTEN="$(json_string altTlsListen)"
+    ALT_TLS_REMOTE="$(json_string altTlsRemote)"
+    SRTP_BIND="$(json_string srtpBind)"
+    SRTP_REMOTE="$(json_string srtpRemote)"
+    SSH_LISTEN="$(json_string sshListen)"
+    SSH_REMOTE="$(json_string sshRemote)"
+    SSH_DECOY="$(json_string sshDecoy)"
+    TCP2_MODE="$(json_string tcp2Mode)"
+    CDN_WS_LISTEN="$(json_string cdnWsListen)"
+    CDN_WS_REMOTE="$(json_string cdnWsRemote)"
+    CDN_WS_HOST="$(json_string cdnWsHost)"
+    CDN_WS_PATH="$(json_string cdnWsPath)"
+    CDN_WS_TLS="$(json_bool cdnWsTls)"
+    CDN_WS_SPKI_PIN="$(json_string cdnWsSpkiPin)"
+    TURN_BIND="$(json_string turnBind)"
+    TURN_RELAY="$(json_string turnRelay)"
+    TURN_CHANNEL="$(json_number turnChannel)"
+    IPV6_ANYIP_PREFIX="$(json_string ipv6AnyipPrefix)"
+    IPV6_ANYIP_PEER_PREFIX="$(json_string ipv6AnyipPeerPrefix)"
+    IPV6_ANYIP_PEER_ADDR="$(json_string ipv6AnyipPeerAddr)"
+    IPV6_ANYIP_ZERO_HEADER="$(json_bool ipv6AnyipZeroHeader)"
+    CHIRAL_BIPARTITE_AF="$(json_bool chiralBipartiteAf)"
+    PQ_HYBRID="$(json_bool pqHybrid)"
+    TLS_PQ_CLIENT_HELLO="$(json_bool tlsPqClientHello)"
+    TLS_STREAM_QUANTUM_BYTES="$(json_number tlsStreamQuantumBytes)"
+    ADAPT_PROBE_SECS="$(json_number adaptProbeSecs)"
+    MIRAGE_MODE="$(json_string mirageMode)"
+    MORPH_PROFILE="$(json_string morphProfile)"
+    PARASITE_PROFILE="$(json_string parasiteProfile)"
+    FIREWALL_PEER_IPV6="$(json_string firewallPeerIpv6)"
+    FIREWALL_TURN_RELAY_IP="$(json_string firewallTurnRelayIp)"
     VERSION="$(json_string version)"
     REPO="$(json_string repo)"
     is_ipv4 "$BRIDGE_IP" || fail_out "invalid bridgeIp"
@@ -460,7 +535,14 @@ case "$ACTION" in
     if [ -n "$L35_PROTOS" ] && ! validate_l35_protos "$L35_PROTOS"; then
       fail_out "invalid l35Protos"
     fi
-    for _pair in "tlsListen:${TLS_LISTEN}" "tlsRemote:${TLS_REMOTE}" "tlsDecoy:${TLS_DECOY}" "quicBind:${QUIC_BIND}" "quicRemote:${QUIC_REMOTE}" "quicDecoy:${QUIC_DECOY}"; do
+    for _pair in \
+      "tlsListen:${TLS_LISTEN}" "tlsRemote:${TLS_REMOTE}" "tlsDecoy:${TLS_DECOY}" \
+      "quicBind:${QUIC_BIND}" "quicRemote:${QUIC_REMOTE}" "quicDecoy:${QUIC_DECOY}" \
+      "altTlsListen:${ALT_TLS_LISTEN}" "altTlsRemote:${ALT_TLS_REMOTE}" \
+      "srtpBind:${SRTP_BIND}" "srtpRemote:${SRTP_REMOTE}" \
+      "sshListen:${SSH_LISTEN}" "sshRemote:${SSH_REMOTE}" "sshDecoy:${SSH_DECOY}" \
+      "cdnWsListen:${CDN_WS_LISTEN}" "cdnWsRemote:${CDN_WS_REMOTE}" \
+      "turnBind:${TURN_BIND}" "turnRelay:${TURN_RELAY}"; do
       _name="${_pair%%:*}"
       _val="${_pair#*:}"
       if [ -n "$_val" ] && ! is_socket_addr "$_val"; then
@@ -469,6 +551,66 @@ case "$ACTION" in
     done
     if [ -n "$TLS_SNI" ] && { [ "${#TLS_SNI}" -gt 253 ] || [[ ! "$TLS_SNI" =~ $SNI_RE ]]; }; then
       fail_out "invalid tlsSni"
+    fi
+    if [ -n "$TCP2_MODE" ] && [ "$TCP2_MODE" != "stateful" ] && [ "$TCP2_MODE" != "phantom" ] && [ "$TCP2_MODE" != "half-chiral" ]; then
+      fail_out "invalid tcp2Mode"
+    fi
+    if [ -n "$CDN_WS_HOST" ] && { [ "${#CDN_WS_HOST}" -gt 253 ] || [[ ! "$CDN_WS_HOST" =~ $SNI_RE ]]; }; then
+      fail_out "invalid cdnWsHost"
+    fi
+    if [ -n "$CDN_WS_PATH" ] && [[ ! "$CDN_WS_PATH" =~ $PATH_RE ]]; then
+      fail_out "invalid cdnWsPath"
+    fi
+    if [ -n "$CDN_WS_SPKI_PIN" ] && [[ ! "$CDN_WS_SPKI_PIN" =~ $SPKI_PIN_RE ]]; then
+      fail_out "invalid cdnWsSpkiPin"
+    fi
+    if [ "$CDN_WS_TLS" = "true" ] && [ -z "$CDN_WS_SPKI_PIN" ]; then
+      fail_out "cdnWsSpkiPin is required when cdnWsTls is true"
+    fi
+    if [ "$CDN_WS_TLS" != "true" ] && [ -n "$CDN_WS_SPKI_PIN" ]; then
+      fail_out "cdnWsTls must be true when cdnWsSpkiPin is set"
+    fi
+    if [ -n "$TURN_CHANNEL" ]; then
+      if ! [[ "$TURN_CHANNEL" =~ ^[0-9]+$ ]] || [ "$TURN_CHANNEL" -lt 16384 ] || [ "$TURN_CHANNEL" -gt 32767 ]; then
+        fail_out "invalid turnChannel"
+      fi
+    fi
+    if [ -n "$IPV6_ANYIP_PREFIX" ] && ! is_ipv6_anyip_prefix "$IPV6_ANYIP_PREFIX"; then
+      fail_out "invalid ipv6AnyipPrefix"
+    fi
+    if [ -n "$IPV6_ANYIP_PEER_PREFIX" ] && ! is_ipv6_anyip_prefix "$IPV6_ANYIP_PEER_PREFIX"; then
+      fail_out "invalid ipv6AnyipPeerPrefix"
+    fi
+    if [ -n "$IPV6_ANYIP_PEER_ADDR" ] && ! is_ipv6 "$IPV6_ANYIP_PEER_ADDR"; then
+      fail_out "invalid ipv6AnyipPeerAddr"
+    fi
+    if [ "$IPV6_ANYIP_ZERO_HEADER" = "true" ] && { [ -z "$IPV6_ANYIP_PREFIX" ] || [ -z "$IPV6_ANYIP_PEER_PREFIX" ]; }; then
+      fail_out "ipv6AnyipZeroHeader requires both ipv6AnyipPrefix and ipv6AnyipPeerPrefix"
+    fi
+    if [ -n "$TLS_STREAM_QUANTUM_BYTES" ]; then
+      if ! [[ "$TLS_STREAM_QUANTUM_BYTES" =~ ^[0-9]+$ ]] || { [ "$TLS_STREAM_QUANTUM_BYTES" -ne 0 ] && { [ "$TLS_STREAM_QUANTUM_BYTES" -lt 65536 ] || [ "$TLS_STREAM_QUANTUM_BYTES" -gt 134217728 ]; }; }; then
+        fail_out "invalid tlsStreamQuantumBytes"
+      fi
+    fi
+    if [ -n "$ADAPT_PROBE_SECS" ]; then
+      if ! [[ "$ADAPT_PROBE_SECS" =~ ^[0-9]+$ ]] || [ "$ADAPT_PROBE_SECS" -lt 5 ] || [ "$ADAPT_PROBE_SECS" -gt 3600 ]; then
+        fail_out "invalid adaptProbeSecs"
+      fi
+    fi
+    if [ -n "$MIRAGE_MODE" ] && [ "$MIRAGE_MODE" != "off" ] && [ "$MIRAGE_MODE" != "citadel" ] && [ "$MIRAGE_MODE" != "full" ]; then
+      fail_out "invalid mirageMode"
+    fi
+    if [ -n "$MORPH_PROFILE" ] && [ "$MORPH_PROFILE" != "auto" ] && [ "$MORPH_PROFILE" != "uniform" ] && [ "$MORPH_PROFILE" != "srtp" ] && [ "$MORPH_PROFILE" != "quic" ] && [ "$MORPH_PROFILE" != "dns-edns0" ]; then
+      fail_out "invalid morphProfile"
+    fi
+    if [ -n "$PARASITE_PROFILE" ] && [ "$PARASITE_PROFILE" != "off" ] && [ "$PARASITE_PROFILE" != "openssh-git" ] && [ "$PARASITE_PROFILE" != "webrtc-720p" ] && [ "$PARASITE_PROFILE" != "dot-853" ]; then
+      fail_out "invalid parasiteProfile"
+    fi
+    if [ -n "$FIREWALL_PEER_IPV6" ] && ! is_ipv6 "$FIREWALL_PEER_IPV6"; then
+      fail_out "invalid firewallPeerIpv6"
+    fi
+    if [ -n "$FIREWALL_TURN_RELAY_IP" ] && ! is_ipv4 "$FIREWALL_TURN_RELAY_IP" && ! is_ipv6 "$FIREWALL_TURN_RELAY_IP"; then
+      fail_out "invalid firewallTurnRelayIp"
     fi
     mkdir -p "$WYPIE_ETC_DIR" || fail_out "failed to create ${WYPIE_ETC_DIR}"
     PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
@@ -493,6 +635,9 @@ case "$ACTION" in
     [ "$ENABLE_TCP2" = "true" ] && cmd+=(--enable-tcp2)
     [ -n "$TCP2_START" ] && cmd+=(--tcp2-port-start "$TCP2_START")
     [ -n "$TCP2_END" ] && cmd+=(--tcp2-port-end "$TCP2_END")
+    if [ "$ENABLE_TCP2" = "true" ] && [ -n "$TCP2_MODE" ] && [ "$TCP2_MODE" != "stateful" ]; then
+      cmd+=(--tcp2-mode "$TCP2_MODE")
+    fi
     [ -n "$CITADEL_SLOTS" ] && cmd+=(--citadel-slots "$CITADEL_SLOTS")
     [ -n "$WORKHORSE_SLOTS" ] && cmd+=(--workhorse-slots "$WORKHORSE_SLOTS")
     [ -n "$DUTY_QUANTUM" ] && cmd+=(--duty-quantum-bytes "$DUTY_QUANTUM")
@@ -518,13 +663,51 @@ case "$ACTION" in
     [ "$ENABLE_STUN_MORPH" = "true" ] && cmd+=(--enable-stun-morph)
     [ -n "$TLS_LISTEN" ] && cmd+=(--tls-listen "$TLS_LISTEN")
     [ -n "$TLS_REMOTE" ] && cmd+=(--tls-remote "$TLS_REMOTE")
-    [ -n "$TLS_DECOY" ] && cmd+=(--tls-decoy "$TLS_DECOY")
-    if [ -n "$TLS_SNI" ] && { [ -n "$TLS_LISTEN" ] || [ -n "$TLS_REMOTE" ]; }; then
-      cmd+=(--tls-sni "$TLS_SNI")
+    [ -n "$ALT_TLS_LISTEN" ] && cmd+=(--alt-tls-listen "$ALT_TLS_LISTEN")
+    [ -n "$ALT_TLS_REMOTE" ] && cmd+=(--alt-tls-remote "$ALT_TLS_REMOTE")
+    if [ -n "$TLS_LISTEN" ] || [ -n "$TLS_REMOTE" ] || [ -n "$ALT_TLS_LISTEN" ] || [ -n "$ALT_TLS_REMOTE" ]; then
+      [ -n "$TLS_DECOY" ] && cmd+=(--tls-decoy "$TLS_DECOY")
+      [ -n "$TLS_SNI" ] && cmd+=(--tls-sni "$TLS_SNI")
+      [ "$TLS_PQ_CLIENT_HELLO" = "true" ] && cmd+=(--tls-pq-client-hello)
+      if [ -n "$TLS_STREAM_QUANTUM_BYTES" ] && [ "$TLS_STREAM_QUANTUM_BYTES" -gt 0 ]; then
+        cmd+=(--tls-stream-quantum-bytes "$TLS_STREAM_QUANTUM_BYTES")
+      fi
     fi
     [ -n "$QUIC_BIND" ] && cmd+=(--quic-bind "$QUIC_BIND")
     [ -n "$QUIC_REMOTE" ] && cmd+=(--quic-remote "$QUIC_REMOTE")
     [ -n "$QUIC_DECOY" ] && cmd+=(--quic-decoy "$QUIC_DECOY")
+    [ -n "$SRTP_BIND" ] && cmd+=(--srtp-bind "$SRTP_BIND")
+    [ -n "$SRTP_REMOTE" ] && cmd+=(--srtp-remote "$SRTP_REMOTE")
+    [ -n "$SSH_LISTEN" ] && cmd+=(--ssh-listen "$SSH_LISTEN")
+    [ -n "$SSH_REMOTE" ] && cmd+=(--ssh-remote "$SSH_REMOTE")
+    [ -n "$SSH_DECOY" ] && cmd+=(--ssh-decoy "$SSH_DECOY")
+    [ -n "$CDN_WS_LISTEN" ] && cmd+=(--cdn-ws-listen "$CDN_WS_LISTEN")
+    [ -n "$CDN_WS_REMOTE" ] && cmd+=(--cdn-ws-remote "$CDN_WS_REMOTE")
+    [ -n "$CDN_WS_HOST" ] && cmd+=(--cdn-ws-host "$CDN_WS_HOST")
+    [ -n "$CDN_WS_PATH" ] && cmd+=(--cdn-ws-path "$CDN_WS_PATH")
+    if [ "$CDN_WS_TLS" = "true" ]; then
+      cmd+=(--cdn-ws-tls)
+      [ -n "$CDN_WS_SPKI_PIN" ] && cmd+=(--cdn-ws-spki-pin "$CDN_WS_SPKI_PIN")
+    fi
+    [ -n "$TURN_BIND" ] && cmd+=(--turn-bind "$TURN_BIND")
+    [ -n "$TURN_RELAY" ] && cmd+=(--turn-relay "$TURN_RELAY")
+    if [ -n "$TURN_CHANNEL" ] && { [ -n "$TURN_BIND" ] || [ -n "$TURN_RELAY" ]; }; then
+      cmd+=(--turn-channel "$TURN_CHANNEL")
+    fi
+    [ -n "$IPV6_ANYIP_PREFIX" ] && cmd+=(--ipv6-anyip-prefix "$IPV6_ANYIP_PREFIX")
+    [ -n "$IPV6_ANYIP_PEER_PREFIX" ] && cmd+=(--ipv6-anyip-peer-prefix "$IPV6_ANYIP_PEER_PREFIX")
+    [ -n "$IPV6_ANYIP_PEER_ADDR" ] && cmd+=(--ipv6-anyip-peer-addr "$IPV6_ANYIP_PEER_ADDR")
+    [ "$IPV6_ANYIP_ZERO_HEADER" = "true" ] && cmd+=(--ipv6-anyip-zero-header)
+    [ "$CHIRAL_BIPARTITE_AF" = "true" ] && cmd+=(--chiral-bipartite-af)
+    [ "$PQ_HYBRID" = "true" ] && cmd+=(--pq-hybrid)
+    if [ -n "$ADAPT_PROBE_SECS" ] && [ "$ADAPT_PROBE_SECS" -ne 30 ]; then
+      cmd+=(--adapt-probe-secs "$ADAPT_PROBE_SECS")
+    fi
+    [ -n "$MIRAGE_MODE" ] && [ "$MIRAGE_MODE" != "off" ] && cmd+=(--mirage-mode "$MIRAGE_MODE")
+    [ -n "$MORPH_PROFILE" ] && [ "$MORPH_PROFILE" != "auto" ] && cmd+=(--morph-profile "$MORPH_PROFILE")
+    [ -n "$PARASITE_PROFILE" ] && [ "$PARASITE_PROFILE" != "off" ] && cmd+=(--parasite-profile "$PARASITE_PROFILE")
+    [ -n "$FIREWALL_PEER_IPV6" ] && cmd+=(--firewall-peer-ipv6 "$FIREWALL_PEER_IPV6")
+    [ -n "$FIREWALL_TURN_RELAY_IP" ] && cmd+=(--firewall-turn-relay-ip "$FIREWALL_TURN_RELAY_IP")
     [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
     [ -n "$REPO" ] && cmd+=(--repo "$REPO")
     if ! "${cmd[@]}" >>"$LOG" 2>&1; then
