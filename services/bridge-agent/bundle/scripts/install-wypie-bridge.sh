@@ -59,6 +59,35 @@ TLS_SNI=""
 QUIC_BIND=""
 QUIC_REMOTE=""
 QUIC_DECOY=""
+ALT_TLS_LISTEN=""
+ALT_TLS_REMOTE=""
+SRTP_BIND=""
+SRTP_REMOTE=""
+SSH_LISTEN=""
+SSH_REMOTE=""
+SSH_DECOY=""
+TCP2_MODE="stateful"
+CDN_WS_LISTEN=""
+CDN_WS_REMOTE=""
+CDN_WS_HOST=""
+CDN_WS_PATH=""
+CDN_WS_TLS="false"
+CDN_WS_SPKI_PIN=""
+TURN_BIND=""
+TURN_RELAY=""
+TURN_CHANNEL=16385
+IPV6_ANYIP_PREFIX=""
+IPV6_ANYIP_PEER_PREFIX=""
+IPV6_ANYIP_PEER_ADDR=""
+IPV6_ANYIP_ZERO_HEADER="false"
+CHIRAL_BIPARTITE_AF="false"
+PQ_HYBRID="false"
+TLS_PQ_CLIENT_HELLO="false"
+TLS_STREAM_QUANTUM_BYTES=0
+ADAPT_PROBE_SECS=30
+MIRAGE_MODE="off"
+MORPH_PROFILE="auto"
+PARASITE_PROFILE="off"
 TLS_PORT=0
 QUIC_PORT=0
 TLS_DECOY_ACTIVE=0
@@ -66,6 +95,19 @@ QUIC_DECOY_ACTIVE=0
 TLS_FAMILY="v4"
 QUIC_FAMILY="v4"
 PEER_IPV6="-"
+ALT_TLS_PORT=0
+ALT_TLS_FAMILY="v4"
+SSH_PORT=0
+SSH_FAMILY="v4"
+SSH_DECOY_ACTIVE=0
+SRTP_PORT=0
+SRTP_FAMILY="v4"
+CDN_WS_PORT=0
+CDN_WS_FAMILY="v4"
+TURN_PORT=0
+TURN_FAMILY="v4"
+TURN_RELAY_IP="-"
+IPV6_ANYIP_PEER_SRC="-"
 WAN_IF=""
 BINARY_DIR=""
 DOWNLOAD_URL=""
@@ -121,16 +163,45 @@ Options:
   --no-auto-failback              Disable auto failback probing
   --auto-failback-probe <sec>     Auto failback probe interval in seconds, 30..3600 (default: 120)
   --enable-synapse                Enable Chiral Rendezvous Protocol (64B Synapse handshake)
-  --l35-protos <csv>              Comma-separated L3.5 protos (esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp)
+  --l35-protos <csv>              Comma-separated L3.5 protos (esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp,ipcomp,rohc,wesp,dccp,ah,etherip,hip,shim6)
   --enable-icmp-reply             Enable stateless ICMP Echo Reply carrier
   --enable-stun-morph             Enable RFC 5389 STUN Binding morphing
   --tls-listen <addr:port>        Passive TCP :443 listener for KernelTlsCarrier
   --tls-remote <addr:port>        Remote TCP :443 endpoint for KernelTlsCarrier
-  --tls-decoy <addr:port>         Local HTTPS decoy backend for KernelTlsCarrier
-  --tls-sni <host>                SNI hostname for KernelTlsCarrier (used by both Bridge and Exit)
+  --tls-decoy <addr:port>         Local HTTPS decoy backend for KernelTlsCarrier (TLS/Alt-TLS)
+  --tls-sni <host>                SNI hostname for KernelTlsCarrier (TLS/Alt-TLS)
   --quic-bind <addr:port>         UDP :443 bind address for QuicShortHeaderCarrier
   --quic-remote <addr:port>       Remote UDP :443 endpoint for QuicShortHeaderCarrier
   --quic-decoy <addr:port>        Local UDP HTTP/3 decoy backend for QuicShortHeaderCarrier
+  --alt-tls-listen <addr:port>    Non-443 TLS listener address (WyPie v2.1+)
+  --alt-tls-remote <addr:port>    Non-443 TLS remote endpoint (WyPie v2.1+)
+  --srtp-bind <addr:port>         SRTP UDP bind address (WyPie v2.1+)
+  --srtp-remote <addr:port>       SRTP UDP remote endpoint (WyPie v2.1+)
+  --ssh-listen <addr:port>        SSH carrier listener address (WyPie v2.1+)
+  --ssh-remote <addr:port>        SSH carrier remote endpoint (WyPie v2.1+)
+  --ssh-decoy <addr:port>         Local SSH decoy backend address (WyPie v2.1+)
+  --tcp2-mode <mode>              TCP2 mode: stateful|phantom|half-chiral (default: stateful)
+  --cdn-ws-listen <addr:port>     CDN WebSocket listener address (WyPie v2.1+)
+  --cdn-ws-remote <addr:port>     CDN WebSocket remote endpoint (WyPie v2.1+)
+  --cdn-ws-host <host>            CDN WebSocket Host/SNI hostname (WyPie v2.1+)
+  --cdn-ws-path <path>            CDN WebSocket URL path starting with '/' (WyPie v2.1+)
+  --cdn-ws-tls                    Enable TLS for CDN WebSocket dialer (requires --cdn-ws-spki-pin)
+  --cdn-ws-spki-pin <pin>         SHA-256 SPKI pin (64-hex or 43-44-char base64, requires --cdn-ws-tls)
+  --turn-bind <addr:port>         TURN carrier UDP bind address (WyPie v2.1+)
+  --turn-relay <addr:port>        TURN relay endpoint address (WyPie v2.1+)
+  --turn-channel <16384..32767>   TURN ChannelData channel number (default: 16385)
+  --ipv6-anyip-prefix <cidr>      Local IPv6 AnyIP /48 or /64 prefix (WyPie v2.1+)
+  --ipv6-anyip-peer-prefix <cidr> Peer IPv6 AnyIP /48 or /64 prefix (WyPie v2.1+)
+  --ipv6-anyip-peer-addr <ipv6>   Peer plain IPv6 AnyIP address (WyPie v2.1+)
+  --ipv6-anyip-zero-header        Enable IPv6 AnyIP zero-header mode (requires both prefixes)
+  --chiral-bipartite-af           Enable chiral bipartite IPv4/IPv6 AF split (WyPie v2.1+)
+  --pq-hybrid                     Enable post-quantum hybrid key exchange (WyPie v2.1+)
+  --tls-pq-client-hello           Enable PQ ClientHello mimicry on TLS/Alt-TLS (WyPie v2.1+)
+  --tls-stream-quantum-bytes <n>  TLS stream rotation quantum bytes (0 or 65536..134217728)
+  --adapt-probe-secs <5..3600>    Adaptive carrier probe interval seconds (default: 30)
+  --mirage-mode <mode>            Mirage decoy mode: off|citadel|full (default: off)
+  --morph-profile <profile>       Morph profile: auto|uniform|srtp|quic|dns-edns0 (default: auto)
+  --parasite-profile <profile>    Parasite profile: off|openssh-git|webrtc-720p|dot-853 (default: off)
   --wan-if <iface>                Override detected outbound WAN interface
   --repo <owner/repo>             Private GitHub repository (default: wyrtensi/wypie)
   --version <tag>                 Release tag (default: v2.1.0)
@@ -191,6 +262,35 @@ while [ "$#" -gt 0 ]; do
     --quic-bind) need_val "$@"; QUIC_BIND="$2"; shift 2 ;;
     --quic-remote) need_val "$@"; QUIC_REMOTE="$2"; shift 2 ;;
     --quic-decoy) need_val "$@"; QUIC_DECOY="$2"; shift 2 ;;
+    --alt-tls-listen) need_val "$@"; ALT_TLS_LISTEN="$2"; shift 2 ;;
+    --alt-tls-remote) need_val "$@"; ALT_TLS_REMOTE="$2"; shift 2 ;;
+    --srtp-bind) need_val "$@"; SRTP_BIND="$2"; shift 2 ;;
+    --srtp-remote) need_val "$@"; SRTP_REMOTE="$2"; shift 2 ;;
+    --ssh-listen) need_val "$@"; SSH_LISTEN="$2"; shift 2 ;;
+    --ssh-remote) need_val "$@"; SSH_REMOTE="$2"; shift 2 ;;
+    --ssh-decoy) need_val "$@"; SSH_DECOY="$2"; shift 2 ;;
+    --tcp2-mode) need_val "$@"; TCP2_MODE="$2"; shift 2 ;;
+    --cdn-ws-listen) need_val "$@"; CDN_WS_LISTEN="$2"; shift 2 ;;
+    --cdn-ws-remote) need_val "$@"; CDN_WS_REMOTE="$2"; shift 2 ;;
+    --cdn-ws-host) need_val "$@"; CDN_WS_HOST="$2"; shift 2 ;;
+    --cdn-ws-path) need_val "$@"; CDN_WS_PATH="$2"; shift 2 ;;
+    --cdn-ws-tls) CDN_WS_TLS="true"; shift ;;
+    --cdn-ws-spki-pin) need_val "$@"; CDN_WS_SPKI_PIN="$2"; shift 2 ;;
+    --turn-bind) need_val "$@"; TURN_BIND="$2"; shift 2 ;;
+    --turn-relay) need_val "$@"; TURN_RELAY="$2"; shift 2 ;;
+    --turn-channel) need_val "$@"; TURN_CHANNEL="$2"; shift 2 ;;
+    --ipv6-anyip-prefix) need_val "$@"; IPV6_ANYIP_PREFIX="$2"; shift 2 ;;
+    --ipv6-anyip-peer-prefix) need_val "$@"; IPV6_ANYIP_PEER_PREFIX="$2"; shift 2 ;;
+    --ipv6-anyip-peer-addr) need_val "$@"; IPV6_ANYIP_PEER_ADDR="$2"; shift 2 ;;
+    --ipv6-anyip-zero-header) IPV6_ANYIP_ZERO_HEADER="true"; shift ;;
+    --chiral-bipartite-af) CHIRAL_BIPARTITE_AF="true"; shift ;;
+    --pq-hybrid) PQ_HYBRID="true"; shift ;;
+    --tls-pq-client-hello) TLS_PQ_CLIENT_HELLO="true"; shift ;;
+    --tls-stream-quantum-bytes) need_val "$@"; TLS_STREAM_QUANTUM_BYTES="$2"; shift 2 ;;
+    --adapt-probe-secs) need_val "$@"; ADAPT_PROBE_SECS="$2"; shift 2 ;;
+    --mirage-mode) need_val "$@"; MIRAGE_MODE="$2"; shift 2 ;;
+    --morph-profile) need_val "$@"; MORPH_PROFILE="$2"; shift 2 ;;
+    --parasite-profile) need_val "$@"; PARASITE_PROFILE="$2"; shift 2 ;;
     --wan-if) need_val "$@"; WAN_IF="$2"; shift 2 ;;
     --repo) need_val "$@"; WYPIE_REPO="$2"; shift 2 ;;
     --version) need_val "$@"; WYPIE_VERSION="$2"; VERSION_EXPLICIT=1; shift 2 ;;
@@ -242,6 +342,14 @@ is_ipv6() {
   fi
 }
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
+PATH_RE='^/[A-Za-z0-9._~:@+%,/-]{0,127}$'
+SPKI_PIN_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
+is_ipv6_anyip_prefix() {
+  local val="$1" addr plen
+  [[ "$val" =~ ^([0-9A-Fa-f:]+)/(48|64)$ ]] || return 1
+  addr="${BASH_REMATCH[1]}" plen="${BASH_REMATCH[2]}"
+  is_ipv6 "$addr" && { [ "$plen" = "48" ] || [ "$plen" = "64" ]; }
+}
 is_socket_addr() {
   local val="$1" host port
   if [[ "$val" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
@@ -359,20 +467,27 @@ else
         esp)
           ENABLE_ESP="true"
           ;;
-        gre|l2tpv3|mpls|sit|ipip|udplite|sctp)
+        gre|l2tpv3|mpls|sit|ipip|udplite|sctp|ipcomp|rohc|wesp|dccp|ah|etherip|hip|shim6)
           if [[ "$_seen_l35" != *",${_p},"* ]]; then
             _seen_l35="${_seen_l35}${_p},"
             L35_PROTOS_FILTERED="${L35_PROTOS_FILTERED:+${L35_PROTOS_FILTERED},}${_p}"
           fi
           ;;
         *)
-          echo "Error: invalid --l35-protos entry '${_raw_p}' (allowed: esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp)" >&2
+          echo "Error: invalid --l35-protos entry '${_raw_p}' (allowed: esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp,ipcomp,rohc,wesp,dccp,ah,etherip,hip,shim6)" >&2
           exit 2
           ;;
       esac
     done
   fi
-  for _pair in "tls-listen:${TLS_LISTEN}" "tls-remote:${TLS_REMOTE}" "tls-decoy:${TLS_DECOY}" "quic-bind:${QUIC_BIND}" "quic-remote:${QUIC_REMOTE}" "quic-decoy:${QUIC_DECOY}"; do
+  for _pair in \
+    "tls-listen:${TLS_LISTEN}" "tls-remote:${TLS_REMOTE}" "tls-decoy:${TLS_DECOY}" \
+    "quic-bind:${QUIC_BIND}" "quic-remote:${QUIC_REMOTE}" "quic-decoy:${QUIC_DECOY}" \
+    "alt-tls-listen:${ALT_TLS_LISTEN}" "alt-tls-remote:${ALT_TLS_REMOTE}" \
+    "srtp-bind:${SRTP_BIND}" "srtp-remote:${SRTP_REMOTE}" \
+    "ssh-listen:${SSH_LISTEN}" "ssh-remote:${SSH_REMOTE}" "ssh-decoy:${SSH_DECOY}" \
+    "cdn-ws-listen:${CDN_WS_LISTEN}" "cdn-ws-remote:${CDN_WS_REMOTE}" \
+    "turn-bind:${TURN_BIND}" "turn-relay:${TURN_RELAY}"; do
     _name="${_pair%%:*}"
     _val="${_pair#*:}"
     if [ -n "$_val" ]; then
@@ -384,6 +499,72 @@ else
       echo "Error: --tls-sni must be a valid DNS hostname" >&2
       exit 2
     fi
+  fi
+  if [ "$TCP2_MODE" != "stateful" ] && [ "$TCP2_MODE" != "phantom" ] && [ "$TCP2_MODE" != "half-chiral" ]; then
+    echo "Error: --tcp2-mode must be stateful, phantom, or half-chiral" >&2
+    exit 2
+  fi
+  if [ -n "$CDN_WS_HOST" ]; then
+    if [ "${#CDN_WS_HOST}" -gt 253 ] || [[ ! "$CDN_WS_HOST" =~ $SNI_RE ]]; then
+      echo "Error: --cdn-ws-host must be a valid DNS hostname" >&2
+      exit 2
+    fi
+  fi
+  if [ -n "$CDN_WS_PATH" ] && [[ ! "$CDN_WS_PATH" =~ $PATH_RE ]]; then
+    echo "Error: --cdn-ws-path must start with '/' and contain valid URL path characters" >&2
+    exit 2
+  fi
+  if [ -n "$CDN_WS_SPKI_PIN" ] && [[ ! "$CDN_WS_SPKI_PIN" =~ $SPKI_PIN_RE ]]; then
+    echo "Error: --cdn-ws-spki-pin must be 64-char hex or 43-44-char base64 SHA-256 pin" >&2
+    exit 2
+  fi
+  if [ "$CDN_WS_TLS" = "true" ] && [ -z "$CDN_WS_SPKI_PIN" ]; then
+    echo "Error: --cdn-ws-tls requires --cdn-ws-spki-pin" >&2
+    exit 2
+  fi
+  if [ -n "$CDN_WS_SPKI_PIN" ] && [ "$CDN_WS_TLS" != "true" ]; then
+    echo "Error: --cdn-ws-spki-pin requires --cdn-ws-tls" >&2
+    exit 2
+  fi
+  if ! [[ "$TURN_CHANNEL" =~ ^[0-9]+$ ]] || [ "$TURN_CHANNEL" -lt 16384 ] || [ "$TURN_CHANNEL" -gt 32767 ]; then
+    echo "Error: --turn-channel must be 16384..32767" >&2
+    exit 2
+  fi
+  if [ -n "$IPV6_ANYIP_PREFIX" ] && ! is_ipv6_anyip_prefix "$IPV6_ANYIP_PREFIX"; then
+    echo "Error: --ipv6-anyip-prefix must be a valid IPv6 /48 or /64 CIDR prefix" >&2
+    exit 2
+  fi
+  if [ -n "$IPV6_ANYIP_PEER_PREFIX" ] && ! is_ipv6_anyip_prefix "$IPV6_ANYIP_PEER_PREFIX"; then
+    echo "Error: --ipv6-anyip-peer-prefix must be a valid IPv6 /48 or /64 CIDR prefix" >&2
+    exit 2
+  fi
+  if [ -n "$IPV6_ANYIP_PEER_ADDR" ] && ! is_ipv6 "$IPV6_ANYIP_PEER_ADDR"; then
+    echo "Error: --ipv6-anyip-peer-addr must be a valid plain IPv6 address" >&2
+    exit 2
+  fi
+  if [ "$IPV6_ANYIP_ZERO_HEADER" = "true" ] && { [ -z "$IPV6_ANYIP_PREFIX" ] || [ -z "$IPV6_ANYIP_PEER_PREFIX" ]; }; then
+    echo "Error: --ipv6-anyip-zero-header requires both --ipv6-anyip-prefix and --ipv6-anyip-peer-prefix" >&2
+    exit 2
+  fi
+  if ! [[ "$TLS_STREAM_QUANTUM_BYTES" =~ ^[0-9]+$ ]] || { [ "$TLS_STREAM_QUANTUM_BYTES" -ne 0 ] && { [ "$TLS_STREAM_QUANTUM_BYTES" -lt 65536 ] || [ "$TLS_STREAM_QUANTUM_BYTES" -gt 134217728 ]; }; }; then
+    echo "Error: --tls-stream-quantum-bytes must be 0 or 65536..134217728" >&2
+    exit 2
+  fi
+  if ! [[ "$ADAPT_PROBE_SECS" =~ ^[0-9]+$ ]] || [ "$ADAPT_PROBE_SECS" -lt 5 ] || [ "$ADAPT_PROBE_SECS" -gt 3600 ]; then
+    echo "Error: --adapt-probe-secs must be 5..3600" >&2
+    exit 2
+  fi
+  if [ "$MIRAGE_MODE" != "off" ] && [ "$MIRAGE_MODE" != "citadel" ] && [ "$MIRAGE_MODE" != "full" ]; then
+    echo "Error: --mirage-mode must be off, citadel, or full" >&2
+    exit 2
+  fi
+  if [ "$MORPH_PROFILE" != "auto" ] && [ "$MORPH_PROFILE" != "uniform" ] && [ "$MORPH_PROFILE" != "srtp" ] && [ "$MORPH_PROFILE" != "quic" ] && [ "$MORPH_PROFILE" != "dns-edns0" ]; then
+    echo "Error: --morph-profile must be auto, uniform, srtp, quic, or dns-edns0" >&2
+    exit 2
+  fi
+  if [ "$PARASITE_PROFILE" != "off" ] && [ "$PARASITE_PROFILE" != "openssh-git" ] && [ "$PARASITE_PROFILE" != "webrtc-720p" ] && [ "$PARASITE_PROFILE" != "dot-853" ]; then
+    echo "Error: --parasite-profile must be off, openssh-git, webrtc-720p, or dot-853" >&2
+    exit 2
   fi
   TLS_PORT=0
   TLS_FAMILY="v4"
@@ -401,15 +582,91 @@ else
   [ -n "$TLS_DECOY" ] && TLS_DECOY_ACTIVE=1
   QUIC_DECOY_ACTIVE=0
   [ -n "$QUIC_DECOY" ] && QUIC_DECOY_ACTIVE=1
-  PEER_IPV6="-"
-  if [[ "$TLS_REMOTE" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
-    PEER_IPV6="${BASH_REMATCH[1]}"
-  elif [[ "$QUIC_REMOTE" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
-    PEER_IPV6="${BASH_REMATCH[1]}"
+  ALT_TLS_PORT=0
+  ALT_TLS_FAMILY="v4"
+  if [ -n "$ALT_TLS_LISTEN" ]; then
+    ALT_TLS_PORT="${ALT_TLS_LISTEN##*:}"
+    [[ "$ALT_TLS_LISTEN" == \[* ]] && ALT_TLS_FAMILY="v6"
   fi
-  if [ "$DRY_RUN" -eq 0 ] && { [ "$TLS_FAMILY" = "v6" ] || [ "$QUIC_FAMILY" = "v6" ]; }; then
+  SSH_PORT=0
+  SSH_FAMILY="v4"
+  if [ -n "$SSH_LISTEN" ]; then
+    SSH_PORT="${SSH_LISTEN##*:}"
+    [[ "$SSH_LISTEN" == \[* ]] && SSH_FAMILY="v6"
+  fi
+  SSH_DECOY_ACTIVE=0
+  [ -n "$SSH_DECOY" ] && SSH_DECOY_ACTIVE=1
+  SRTP_PORT=0
+  SRTP_FAMILY="v4"
+  if [ -n "$SRTP_BIND" ]; then
+    SRTP_PORT="${SRTP_BIND##*:}"
+    [[ "$SRTP_BIND" == \[* ]] && SRTP_FAMILY="v6"
+  fi
+  CDN_WS_PORT=0
+  CDN_WS_FAMILY="v4"
+  if [ -n "$CDN_WS_LISTEN" ]; then
+    if [[ "$CDN_WS_LISTEN" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
+      case "${BASH_REMATCH[1]}" in
+        ::1|0:0:0:0:0:0:0:1) ;;
+        *)
+          CDN_WS_PORT="${BASH_REMATCH[2]}"
+          CDN_WS_FAMILY="v6"
+          ;;
+      esac
+    elif [[ "$CDN_WS_LISTEN" =~ ^([0-9.]+):([0-9]+)$ ]]; then
+      case "${BASH_REMATCH[1]}" in
+        127.*) ;;
+        *)
+          CDN_WS_PORT="${BASH_REMATCH[2]}"
+          CDN_WS_FAMILY="v4"
+          ;;
+      esac
+    fi
+  fi
+  TURN_PORT=0
+  TURN_FAMILY="v4"
+  if [ -n "$TURN_BIND" ]; then
+    TURN_PORT="${TURN_BIND##*:}"
+    [[ "$TURN_BIND" == \[* ]] && TURN_FAMILY="v6"
+  fi
+  TURN_RELAY_IP="-"
+  if [[ "$TURN_RELAY" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
+    TURN_RELAY_IP="${BASH_REMATCH[1]}"
+  elif [[ "$TURN_RELAY" =~ ^([0-9.]+):([0-9]+)$ ]]; then
+    TURN_RELAY_IP="${BASH_REMATCH[1]}"
+  fi
+  PEER_IPV6="-"
+  for _rem in "$TLS_REMOTE" "$ALT_TLS_REMOTE" "$SSH_REMOTE" "$QUIC_REMOTE" "$SRTP_REMOTE" "$CDN_WS_REMOTE"; do
+    if [[ "$_rem" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
+      PEER_IPV6="${BASH_REMATCH[1]}"
+      break
+    fi
+  done
+  if [ "$PEER_IPV6" = "-" ] && [ -n "$IPV6_ANYIP_PEER_ADDR" ]; then
+    PEER_IPV6="$IPV6_ANYIP_PEER_ADDR"
+  fi
+  IPV6_ANYIP_PEER_SRC="-"
+  if [ -n "$IPV6_ANYIP_PREFIX" ] || [ -n "$IPV6_ANYIP_PEER_PREFIX" ] || [ -n "$IPV6_ANYIP_PEER_ADDR" ]; then
+    if [ -n "$IPV6_ANYIP_PEER_PREFIX" ]; then
+      IPV6_ANYIP_PEER_SRC="${IPV6_ANYIP_PEER_PREFIX}"
+    elif [ -n "$IPV6_ANYIP_PEER_ADDR" ]; then
+      IPV6_ANYIP_PEER_SRC="${IPV6_ANYIP_PEER_ADDR}/128"
+    fi
+  fi
+  _need_ip6tables=0
+  if { [ "$TLS_PORT" -gt 0 ] && [ "$TLS_FAMILY" = "v6" ]; } ||
+    { [ "$QUIC_PORT" -gt 0 ] && [ "$QUIC_FAMILY" = "v6" ]; } ||
+    { [ "$ALT_TLS_PORT" -gt 0 ] && [ "$ALT_TLS_FAMILY" = "v6" ]; } ||
+    { [ "$SSH_PORT" -gt 0 ] && [ "$SSH_FAMILY" = "v6" ]; } ||
+    { [ "$SRTP_PORT" -gt 0 ] && [ "$SRTP_FAMILY" = "v6" ]; } ||
+    { [ "$CDN_WS_PORT" -gt 0 ] && [ "$CDN_WS_FAMILY" = "v6" ]; } ||
+    { [ "$TURN_PORT" -gt 0 ] && [ "$TURN_FAMILY" = "v6" ]; } ||
+    [ "$IPV6_ANYIP_PEER_SRC" != "-" ]; then
+    _need_ip6tables=1
+  fi
+  if [ "$DRY_RUN" -eq 0 ] && [ "$_need_ip6tables" -eq 1 ]; then
     if ! command -v ip6tables >/dev/null 2>&1; then
-      echo "Error: IPv6 --tls-listen/--quic-bind requires ip6tables, which is unavailable on this host" >&2
+      echo "Error: IPv6 carrier/AnyIP firewall rules require ip6tables, which is unavailable on this host" >&2
       exit 2
     fi
   fi
@@ -449,6 +706,7 @@ else
   [ "$ENABLE_ESP" = "true" ] && EXTRA_ARGS="${EXTRA_ARGS} --enable-esp"
   if [ "$ENABLE_TCP2" = "true" ]; then
     EXTRA_ARGS="${EXTRA_ARGS} --enable-tcp2 --tcp2-port-start ${TCP2_PORT_START} --tcp2-port-end ${TCP2_PORT_END}"
+    [ "$TCP2_MODE" != "stateful" ] && EXTRA_ARGS="${EXTRA_ARGS} --tcp2-mode ${TCP2_MODE}"
   fi
   if [ "$ENABLE_CANARY" = "true" ]; then
     EXTRA_ARGS="${EXTRA_ARGS} --enable-canary --canary-interval-ms ${CANARY_INTERVAL_MS}"
@@ -466,24 +724,60 @@ else
   [ "$ENABLE_STUN_MORPH" = "true" ] && EXTRA_ARGS="${EXTRA_ARGS} --enable-stun-morph"
   [ -n "$TLS_LISTEN" ] && EXTRA_ARGS="${EXTRA_ARGS} --tls-listen ${TLS_LISTEN}"
   [ -n "$TLS_REMOTE" ] && EXTRA_ARGS="${EXTRA_ARGS} --tls-remote ${TLS_REMOTE}"
-  [ -n "$TLS_DECOY" ] && EXTRA_ARGS="${EXTRA_ARGS} --tls-decoy ${TLS_DECOY}"
-  if [ -n "$TLS_SNI" ] && { [ -n "$TLS_LISTEN" ] || [ -n "$TLS_REMOTE" ]; }; then
-    EXTRA_ARGS="${EXTRA_ARGS} --tls-sni ${TLS_SNI}"
+  [ -n "$ALT_TLS_LISTEN" ] && EXTRA_ARGS="${EXTRA_ARGS} --alt-tls-listen ${ALT_TLS_LISTEN}"
+  [ -n "$ALT_TLS_REMOTE" ] && EXTRA_ARGS="${EXTRA_ARGS} --alt-tls-remote ${ALT_TLS_REMOTE}"
+  if [ -n "$TLS_LISTEN" ] || [ -n "$TLS_REMOTE" ] || [ -n "$ALT_TLS_LISTEN" ] || [ -n "$ALT_TLS_REMOTE" ]; then
+    [ -n "$TLS_DECOY" ] && EXTRA_ARGS="${EXTRA_ARGS} --tls-decoy ${TLS_DECOY}"
+    [ -n "$TLS_SNI" ] && EXTRA_ARGS="${EXTRA_ARGS} --tls-sni ${TLS_SNI}"
+    [ "$TLS_PQ_CLIENT_HELLO" = "true" ] && EXTRA_ARGS="${EXTRA_ARGS} --tls-pq-client-hello"
+    [ "$TLS_STREAM_QUANTUM_BYTES" -gt 0 ] && EXTRA_ARGS="${EXTRA_ARGS} --tls-stream-quantum-bytes ${TLS_STREAM_QUANTUM_BYTES}"
   fi
   [ -n "$QUIC_BIND" ] && EXTRA_ARGS="${EXTRA_ARGS} --quic-bind ${QUIC_BIND}"
   [ -n "$QUIC_REMOTE" ] && EXTRA_ARGS="${EXTRA_ARGS} --quic-remote ${QUIC_REMOTE}"
   [ -n "$QUIC_DECOY" ] && EXTRA_ARGS="${EXTRA_ARGS} --quic-decoy ${QUIC_DECOY}"
+  [ -n "$SRTP_BIND" ] && EXTRA_ARGS="${EXTRA_ARGS} --srtp-bind ${SRTP_BIND}"
+  [ -n "$SRTP_REMOTE" ] && EXTRA_ARGS="${EXTRA_ARGS} --srtp-remote ${SRTP_REMOTE}"
+  [ -n "$SSH_LISTEN" ] && EXTRA_ARGS="${EXTRA_ARGS} --ssh-listen ${SSH_LISTEN}"
+  [ -n "$SSH_REMOTE" ] && EXTRA_ARGS="${EXTRA_ARGS} --ssh-remote ${SSH_REMOTE}"
+  if [ -n "$SSH_LISTEN" ] || [ -n "$SSH_REMOTE" ]; then
+    [ -n "$SSH_DECOY" ] && EXTRA_ARGS="${EXTRA_ARGS} --ssh-decoy ${SSH_DECOY}"
+  fi
+  [ -n "$CDN_WS_LISTEN" ] && EXTRA_ARGS="${EXTRA_ARGS} --cdn-ws-listen ${CDN_WS_LISTEN}"
+  [ -n "$CDN_WS_REMOTE" ] && EXTRA_ARGS="${EXTRA_ARGS} --cdn-ws-remote ${CDN_WS_REMOTE}"
+  if [ -n "$CDN_WS_LISTEN" ] || [ -n "$CDN_WS_REMOTE" ]; then
+    [ -n "$CDN_WS_HOST" ] && EXTRA_ARGS="${EXTRA_ARGS} --cdn-ws-host ${CDN_WS_HOST}"
+    [ -n "$CDN_WS_PATH" ] && EXTRA_ARGS="${EXTRA_ARGS} --cdn-ws-path ${CDN_WS_PATH}"
+    [ "$CDN_WS_TLS" = "true" ] && EXTRA_ARGS="${EXTRA_ARGS} --cdn-ws-tls"
+    [ "$CDN_WS_TLS" = "true" ] && [ -n "$CDN_WS_SPKI_PIN" ] && EXTRA_ARGS="${EXTRA_ARGS} --cdn-ws-spki-pin ${CDN_WS_SPKI_PIN}"
+  fi
+  [ -n "$TURN_BIND" ] && EXTRA_ARGS="${EXTRA_ARGS} --turn-bind ${TURN_BIND}"
+  [ -n "$TURN_RELAY" ] && EXTRA_ARGS="${EXTRA_ARGS} --turn-relay ${TURN_RELAY}"
+  if [ -n "$TURN_BIND" ] || [ -n "$TURN_RELAY" ]; then
+    EXTRA_ARGS="${EXTRA_ARGS} --turn-channel ${TURN_CHANNEL}"
+  fi
+  [ -n "$IPV6_ANYIP_PREFIX" ] && EXTRA_ARGS="${EXTRA_ARGS} --ipv6-anyip-prefix ${IPV6_ANYIP_PREFIX}"
+  [ -n "$IPV6_ANYIP_PEER_PREFIX" ] && EXTRA_ARGS="${EXTRA_ARGS} --ipv6-anyip-peer-prefix ${IPV6_ANYIP_PEER_PREFIX}"
+  [ -n "$IPV6_ANYIP_PEER_ADDR" ] && EXTRA_ARGS="${EXTRA_ARGS} --ipv6-anyip-peer-addr ${IPV6_ANYIP_PEER_ADDR}"
+  [ "$IPV6_ANYIP_ZERO_HEADER" = "true" ] && EXTRA_ARGS="${EXTRA_ARGS} --ipv6-anyip-zero-header"
+  [ "$CHIRAL_BIPARTITE_AF" = "true" ] && EXTRA_ARGS="${EXTRA_ARGS} --chiral-bipartite-af"
+  [ "$PQ_HYBRID" = "true" ] && EXTRA_ARGS="${EXTRA_ARGS} --pq-hybrid"
+  [ "$ADAPT_PROBE_SECS" -ne 30 ] && EXTRA_ARGS="${EXTRA_ARGS} --adapt-probe-secs ${ADAPT_PROBE_SECS}"
+  [ "$MIRAGE_MODE" != "off" ] && EXTRA_ARGS="${EXTRA_ARGS} --mirage-mode ${MIRAGE_MODE}"
+  [ "$MORPH_PROFILE" != "auto" ] && EXTRA_ARGS="${EXTRA_ARGS} --morph-profile ${MORPH_PROFILE}"
+  [ "$PARASITE_PROFILE" != "off" ] && EXTRA_ARGS="${EXTRA_ARGS} --parasite-profile ${PARASITE_PROFILE}"
   # Compute PMTU-1500 safe inner MTU matching WyPie's startup guard (bridge full_l3_overhead=57).
   _l35_extra=0
   if [ -n "$L35_PROTOS_FILTERED" ]; then
     IFS=',' read -ra _mtu_protos <<<"$L35_PROTOS_FILTERED"
     for _mp in "${_mtu_protos[@]}"; do
       case "$_mp" in
-        sit) _e=40 ;;
+        sit|hip) _e=40 ;;
         sctp) _e=31 ;;
         ipip) _e=20 ;;
-        udplite) _e=8 ;;
-        gre|l2tpv3|mpls) _e=4 ;;
+        dccp|ah) _e=12 ;;
+        udplite|wesp|shim6) _e=8 ;;
+        gre|l2tpv3|mpls|ipcomp|rohc) _e=4 ;;
+        etherip) _e=2 ;;
         *) _e=0 ;;
       esac
       [ "$_e" -gt "$_l35_extra" ] && _l35_extra="$_e"
@@ -491,12 +785,13 @@ else
   fi
   _quic_extra=0
   if [ -n "$QUIC_BIND" ] || [ -n "$QUIC_REMOTE" ]; then _quic_extra=11; fi
+  _turn_extra=0
+  if [ -n "$TURN_BIND" ] || [ -n "$TURN_RELAY" ]; then _turn_extra=4; fi
   _extra_oh="$_l35_extra"
   [ "$_quic_extra" -gt "$_extra_oh" ] && _extra_oh="$_quic_extra"
+  [ "$_turn_extra" -gt "$_extra_oh" ] && _extra_oh="$_turn_extra"
   _any_v6=0
-  for _sa in "$TLS_LISTEN" "$TLS_REMOTE" "$QUIC_BIND" "$QUIC_REMOTE"; do
-    [[ "$_sa" == \[* ]] && _any_v6=1
-  done
+  [ -n "$IPV6_ANYIP_PREFIX" ] && _any_v6=1
   if [ "$ENABLE_TCP2" = "true" ] && [ "$_any_v6" -eq 0 ]; then
     _outer_budget=1448
   elif [ "$_any_v6" -eq 1 ]; then
@@ -522,12 +817,20 @@ else
   wan_if          = ${WAN_IF}
   enable_esp      = ${ENABLE_ESP}
   enable_tcp2     = ${ENABLE_TCP2} (${TCP2_PORT_START}:${TCP2_PORT_END})
+  tcp2_mode       = ${TCP2_MODE}
   enable_synapse  = ${ENABLE_SYNAPSE}
   l35_protos      = ${L35_PROTOS_FILTERED:-none}
   enable_icmp     = ${ENABLE_ICMP_REPLY}
   enable_stun     = ${ENABLE_STUN_MORPH}
   tls_carrier     = listen=${TLS_LISTEN:-none} remote=${TLS_REMOTE:-none} decoy=${TLS_DECOY:-none} sni=${TLS_SNI:-none}
+  alt_tls_carrier = listen=${ALT_TLS_LISTEN:-none} remote=${ALT_TLS_REMOTE:-none}
   quic_carrier    = bind=${QUIC_BIND:-none} remote=${QUIC_REMOTE:-none} decoy=${QUIC_DECOY:-none}
+  srtp_carrier    = bind=${SRTP_BIND:-none} remote=${SRTP_REMOTE:-none}
+  ssh_carrier     = listen=${SSH_LISTEN:-none} remote=${SSH_REMOTE:-none} decoy=${SSH_DECOY:-none}
+  cdn_ws_carrier  = listen=${CDN_WS_LISTEN:-none} remote=${CDN_WS_REMOTE:-none} host=${CDN_WS_HOST:-none} path=${CDN_WS_PATH:-none} tls=${CDN_WS_TLS}
+  turn_carrier    = bind=${TURN_BIND:-none} relay=${TURN_RELAY:-none} channel=${TURN_CHANNEL}
+  ipv6_anyip      = prefix=${IPV6_ANYIP_PREFIX:-none} peer_prefix=${IPV6_ANYIP_PEER_PREFIX:-none} peer_addr=${IPV6_ANYIP_PEER_ADDR:-none} peer_src=${IPV6_ANYIP_PEER_SRC} zero_header=${IPV6_ANYIP_ZERO_HEADER}
+  v21_profiles    = mirage=${MIRAGE_MODE} morph=${MORPH_PROFILE} parasite=${PARASITE_PROFILE} pq=${PQ_HYBRID} chiral_af=${CHIRAL_BIPARTITE_AF} adapt_probe=${ADAPT_PROBE_SECS}s
   citadel_slots   = ${CITADEL_SLOTS}
   workhorse_slots = ${WORKHORSE_SLOTS}
   enable_canary   = ${ENABLE_CANARY} (${CANARY_INTERVAL_MS}ms)
@@ -842,12 +1145,20 @@ l35_proto_num() {
     ipip) echo 4 ;;
     udplite) echo 136 ;;
     sctp) echo 132 ;;
+    ipcomp) echo 108 ;;
+    rohc) echo 142 ;;
+    wesp) echo 141 ;;
+    dccp) echo 33 ;;
+    ah) echo 51 ;;
+    etherip) echo 97 ;;
+    hip) echo 139 ;;
+    shim6) echo 140 ;;
     *) echo "" ;;
   esac
 }
 
 route_rules() {
-  local node_ip="$1" wan_if="$2" enable_esp="$3" enable_tcp2="$4" tcp2_start="$5" tcp2_end="$6" connect_mode="${7:-forward}" reverse_port="${8:-0}" l35_protos="${9:--}" tls_port="${10:-0}" quic_port="${11:-0}" enable_icmp_reply="${12:-false}" tls_decoy_active="${13:-0}" quic_decoy_active="${14:-0}" tls_family="${15:-v4}" quic_family="${16:-v4}" peer_ipv6="${17:--}"
+  local node_ip="$1" wan_if="$2" enable_esp="$3" enable_tcp2="$4" tcp2_start="$5" tcp2_end="$6" connect_mode="${7:-forward}" reverse_port="${8:-0}" l35_protos="${9:--}" tls_port="${10:-0}" quic_port="${11:-0}" enable_icmp_reply="${12:-false}" tls_decoy_active="${13:-0}" quic_decoy_active="${14:-0}" tls_family="${15:-v4}" quic_family="${16:-v4}" peer_ipv6="${17:--}" alt_tls_port="${18:-0}" alt_tls_family="${19:-v4}" ssh_port="${20:-0}" ssh_family="${21:-v4}" ssh_decoy_active="${22:-0}" srtp_port="${23:-0}" srtp_family="${24:-v4}" cdn_ws_port="${25:-0}" cdn_ws_family="${26:-v4}" turn_port="${27:-0}" turn_family="${28:-v4}" turn_relay_ip="${29:--}" ipv6_anyip_peer_src="${30:--}"
   local need_proto_unreach=0 need_port_unreach=0 need_sctp_abort=0 p num
   if [ "$connect_mode" != "forward" ] && [[ "$reverse_port" =~ ^[0-9]+$ ]] && [ "$reverse_port" -ge 1 ] && [ "$reverse_port" -le 65535 ]; then
     echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p udp --dport ${reverse_port} -j ACCEPT -m comment --comment ${COMMENT}"
@@ -910,6 +1221,86 @@ route_rules() {
   if [ "$enable_icmp_reply" = "true" ]; then
     echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p icmp --icmp-type echo-reply -j ACCEPT -m comment --comment ${COMMENT}"
   fi
+  if [[ "$alt_tls_port" =~ ^[0-9]+$ ]] && [ "$alt_tls_port" -ge 1 ] && [ "$alt_tls_port" -le 65535 ]; then
+    if [ "$alt_tls_family" = "v6" ]; then
+      if [ "$tls_decoy_active" = "1" ] || [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
+        echo "ip6tables filter INPUT -i ${wan_if} -p tcp --dport ${alt_tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      else
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p tcp --dport ${alt_tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+    elif [ "$tls_decoy_active" = "1" ]; then
+      echo "iptables filter INPUT -i ${wan_if} -p tcp --dport ${alt_tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    else
+      echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p tcp --dport ${alt_tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    fi
+  fi
+  if [[ "$ssh_port" =~ ^[0-9]+$ ]] && [ "$ssh_port" -ge 1 ] && [ "$ssh_port" -le 65535 ]; then
+    if [ "$ssh_family" = "v6" ]; then
+      if [ "$ssh_decoy_active" = "1" ] || [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
+        echo "ip6tables filter INPUT -i ${wan_if} -p tcp --dport ${ssh_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      else
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p tcp --dport ${ssh_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+    elif [ "$ssh_decoy_active" = "1" ]; then
+      echo "iptables filter INPUT -i ${wan_if} -p tcp --dport ${ssh_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    else
+      echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p tcp --dport ${ssh_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    fi
+  fi
+  if [[ "$srtp_port" =~ ^[0-9]+$ ]] && [ "$srtp_port" -ge 1 ] && [ "$srtp_port" -le 65535 ]; then
+    if [ "$srtp_family" = "v6" ]; then
+      if [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
+        echo "ip6tables filter INPUT -i ${wan_if} -p udp --dport ${srtp_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      else
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p udp --dport ${srtp_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+    else
+      echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p udp --dport ${srtp_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    fi
+  fi
+  if [[ "$cdn_ws_port" =~ ^[0-9]+$ ]] && [ "$cdn_ws_port" -ge 1 ] && [ "$cdn_ws_port" -le 65535 ]; then
+    if [ "$cdn_ws_family" = "v6" ]; then
+      echo "ip6tables filter INPUT -i ${wan_if} -p tcp --dport ${cdn_ws_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    else
+      echo "iptables filter INPUT -i ${wan_if} -p tcp --dport ${cdn_ws_port} -j ACCEPT -m comment --comment ${COMMENT}"
+    fi
+  fi
+  if [[ "$turn_port" =~ ^[0-9]+$ ]] && [ "$turn_port" -ge 1 ] && [ "$turn_port" -le 65535 ]; then
+    if [ "$turn_family" = "v6" ]; then
+      if [ -n "$turn_relay_ip" ] && [ "$turn_relay_ip" != "-" ] && [[ "$turn_relay_ip" == *:* ]]; then
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${turn_relay_ip}/128 -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      elif [ -n "$peer_ipv6" ] && [ "$peer_ipv6" != "-" ]; then
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      else
+        echo "ip6tables filter INPUT -i ${wan_if} -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+    else
+      if [ -n "$turn_relay_ip" ] && [ "$turn_relay_ip" != "-" ] && [[ "$turn_relay_ip" != *:* ]]; then
+        echo "iptables filter INPUT -i ${wan_if} -s ${turn_relay_ip}/32 -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      else
+        echo "iptables filter INPUT -i ${wan_if} -s ${node_ip}/32 -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
+      fi
+    fi
+  fi
+  if [ -n "$ipv6_anyip_peer_src" ] && [ "$ipv6_anyip_peer_src" != "-" ]; then
+    echo "ip6tables filter INPUT -i ${wan_if} -s ${ipv6_anyip_peer_src} -p udp -j ACCEPT -m comment --comment ${COMMENT}"
+    if [ "$enable_esp" = "true" ]; then
+      echo "ip6tables filter INPUT -i ${wan_if} -s ${ipv6_anyip_peer_src} -p 50 -j ACCEPT -m comment --comment ${COMMENT}"
+    fi
+    if [ -n "$l35_protos" ] && [ "$l35_protos" != "-" ]; then
+      IFS=',' read -ra _v6_protos <<<"$l35_protos"
+      for p in "${_v6_protos[@]}"; do
+        case "$p" in
+          gre|l2tpv3|mpls|udplite|sctp|ipcomp|hip|shim6|rohc)
+            num="$(l35_proto_num "$p")"
+            if [ -n "$num" ]; then
+              echo "ip6tables filter INPUT -i ${wan_if} -s ${ipv6_anyip_peer_src} -p ${num} -j ACCEPT -m comment --comment ${COMMENT}"
+            fi
+            ;;
+        esac
+      done
+    fi
+  fi
 }
 
 if [ "$ACTION" = "prune" ]; then
@@ -922,6 +1313,9 @@ if [ "$ACTION" = "prune" ]; then
   elif [ "$#" -eq 34 ]; then
     old_rules="$(route_rules "${@:1:17}")"
     current="$(route_rules "${@:18:17}")"
+  elif [ "$#" -eq 60 ]; then
+    old_rules="$(route_rules "${@:1:30}")"
+    current="$(route_rules "${@:31:30}")"
   else
     exit 2
   fi
@@ -935,7 +1329,7 @@ if [ "$ACTION" = "prune" ]; then
   exit 0
 fi
 
-[ "$#" -eq 6 ] || [ "$#" -eq 8 ] || [ "$#" -eq 12 ] || [ "$#" -eq 17 ] || exit 2
+[ "$#" -eq 6 ] || [ "$#" -eq 8 ] || [ "$#" -eq 12 ] || [ "$#" -eq 17 ] || [ "$#" -eq 30 ] || exit 2
 while IFS= read -r rule; do
   [ -n "$rule" ] || continue
   read -ra args <<<"$rule"
@@ -967,10 +1361,10 @@ Type=simple
 EnvironmentFile=${ETC_DIR}/%i.env
 RuntimeDirectory=amnezia-wypie
 RuntimeDirectoryPreserve=yes
-ExecStartPre=${FW_HELPER} up %i \${NODE_IP} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE} \${REVERSE_PORT} \${L35_PROTOS} \${TLS_PORT} \${QUIC_PORT} \${ENABLE_ICMP_REPLY} \${TLS_DECOY_ACTIVE} \${QUIC_DECOY_ACTIVE} \${TLS_FAMILY} \${QUIC_FAMILY} \${PEER_IPV6}
+ExecStartPre=${FW_HELPER} up %i \${NODE_IP} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE} \${REVERSE_PORT} \${L35_PROTOS} \${TLS_PORT} \${QUIC_PORT} \${ENABLE_ICMP_REPLY} \${TLS_DECOY_ACTIVE} \${QUIC_DECOY_ACTIVE} \${TLS_FAMILY} \${QUIC_FAMILY} \${PEER_IPV6} \${ALT_TLS_PORT} \${ALT_TLS_FAMILY} \${SSH_PORT} \${SSH_FAMILY} \${SSH_DECOY_ACTIVE} \${SRTP_PORT} \${SRTP_FAMILY} \${CDN_WS_PORT} \${CDN_WS_FAMILY} \${TURN_PORT} \${TURN_FAMILY} \${TURN_RELAY_IP} \${IPV6_ANYIP_PEER_SRC}
 ExecStartPre=${FW_HELPER} meta %i ${RUN_DIR} \${REMOTE_PORT} \${TRANSPORT_PORT}
 ExecStart=${WYPIE_BIN} --role bridge --udp-listen 0.0.0.0:\${REMOTE_PORT} --peer 1:exit=\${NODE_IP}:\${TRANSPORT_PORT} --psk-file \${PSK_FILE} --control-sock ${RUN_DIR}/bridge-%i.sock \$EXTRA_ARGS
-ExecStopPost=-${FW_HELPER} down %i \${NODE_IP} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE} \${REVERSE_PORT} \${L35_PROTOS} \${TLS_PORT} \${QUIC_PORT} \${ENABLE_ICMP_REPLY} \${TLS_DECOY_ACTIVE} \${QUIC_DECOY_ACTIVE} \${TLS_FAMILY} \${QUIC_FAMILY} \${PEER_IPV6}
+ExecStopPost=-${FW_HELPER} down %i \${NODE_IP} \${WAN_IF} \${ENABLE_ESP} \${ENABLE_TCP2} \${TCP2_PORT_START} \${TCP2_PORT_END} \${CONNECT_MODE} \${REVERSE_PORT} \${L35_PROTOS} \${TLS_PORT} \${QUIC_PORT} \${ENABLE_ICMP_REPLY} \${TLS_DECOY_ACTIVE} \${QUIC_DECOY_ACTIVE} \${TLS_FAMILY} \${QUIC_FAMILY} \${PEER_IPV6} \${ALT_TLS_PORT} \${ALT_TLS_FAMILY} \${SSH_PORT} \${SSH_FAMILY} \${SSH_DECOY_ACTIVE} \${SRTP_PORT} \${SRTP_FAMILY} \${CDN_WS_PORT} \${CDN_WS_FAMILY} \${TURN_PORT} \${TURN_FAMILY} \${TURN_RELAY_IP} \${IPV6_ANYIP_PEER_SRC}
 ExecStopPost=-/bin/rm -f ${RUN_DIR}/bridge-%i.sock ${RUN_DIR}/bridge-%i.meta.json
 Restart=always
 RestartSec=2
@@ -1004,6 +1398,19 @@ TLS_FAMILY=${TLS_FAMILY}
 QUIC_FAMILY=${QUIC_FAMILY}
 PEER_IPV6=${PEER_IPV6}
 ENABLE_ICMP_REPLY=${ENABLE_ICMP_REPLY}
+ALT_TLS_PORT=${ALT_TLS_PORT}
+ALT_TLS_FAMILY=${ALT_TLS_FAMILY}
+SSH_PORT=${SSH_PORT}
+SSH_FAMILY=${SSH_FAMILY}
+SSH_DECOY_ACTIVE=${SSH_DECOY_ACTIVE}
+SRTP_PORT=${SRTP_PORT}
+SRTP_FAMILY=${SRTP_FAMILY}
+CDN_WS_PORT=${CDN_WS_PORT}
+CDN_WS_FAMILY=${CDN_WS_FAMILY}
+TURN_PORT=${TURN_PORT}
+TURN_FAMILY=${TURN_FAMILY}
+TURN_RELAY_IP=${TURN_RELAY_IP}
+IPV6_ANYIP_PEER_SRC=${IPV6_ANYIP_PEER_SRC}
 EXTRA_ARGS=${EXTRA_ARGS}
 EOF
 
@@ -1050,6 +1457,32 @@ prune_rules() {
     value="$(sed -n "s/^QUIC_FAMILY=//p" "$file" | tail -n 1)"
     settings+=("${value:-v4}")
     value="$(sed -n "s/^PEER_IPV6=//p" "$file" | tail -n 1)"
+    settings+=("${value:--}")
+    value="$(sed -n "s/^ALT_TLS_PORT=//p" "$file" | tail -n 1)"
+    settings+=("${value:-0}")
+    value="$(sed -n "s/^ALT_TLS_FAMILY=//p" "$file" | tail -n 1)"
+    settings+=("${value:-v4}")
+    value="$(sed -n "s/^SSH_PORT=//p" "$file" | tail -n 1)"
+    settings+=("${value:-0}")
+    value="$(sed -n "s/^SSH_FAMILY=//p" "$file" | tail -n 1)"
+    settings+=("${value:-v4}")
+    value="$(sed -n "s/^SSH_DECOY_ACTIVE=//p" "$file" | tail -n 1)"
+    settings+=("${value:-0}")
+    value="$(sed -n "s/^SRTP_PORT=//p" "$file" | tail -n 1)"
+    settings+=("${value:-0}")
+    value="$(sed -n "s/^SRTP_FAMILY=//p" "$file" | tail -n 1)"
+    settings+=("${value:-v4}")
+    value="$(sed -n "s/^CDN_WS_PORT=//p" "$file" | tail -n 1)"
+    settings+=("${value:-0}")
+    value="$(sed -n "s/^CDN_WS_FAMILY=//p" "$file" | tail -n 1)"
+    settings+=("${value:-v4}")
+    value="$(sed -n "s/^TURN_PORT=//p" "$file" | tail -n 1)"
+    settings+=("${value:-0}")
+    value="$(sed -n "s/^TURN_FAMILY=//p" "$file" | tail -n 1)"
+    settings+=("${value:-v4}")
+    value="$(sed -n "s/^TURN_RELAY_IP=//p" "$file" | tail -n 1)"
+    settings+=("${value:--}")
+    value="$(sed -n "s/^IPV6_ANYIP_PEER_SRC=//p" "$file" | tail -n 1)"
     settings+=("${value:--}")
   done
   "$FW_HELPER" prune "$ROUTE_ID" "${settings[@]}" || true

@@ -2596,5 +2596,358 @@ describe("BridgeTransportController", () => {
     expect(nodeStage).not.toHaveProperty("tlsDecoy");
     expect(nodeStage).not.toHaveProperty("quicBind");
     expect(nodeStage).not.toHaveProperty("quicDecoy");
+
+    // Backward compatibility: v1.4 config without wypie.v21.v1 emits ZERO v2.1 keys.
+    const v21Keys = [
+      "altTlsListen",
+      "altTlsRemote",
+      "srtpBind",
+      "srtpRemote",
+      "sshListen",
+      "sshRemote",
+      "sshDecoy",
+      "tcp2Mode",
+      "carrierListenerSide",
+      "cdnWsListen",
+      "cdnWsRemote",
+      "cdnWsHost",
+      "cdnWsPath",
+      "cdnWsTls",
+      "cdnWsSpkiPin",
+      "turnBind",
+      "turnRelay",
+      "turnChannel",
+      "ipv6AnyipPrefix",
+      "ipv6AnyipPeerPrefix",
+      "ipv6AnyipPeerAddr",
+      "ipv6AnyipZeroHeader",
+      "chiralBipartiteAf",
+      "pqHybrid",
+      "tlsPqClientHello",
+      "tlsStreamQuantumBytes",
+      "adaptProbeSecs",
+      "mirageMode",
+      "morphProfile",
+      "parasiteProfile",
+    ];
+    for (const key of v21Keys) {
+      expect(bridgeApply).not.toHaveProperty(key);
+      expect(nodeStage).not.toHaveProperty(key);
+    }
+  });
+
+  it("gates WyPie v2.1 on wypie.v21.v1 before stopping active routes, honors carrierListenerSide, and inverts IPv6 AnyIP fields", async () => {
+    const pskHex = "5".repeat(64);
+    const encPsk = makeEncrypted(pskHex);
+    const spkiPin = "f".repeat(64);
+
+    const makeSetup = (opts: {
+      bridgeCaps: string[];
+      nodeCaps: string[];
+      wypieTag: string;
+      config: Record<string, unknown>;
+    }) => {
+      const { db, baseRow } = makeFakeDb({});
+      Object.assign(baseRow, {
+        routeTransport: "wypie",
+        transportPort: 15104,
+        reverseTransportPort: 15204,
+        frpsEnabled: false,
+        transportPskCiphertext: encPsk.ciphertext,
+        transportPskNonce: encPsk.nonce,
+        transportPskAuthTag: encPsk.authTag,
+        transportPskKeyVersion: encPsk.keyVersion,
+        transportConfigJson: {
+          nodeTargetIp: "45.10.20.99",
+          ...opts.config,
+        },
+      });
+      const bridgePayloads: Array<Record<string, unknown>> = [];
+      const nodePayloads: Array<Record<string, unknown>> = [];
+      let currentBridgeOpId = "";
+      let lastBridgeAction = "";
+      const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/server/transport") && method === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                available: true,
+                capabilities: opts.nodeCaps,
+                id: "op-node-v21",
+                state: "succeeded",
+                message: "ok",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/server/transport") && method === "POST") {
+          nodePayloads.push(parseJsonBody(init));
+          return Promise.resolve(
+            new Response(JSON.stringify({ id: "op-node-v21", accepted: true }), { status: 202 }),
+          );
+        }
+        if (url.endsWith("/v1/identity")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                bridgeId,
+                agentVersion: "0.8.0",
+                apiVersion: 1,
+                capabilities: opts.bridgeCaps,
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/v1/transport") && method === "POST") {
+          const body = parseJsonBody(init);
+          currentBridgeOpId = String(body.operationId);
+          lastBridgeAction = String(body.action);
+          bridgePayloads.push(body);
+          return Promise.resolve(
+            new Response(JSON.stringify({ accepted: true, operationId: currentBridgeOpId }), {
+              status: 202,
+            }),
+          );
+        }
+        if (url.includes("/v1/transport?operationId=")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                state: "succeeded",
+                operationId: currentBridgeOpId,
+                action: lastBridgeAction,
+                message: "ok",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.endsWith("/v1/status")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                bridgeId,
+                agentVersion: "0.8.0",
+                apiVersion: 1,
+                observedAt: "2027-01-02T00:00:00Z",
+                frps: { enabled: false, reachable: false, version: null },
+                applied: { controlTcpPort: 7000, udpPortStart: 41000, udpPortEnd: 41031 },
+                proxies: [],
+                wypie: [
+                  {
+                    routeId,
+                    remotePort: 41000,
+                    online: true,
+                    registrationMarker: "wp-v21-1",
+                    telemetry: {
+                      version: "2.1.0",
+                      mode: "udp_relay",
+                      synapsePhase: "VerifiedOnline",
+                      activeMorphProfile: "quic",
+                    },
+                  },
+                ],
+                errors: [],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 503 }));
+      }) as unknown as typeof fetch;
+
+      const controller = new BridgeTransportController({
+        db,
+        keyring,
+        managementHosts: ["host.docker.internal"],
+        wypieRelease: () =>
+          Promise.resolve({
+            repository: "wyrtensi/wypie",
+            tag: opts.wypieTag,
+            version: opts.wypieTag.replace(/^v/, ""),
+            htmlUrl: `https://github.com/wyrtensi/wypie/releases/tag/${opts.wypieTag}`,
+            publishedAt: null,
+            source: "local_dir" as const,
+            isPrivate: true,
+            assets: { amd64: null, arm64: null },
+          }),
+        fetchImpl,
+        pollIntervalMs: 0,
+        postApplyPollDelayMs: 0,
+      });
+      return { controller, bridgePayloads, nodePayloads };
+    };
+
+    const fullV21Config = {
+      connectMode: "reverse",
+      reverseTransportPort: 15204,
+      carrierListenerSide: "node",
+      enableSynapse: true,
+      enableTcp2: true,
+      tcp2Mode: "half-chiral",
+      l35Protos: ["gre", "ipcomp", "dccp"],
+      altTlsListen: "0.0.0.0:8443",
+      altTlsRemote: "45.10.20.99:8443",
+      tlsDecoy: "127.0.0.1:9443",
+      tlsSni: "alt.example.com",
+      tlsPqClientHello: true,
+      tlsStreamQuantumBytes: 1_048_576,
+      srtpBind: "0.0.0.0:5004",
+      srtpRemote: "45.10.20.99:5004",
+      sshListen: "0.0.0.0:2222",
+      sshRemote: "45.10.20.99:2222",
+      sshDecoy: "127.0.0.1:22",
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsRemote: "45.10.20.99:8443",
+      cdnWsHost: "edge.example.com",
+      cdnWsPath: "/ws/v2",
+      cdnWsTls: true,
+      cdnWsSpkiPin: spkiPin,
+      turnBind: "0.0.0.0:3478",
+      turnRelay: "45.10.20.99:3478",
+      turnChannel: 20_000,
+      bridgeIpv6AnyipPrefix: "2001:db8:1::/64",
+      nodeIpv6AnyipPrefix: "2001:db8:2::/48",
+      bridgeIpv6AnyipAddr: "2001:db8:1::10",
+      nodeIpv6AnyipAddr: "2001:db8:2::20",
+      ipv6AnyipZeroHeader: true,
+      chiralBipartiteAf: true,
+      pqHybrid: true,
+      adaptProbeSecs: 45,
+      mirageMode: "full",
+      morphProfile: "quic",
+      parasiteProfile: "openssh-git",
+    };
+
+    const allBridgeV14 = ["status.v1", "transport.v1", "wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"];
+    const allNodeV14 = ["wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"];
+
+    // Missing wypie.v21.v1 on bridge rejects BEFORE any POST.
+    const noBridgeV21 = makeSetup({
+      bridgeCaps: allBridgeV14,
+      nodeCaps: [...allNodeV14, "wypie.v21.v1"],
+      wypieTag: "v2.1.0",
+      config: fullV21Config,
+    });
+    await expect(
+      noBridgeV21.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "BRIDGE_TRANSPORT_UNSUPPORTED" });
+    expect(noBridgeV21.bridgePayloads).toEqual([]);
+    expect(noBridgeV21.nodePayloads).toEqual([]);
+
+    // Missing wypie.v21.v1 on node rejects BEFORE any POST.
+    const noNodeV21 = makeSetup({
+      bridgeCaps: [...allBridgeV14, "wypie.v21.v1"],
+      nodeCaps: allNodeV14,
+      wypieTag: "v2.1.0",
+      config: fullV21Config,
+    });
+    await expect(
+      noNodeV21.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "NODE_TRANSPORT_UNSUPPORTED" });
+    expect(noNodeV21.bridgePayloads).toEqual([]);
+    expect(noNodeV21.nodePayloads).toEqual([]);
+
+    // Version < 2.1.0 rejects BEFORE any POST.
+    const oldBinary = makeSetup({
+      bridgeCaps: [...allBridgeV14, "wypie.v21.v1"],
+      nodeCaps: [...allNodeV14, "wypie.v21.v1"],
+      wypieTag: "v2.0.9",
+      config: fullV21Config,
+    });
+    await expect(
+      oldBinary.controller.applyRouteTransport(admin, routeId, { mode: "apply" }),
+    ).rejects.toMatchObject({ statusCode: 409, code: "WYPIE_VERSION_UNSUPPORTED" });
+    expect(oldBinary.bridgePayloads).toEqual([]);
+    expect(oldBinary.nodePayloads).toEqual([]);
+
+    // carrierListenerSide="node" under connectMode="reverse": node gets listeners, bridge gets dialers,
+    // Alt-TLS carries tlsDecoy/tlsSni/tlsPqClientHello/tlsStreamQuantumBytes, and IPv6 AnyIP is inverted cleanly.
+    const okSetup = makeSetup({
+      bridgeCaps: [...allBridgeV14, "wypie.v21.v1"],
+      nodeCaps: [...allNodeV14, "wypie.v21.v1"],
+      wypieTag: "v2.1.0",
+      config: fullV21Config,
+    });
+    const res = await okSetup.controller.applyRouteTransport(admin, routeId, { mode: "apply" });
+    expect(res.ok).toBe(true);
+    const nodeStage = okSetup.nodePayloads.find((p) => p.action === "stage_wypie");
+    const bridgeApply = okSetup.bridgePayloads.find((p) => p.action === "apply_wypie");
+
+    expect(nodeStage).toMatchObject({
+      l35Protos: ["gre", "ipcomp", "dccp"],
+      tcp2Mode: "half-chiral",
+      altTlsListen: "0.0.0.0:8443",
+      tlsDecoy: "127.0.0.1:9443",
+      tlsSni: "alt.example.com",
+      tlsPqClientHello: true,
+      tlsStreamQuantumBytes: 1_048_576,
+      srtpBind: "0.0.0.0:5004",
+      sshListen: "0.0.0.0:2222",
+      sshDecoy: "127.0.0.1:22",
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsHost: "edge.example.com",
+      cdnWsPath: "/ws/v2",
+      turnBind: "0.0.0.0:3478",
+      turnChannel: 20_000,
+      ipv6AnyipPrefix: "2001:db8:2::/48",
+      ipv6AnyipPeerPrefix: "2001:db8:1::/64",
+      ipv6AnyipPeerAddr: "2001:db8:1::10",
+      ipv6AnyipZeroHeader: true,
+      chiralBipartiteAf: true,
+      pqHybrid: true,
+      adaptProbeSecs: 45,
+      mirageMode: "full",
+      morphProfile: "quic",
+      parasiteProfile: "openssh-git",
+    });
+    expect(nodeStage).not.toHaveProperty("altTlsRemote");
+    expect(nodeStage).not.toHaveProperty("srtpRemote");
+    expect(nodeStage).not.toHaveProperty("sshRemote");
+    expect(nodeStage).not.toHaveProperty("cdnWsRemote");
+    expect(nodeStage).not.toHaveProperty("cdnWsTls");
+    expect(nodeStage).not.toHaveProperty("cdnWsSpkiPin");
+    expect(nodeStage).not.toHaveProperty("turnRelay");
+
+    expect(bridgeApply).toMatchObject({
+      l35Protos: ["gre", "ipcomp", "dccp"],
+      tcp2Mode: "half-chiral",
+      altTlsRemote: "45.10.20.99:8443",
+      tlsSni: "alt.example.com",
+      tlsPqClientHello: true,
+      tlsStreamQuantumBytes: 1_048_576,
+      srtpRemote: "45.10.20.99:5004",
+      sshRemote: "45.10.20.99:2222",
+      cdnWsRemote: "45.10.20.99:8443",
+      cdnWsHost: "edge.example.com",
+      cdnWsPath: "/ws/v2",
+      cdnWsTls: true,
+      cdnWsSpkiPin: spkiPin,
+      turnRelay: "45.10.20.99:3478",
+      turnChannel: 20_000,
+      ipv6AnyipPrefix: "2001:db8:1::/64",
+      ipv6AnyipPeerPrefix: "2001:db8:2::/48",
+      ipv6AnyipPeerAddr: "2001:db8:2::20",
+      ipv6AnyipZeroHeader: true,
+      chiralBipartiteAf: true,
+      pqHybrid: true,
+      adaptProbeSecs: 45,
+      mirageMode: "full",
+      morphProfile: "quic",
+      parasiteProfile: "openssh-git",
+    });
+    expect(bridgeApply).not.toHaveProperty("altTlsListen");
+    expect(bridgeApply).not.toHaveProperty("tlsDecoy");
+    expect(bridgeApply).not.toHaveProperty("srtpBind");
+    expect(bridgeApply).not.toHaveProperty("sshListen");
+    expect(bridgeApply).not.toHaveProperty("sshDecoy");
+    expect(bridgeApply).not.toHaveProperty("cdnWsListen");
+    expect(bridgeApply).not.toHaveProperty("turnBind");
+    expect(bridgeApply).not.toHaveProperty("carrierListenerSide");
+    expect(nodeStage).not.toHaveProperty("carrierListenerSide");
   });
 });

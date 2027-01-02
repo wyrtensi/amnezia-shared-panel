@@ -409,4 +409,146 @@ describe("TransportService", () => {
       }),
     ).rejects.toBeInstanceOf(APIError);
   });
+
+  it("advertises wypie.v21.v1 and validates WyPie v2.1.0 stage_wypie fields", async () => {
+    const svc = new TransportService({ spoolDir });
+    const st = await svc.getStatus();
+    expect(st.capabilities).toContain("wypie.v21.v1");
+
+    const psk = "f".repeat(64);
+    const hexPin = "a1".repeat(32);
+    const b64Pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    const staged = await svc.requestTransport({
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "198.51.100.10",
+      transportPort: 15104,
+      psk,
+      enableSynapse: true,
+      enableTcp2: true,
+      tcp2Mode: "half-chiral",
+      l35Protos: [
+        "esp",
+        "gre",
+        "l2tpv3",
+        "mpls",
+        "sit",
+        "ipip",
+        "udplite",
+        "sctp",
+        "ipcomp",
+        "rohc",
+        "wesp",
+        "dccp",
+        "ah",
+        "etherip",
+        "hip",
+        "shim6",
+      ],
+      altTlsListen: "0.0.0.0:8443",
+      altTlsRemote: "198.51.100.10:8443",
+      tlsDecoy: "127.0.0.1:9443",
+      tlsSni: "alt.example.test",
+      tlsPqClientHello: true,
+      tlsStreamQuantumBytes: 1_048_576,
+      srtpBind: "0.0.0.0:3478",
+      srtpRemote: "198.51.100.10:3478",
+      sshListen: "[::]:2222",
+      sshRemote: "[2001:db8::10]:2222",
+      sshDecoy: "127.0.0.1:22",
+      cdnWsListen: "127.0.0.1:8080",
+      cdnWsRemote: "198.51.100.10:8080",
+      cdnWsHost: "ws.example.test",
+      cdnWsPath: "/v2/stream",
+      cdnWsTls: true,
+      cdnWsSpkiPin: hexPin,
+      turnBind: "0.0.0.0:5349",
+      turnRelay: "203.0.113.50:3478",
+      turnChannel: 16_385,
+      ipv6AnyipPrefix: "2001:db8:1::/48",
+      ipv6AnyipPeerPrefix: "2001:db8:2::/64",
+      ipv6AnyipPeerAddr: "2001:db8:2::1",
+      ipv6AnyipZeroHeader: true,
+      chiralBipartiteAf: true,
+      pqHybrid: true,
+      adaptProbeSecs: 45,
+      mirageMode: "citadel",
+      morphProfile: "dns-edns0",
+      parasiteProfile: "openssh-git",
+      version: "v2.1.0",
+    });
+    expect(staged.action).toBe("stage_wypie");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({ id: staged.id, action: "stage_wypie", ok: true, message: "ok" }),
+    );
+
+    // Base64 SPKI pin + tlsStreamQuantumBytes = 0 are also valid.
+    const stagedB64 = await svc.requestTransport({
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "198.51.100.10",
+      transportPort: 15104,
+      psk,
+      cdnWsTls: true,
+      cdnWsSpkiPin: b64Pin,
+      tlsStreamQuantumBytes: 0,
+    });
+    expect(stagedB64.action).toBe("stage_wypie");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({ id: stagedB64.id, action: "stage_wypie", ok: true, message: "ok" }),
+    );
+
+    const invalidCases: Array<Record<string, unknown>> = [
+      // Mutual requirement: cdnWsTls <-> cdnWsSpkiPin
+      { cdnWsTls: true },
+      { cdnWsSpkiPin: hexPin },
+      { cdnWsTls: false, cdnWsSpkiPin: hexPin },
+      { cdnWsTls: true, cdnWsSpkiPin: "not-a-pin" },
+      // CDN WS host / path
+      { cdnWsHost: "bad host!" },
+      { cdnWsPath: "missing-slash" },
+      // TURN channel range
+      { turnChannel: 16_383 },
+      { turnChannel: 32_768 },
+      // IPv6 AnyIP prefixes, addr, zero-header
+      { ipv6AnyipPrefix: "2001:db8::/56" },
+      { ipv6AnyipPeerPrefix: "198.51.100.0/24" },
+      { ipv6AnyipPeerAddr: "2001:db8::/64" },
+      { ipv6AnyipZeroHeader: true, ipv6AnyipPrefix: "2001:db8:1::/48" },
+      { ipv6AnyipZeroHeader: true, ipv6AnyipPeerPrefix: "2001:db8:2::/64" },
+      // TLS stream quantum & adapt probe ranges
+      { tlsStreamQuantumBytes: 65_535 },
+      { tlsStreamQuantumBytes: 134_217_729 },
+      { adaptProbeSecs: 4 },
+      { adaptProbeSecs: 3_601 },
+      // Invalid enums & socket addrs
+      { tcp2Mode: "invalid" },
+      { mirageMode: "bogus" },
+      { morphProfile: "bogus" },
+      { parasiteProfile: "bogus" },
+      { altTlsListen: "not-an-addr" },
+      { srtpBind: "not-an-addr" },
+      { sshListen: "not-an-addr" },
+      { turnRelay: "not-an-addr" },
+      { l35Protos: ["hip", "hip"] },
+    ];
+
+    for (const extra of invalidCases) {
+      await expect(
+        svc.requestTransport({
+          action: "stage_wypie",
+          routeId: ROUTE_ID,
+          bridgeIp: "198.51.100.10",
+          transportPort: 15104,
+          psk,
+          ...(extra as Record<string, never>),
+        }),
+      ).rejects.toBeInstanceOf(APIError);
+    }
+  });
 });

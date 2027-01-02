@@ -8,6 +8,7 @@ import {
   WYPIE_BIDIRECTIONAL_CAPABILITY,
   WYPIE_CAPABILITY,
   WYPIE_V14_CAPABILITY,
+  WYPIE_V21_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_CAPABILITY,
   WYTUNNEL_RAW_TRANSPORTS_CAPABILITY,
@@ -68,7 +69,12 @@ export const identity = (ctx: AgentContext): IdentityResponse => {
         ? [WYTUNNEL_CAPABILITY]
         : []),
       ...(transportReady && wypieDirReady
-        ? [WYPIE_CAPABILITY, WYPIE_BIDIRECTIONAL_CAPABILITY, WYPIE_V14_CAPABILITY]
+        ? [
+            WYPIE_CAPABILITY,
+            WYPIE_BIDIRECTIONAL_CAPABILITY,
+            WYPIE_V14_CAPABILITY,
+            WYPIE_V21_CAPABILITY,
+          ]
         : []),
     ],
   };

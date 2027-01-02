@@ -684,3 +684,496 @@ exit 0
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("install-wypie-node supports v2.1.0 flags, conditional emissions, PMTU-1500 guard, loopback CDN-WS skip, and strict validation", () => {
+  const hexPin = "a1".repeat(32);
+
+  // Full v2.1 dry-run with Alt-TLS (without primary TLS) emitting --tls-sni/--tls-decoy/--tls-pq-client-hello/--tls-stream-quantum-bytes.
+  const res = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--enable-synapse",
+    "--enable-tcp2",
+    "--tcp2-mode", "half-chiral",
+    "--l35-protos", "esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp,ipcomp,rohc,wesp,dccp,ah,etherip,hip,shim6",
+    "--alt-tls-listen", "0.0.0.0:8443",
+    "--tls-decoy", "127.0.0.1:9443",
+    "--tls-sni", "alt.example.test",
+    "--tls-pq-client-hello",
+    "--tls-stream-quantum-bytes", "1048576",
+    "--srtp-bind", "0.0.0.0:3478",
+    "--ssh-listen", "0.0.0.0:2222",
+    "--ssh-decoy", "127.0.0.1:22",
+    "--cdn-ws-listen", "127.0.0.1:8080",
+    "--cdn-ws-host", "ws.example.test",
+    "--cdn-ws-path", "/v2/ws",
+    "--cdn-ws-tls",
+    "--cdn-ws-spki-pin", hexPin,
+    "--turn-bind", "0.0.0.0:5349",
+    "--turn-relay", "198.51.100.40:3478",
+    "--turn-channel", "20000",
+    "--ipv6-anyip-prefix", "2001:db8:1::/48",
+    "--ipv6-anyip-peer-prefix", "2001:db8:2::/64",
+    "--ipv6-anyip-peer-addr", "2001:db8:2::1",
+    "--ipv6-anyip-zero-header",
+    "--chiral-bipartite-af",
+    "--pq-hybrid",
+    "--adapt-probe-secs", "45",
+    "--mirage-mode", "full",
+    "--morph-profile", "dns-edns0",
+    "--parasite-profile", "webrtc-720p",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /enable_esp\s+=\s+true/);
+  assert.match(res.stdout, /--l35-protos gre,l2tpv3,mpls,sit,ipip,udplite,sctp,ipcomp,rohc,wesp,dccp,ah,etherip,hip,shim6/);
+  assert.match(res.stdout, /--tcp2-mode half-chiral/);
+  assert.match(res.stdout, /--alt-tls-listen 0\.0\.0\.0:8443/);
+  assert.match(res.stdout, /--tls-decoy 127\.0\.0\.1:9443/);
+  assert.match(res.stdout, /--tls-sni alt\.example\.test/);
+  assert.match(res.stdout, /--tls-pq-client-hello/);
+  assert.match(res.stdout, /--tls-stream-quantum-bytes 1048576/);
+  assert.match(res.stdout, /--srtp-bind 0\.0\.0\.0:3478/);
+  assert.match(res.stdout, /--ssh-listen 0\.0\.0\.0:2222/);
+  assert.match(res.stdout, /--ssh-decoy 127\.0\.0\.1:22/);
+  assert.match(res.stdout, /--cdn-ws-listen 127\.0\.0\.1:8080/);
+  assert.match(res.stdout, /--cdn-ws-host ws\.example\.test/);
+  assert.match(res.stdout, /--cdn-ws-path \/v2\/ws/);
+  assert.match(res.stdout, /--cdn-ws-tls/);
+  assert.match(res.stdout, new RegExp(`--cdn-ws-spki-pin ${hexPin}`));
+  assert.match(res.stdout, /cdn_ws_carrier\s+=.*fw_port=0/);
+  assert.match(res.stdout, /--turn-bind 0\.0\.0\.0:5349/);
+  assert.match(res.stdout, /--turn-relay 198\.51\.100\.40:3478/);
+  assert.match(res.stdout, /--turn-channel 20000/);
+  assert.match(res.stdout, /--ipv6-anyip-prefix 2001:db8:1::\/48/);
+  assert.match(res.stdout, /--ipv6-anyip-peer-prefix 2001:db8:2::\/64/);
+  assert.match(res.stdout, /--ipv6-anyip-peer-addr 2001:db8:2::1/);
+  assert.match(res.stdout, /--ipv6-anyip-zero-header/);
+  assert.match(res.stdout, /--chiral-bipartite-af/);
+  assert.match(res.stdout, /--pq-hybrid/);
+  assert.match(res.stdout, /--adapt-probe-secs 45/);
+  assert.match(res.stdout, /--mirage-mode full/);
+  assert.match(res.stdout, /--morph-profile dns-edns0/);
+  assert.match(res.stdout, /--parasite-profile webrtc-720p/);
+  // When both peer prefix and peer addr are set (EXP-05 hopping), fw_src must stay on the peer prefix, not narrow to /128.
+  assert.match(res.stdout, /fw_src=2001:db8:2::\/64/);
+  assert.doesNotMatch(res.stdout, /fw_src=2001:db8:2::1\/128/);
+
+  // On-link IPv6 AnyIP: prefix + peer addr WITHOUT peer prefix emits /128 fw_src.
+  const anyipAddrOnly = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--ipv6-anyip-prefix", "2001:db8:1::/64",
+    "--ipv6-anyip-peer-addr", "2001:db8:2::1",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(anyipAddrOnly.status, 0, anyipAddrOnly.stderr);
+  assert.match(anyipAddrOnly.stdout, /fw_src=2001:db8:2::1\/128/);
+
+  // Non-loopback CDN-WS listen exposes fw_port; loopback [::1] and [0:0:0:0:0:0:0:1] skip WAN rule.
+  const cdnWan = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--cdn-ws-listen", "0.0.0.0:8080",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(cdnWan.status, 0, cdnWan.stderr);
+  assert.match(cdnWan.stdout, /cdn_ws_carrier\s+=.*fw_port=8080/);
+
+  const cdnLoopV6 = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--cdn-ws-listen", "[::1]:8080",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(cdnLoopV6.status, 0, cdnLoopV6.stderr);
+  assert.match(cdnLoopV6.stdout, /cdn_ws_carrier\s+=.*fw_port=0/);
+
+  const cdnLoopV6Full = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--cdn-ws-listen", "[0:0:0:0:0:0:0:1]:8080",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(cdnLoopV6Full.status, 0, cdnLoopV6Full.stderr);
+  assert.match(cdnLoopV6Full.stdout, /cdn_ws_carrier\s+=.*fw_port=0/);
+
+  // Orphaned --ssh-decoy and --cdn-ws-* flags are suppressed when their carriers are not enabled.
+  const gatedRes = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--ssh-decoy", "127.0.0.1:22",
+    "--cdn-ws-host", "ws.example.test",
+    "--cdn-ws-path", "/v2/ws",
+    "--cdn-ws-tls",
+    "--cdn-ws-spki-pin", hexPin,
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(gatedRes.status, 0, gatedRes.stderr);
+  assert.doesNotMatch(gatedRes.stdout, /--ssh-decoy/);
+  assert.doesNotMatch(gatedRes.stdout, /--cdn-ws-host/);
+  assert.doesNotMatch(gatedRes.stdout, /--cdn-ws-path/);
+  assert.doesNotMatch(gatedRes.stdout, /--cdn-ws-tls/);
+  assert.doesNotMatch(gatedRes.stdout, /--cdn-ws-spki-pin/);
+
+  // Default suppression: tcp2-mode stateful, adapt-probe-secs 30, mirage off, morph auto, parasite off, turn-channel without TURN.
+  const defaultsRes = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--enable-tcp2",
+    "--tcp2-mode", "stateful",
+    "--turn-channel", "20000",
+    "--adapt-probe-secs", "30",
+    "--mirage-mode", "off",
+    "--morph-profile", "auto",
+    "--parasite-profile", "off",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(defaultsRes.status, 0, defaultsRes.stderr);
+  assert.doesNotMatch(defaultsRes.stdout, /--tcp2-mode/);
+  assert.doesNotMatch(defaultsRes.stdout, /--turn-channel/);
+  assert.doesNotMatch(defaultsRes.stdout, /--adapt-probe-secs/);
+  assert.doesNotMatch(defaultsRes.stdout, /--mirage-mode/);
+  assert.doesNotMatch(defaultsRes.stdout, /--morph-profile/);
+  assert.doesNotMatch(defaultsRes.stdout, /--parasite-profile/);
+
+  // PMTU-1500 guard: hip (40B) + tcp2 -> 1448 - 40 - 30 = 1378 < 1380 -> --mtu 1340.
+  const hipTcp2 = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--enable-tcp2",
+    "--l35-protos", "hip",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(hipTcp2.status, 0, hipTcp2.stderr);
+  assert.match(hipTcp2.stdout, /--mtu 1340/);
+
+  // PMTU-1500 guard regression: TCP2 + IPv6 carrier socket + sit (no AnyIP prefix) MUST keep 1448 budget and emit --mtu 1340.
+  const tcp2V6CarrierSit = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--enable-tcp2",
+    "--l35-protos", "sit",
+    "--tls-listen", "[::]:443",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(tcp2V6CarrierSit.status, 0, tcp2V6CarrierSit.stderr);
+  assert.match(tcp2V6CarrierSit.stdout, /--mtu 1340/);
+
+  // PMTU-1500 guard: light v2.1 L3.5 protos + TURN do not trigger --mtu 1340.
+  const lightV21 = run([
+    "--route-id", ROUTE_ID,
+    "--bridge-ip", "203.0.113.10",
+    "--transport-port", "15104",
+    "--enable-tcp2",
+    "--l35-protos", "etherip,ipcomp,rohc,wesp,dccp,ah,shim6",
+    "--turn-bind", "0.0.0.0:3478",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ]);
+  assert.equal(lightV21.status, 0, lightV21.stderr);
+  assert.doesNotMatch(lightV21.stdout, /--mtu 1340/);
+
+  // Strict validation failures & never exposing --cdn-ws-insecure.
+  const badArgSets = [
+    ["--cdn-ws-insecure"],
+    ["--cdn-ws-tls"],
+    ["--cdn-ws-spki-pin", hexPin],
+    ["--cdn-ws-tls", "--cdn-ws-spki-pin", "bad"],
+    ["--cdn-ws-path", "no-leading-slash"],
+    ["--cdn-ws-host", "bad host!"],
+    ["--tcp2-mode", "bogus"],
+    ["--turn-channel", "16383"],
+    ["--turn-channel", "32768"],
+    ["--ipv6-anyip-prefix", "2001:db8::/56"],
+    ["--ipv6-anyip-peer-prefix", "198.51.100.0/24"],
+    ["--ipv6-anyip-peer-addr", "2001:db8::/64"],
+    ["--ipv6-anyip-zero-header", "--ipv6-anyip-prefix", "2001:db8:1::/48"],
+    ["--tls-stream-quantum-bytes", "65535"],
+    ["--adapt-probe-secs", "4"],
+    ["--mirage-mode", "invalid"],
+    ["--morph-profile", "invalid"],
+    ["--parasite-profile", "invalid"],
+  ];
+  for (const extra of badArgSets) {
+    const r = run([
+      "--route-id", ROUTE_ID,
+      "--bridge-ip", "203.0.113.10",
+      "--transport-port", "15104",
+      ...extra,
+      "--dry-run",
+    ]);
+    assert.equal(r.status, 2, `expected exit 2 for ${extra.join(" ")}`);
+  }
+});
+
+test("node transport-apply.sh forwards WyPie v2.1.0 fields and enforces strict validation", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wp-node-v21-apply-"));
+  try {
+    const scriptsDir = join(dir, "node/scripts");
+    const spoolDir = join(dir, "spool");
+    const lockDir = join(dir, "lock");
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(spoolDir, { recursive: true });
+
+    const captureFile = join(dir, "capture.txt");
+    writeFileSync(
+      join(scriptsDir, "install-wypie-node.sh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > ${JSON.stringify(captureFile)}
+echo "node-staged-ok"
+`,
+      { mode: 0o755 },
+    );
+
+    const runPayload = (payload) => {
+      rmSync(lockDir, { recursive: true, force: true });
+      rmSync(join(spoolDir, "result.json"), { force: true });
+      writeFileSync(join(spoolDir, "request.json"), JSON.stringify(payload));
+      return spawnSync("bash", [TRANSPORT_APPLY], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          AMNEZIA_NODE_DIR: join(dir, "node"),
+          NODE_TRANSPORT_SPOOL_DIR: spoolDir,
+          NODE_TRANSPORT_STAGING_DIR: dir,
+          NODE_TRANSPORT_LOCK_DIR: lockDir,
+          WYPIE_ETC_DIR: join(dir, "etc"),
+        },
+      });
+    };
+
+    const hexPin = "b2".repeat(32);
+    const okRes = runPayload({
+      id: "op-node-v21-1",
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "203.0.113.10",
+      transportPort: 15104,
+      psk: "a".repeat(64),
+      enableSynapse: true,
+      enableTcp2: true,
+      tcp2Mode: "phantom",
+      l35Protos: ["esp", "ipcomp", "rohc", "wesp", "dccp", "ah", "etherip", "hip", "shim6"],
+      altTlsListen: "0.0.0.0:8443",
+      tlsDecoy: "127.0.0.1:9443",
+      tlsSni: "alt.example.test",
+      tlsPqClientHello: true,
+      tlsStreamQuantumBytes: 262144,
+      srtpBind: "0.0.0.0:3478",
+      sshListen: "0.0.0.0:2222",
+      sshDecoy: "127.0.0.1:22",
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsHost: "ws.example.test",
+      cdnWsPath: "/stream",
+      cdnWsTls: true,
+      cdnWsSpkiPin: hexPin,
+      turnBind: "0.0.0.0:5349",
+      turnRelay: "198.51.100.40:3478",
+      turnChannel: 16385,
+      ipv6AnyipPrefix: "2001:db8:1::/48",
+      ipv6AnyipPeerPrefix: "2001:db8:2::/64",
+      ipv6AnyipPeerAddr: "2001:db8:2::1",
+      ipv6AnyipZeroHeader: true,
+      chiralBipartiteAf: true,
+      pqHybrid: true,
+      adaptProbeSecs: 60,
+      mirageMode: "citadel",
+      morphProfile: "quic",
+      parasiteProfile: "dot-853",
+    });
+    assert.equal(okRes.status, 0, okRes.stderr);
+    const captured = readFileSync(captureFile, "utf8");
+    assert.match(captured, /--tcp2-mode phantom/);
+    assert.match(captured, /--l35-protos esp,ipcomp,rohc,wesp,dccp,ah,etherip,hip,shim6/);
+    assert.match(captured, /--alt-tls-listen 0\.0\.0\.0:8443/);
+    assert.match(captured, /--tls-decoy 127\.0\.0\.1:9443/);
+    assert.match(captured, /--tls-sni alt\.example\.test/);
+    assert.match(captured, /--tls-pq-client-hello/);
+    assert.match(captured, /--tls-stream-quantum-bytes 262144/);
+    assert.match(captured, /--srtp-bind 0\.0\.0\.0:3478/);
+    assert.match(captured, /--ssh-listen 0\.0\.0\.0:2222/);
+    assert.match(captured, /--ssh-decoy 127\.0\.0\.1:22/);
+    assert.match(captured, /--cdn-ws-listen 0\.0\.0\.0:8080/);
+    assert.match(captured, /--cdn-ws-host ws\.example\.test/);
+    assert.match(captured, /--cdn-ws-path \/stream/);
+    assert.match(captured, /--cdn-ws-tls/);
+    assert.match(captured, new RegExp(`--cdn-ws-spki-pin ${hexPin}`));
+    assert.match(captured, /--turn-bind 0\.0\.0\.0:5349/);
+    assert.match(captured, /--turn-relay 198\.51\.100\.40:3478/);
+    assert.match(captured, /--turn-channel 16385/);
+    assert.match(captured, /--ipv6-anyip-prefix 2001:db8:1::\/48/);
+    assert.match(captured, /--ipv6-anyip-peer-prefix 2001:db8:2::\/64/);
+    assert.match(captured, /--ipv6-anyip-peer-addr 2001:db8:2::1/);
+    assert.match(captured, /--ipv6-anyip-zero-header/);
+    assert.match(captured, /--chiral-bipartite-af/);
+    assert.match(captured, /--pq-hybrid/);
+    assert.match(captured, /--adapt-probe-secs 60/);
+    assert.match(captured, /--mirage-mode citadel/);
+    assert.match(captured, /--morph-profile quic/);
+    assert.match(captured, /--parasite-profile dot-853/);
+
+    // Reject cdnWsTls without pin.
+    const badTls = runPayload({
+      id: "op-node-v21-bad-tls",
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "203.0.113.10",
+      transportPort: 15104,
+      psk: "a".repeat(64),
+      cdnWsTls: true,
+    });
+    assert.notEqual(badTls.status, 0);
+    assert.match(readFileSync(join(spoolDir, "result.json"), "utf8"), /cdnWsSpkiPin/);
+
+    // Reject ipv6AnyipZeroHeader without both prefixes.
+    const badZh = runPayload({
+      id: "op-node-v21-bad-zh",
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "203.0.113.10",
+      transportPort: 15104,
+      psk: "a".repeat(64),
+      ipv6AnyipPrefix: "2001:db8:1::/48",
+      ipv6AnyipZeroHeader: true,
+    });
+    assert.notEqual(badZh.status, 0);
+    assert.match(readFileSync(join(spoolDir, "result.json"), "utf8"), /ipv6AnyipZeroHeader/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("install-wypie-node fw helper emits v2.1.0 carrier, L3.5, IPv6 AnyIP, and backward-compatible 60-arg prune rules", () => {
+  const src = readFileSync(SCRIPT, "utf8");
+  const fwMatch = /cat >"\$NEW_FW" <<'FWEOF'\n([\s\S]*?)\nFWEOF/.exec(src);
+  assert.ok(fwMatch, "embedded fw.sh heredoc not found");
+
+  const dir = mkdtempSync(join(tmpdir(), "wp-node-fw-v21-"));
+  try {
+    const fwPath = join(dir, "fw.sh");
+    writeFileSync(fwPath, fwMatch[1] + "\n", { mode: 0o755 });
+    const mockBin = join(dir, "mock-bin");
+    mkdirSync(mockBin, { recursive: true });
+    const fwLog = join(dir, "fw.log");
+    const mockTool = (name) =>
+      `#!/bin/bash
+printf '%s %s\\n' ${JSON.stringify(name)} "$*" >> ${JSON.stringify(fwLog)}
+if [[ "$*" == *" -D "* ]]; then
+  exit 1
+fi
+exit 0
+`;
+    writeFileSync(join(mockBin, "iptables"), mockTool("iptables"), { mode: 0o755 });
+    writeFileSync(join(mockBin, "ip6tables"), mockTool("ip6tables"), { mode: 0o755 });
+
+    const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+
+    // 1. 30-arg up with all new L3.5 protos, alt_tls (decoy=1), ssh (decoy=0), srtp (v6 peer-scoped),
+    //    cdn_ws (WAN v4), turn (relay IP v4), and IPv6 AnyIP (with esp + mixed v6/v4-only L3.5 protos).
+    let res = spawnSync(
+      "bash",
+      [
+        fwPath, "up", ROUTE_ID,
+        // 1..17
+        "203.0.113.10", "15104", "eth0", "true", "false", "41100", "41131",
+        "forward", "ipcomp,rohc,wesp,dccp,ah,etherip,hip,shim6", "0", "0", "false",
+        "1", "0", "v4", "v4", "2001:db8::10",
+        // 18..30
+        "8443", "v4", "2222", "v4", "0", "3478", "v6", "8080", "v4", "5349", "v4", "198.51.100.40", "2001:db8:2::/64",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    let log = readFileSync(fwLog, "utf8");
+    // All 8 new v2.1 IPv4 L3.5 proto numbers.
+    for (const num of [108, 142, 141, 33, 51, 97, 139, 140]) {
+      assert.match(log, new RegExp(`iptables -w 5 -t filter -I INPUT 1 -i eth0 -s 203\\.0\\.113\\.10/32 -p ${num} -j ACCEPT`));
+    }
+    // alt_tls decoy=1 -> unscoped TCP 8443; ssh decoy=0 -> peer-scoped TCP 2222.
+    assert.match(log, /iptables -w 5 -t filter -I INPUT 1 -i eth0 -p tcp --dport 8443 -j ACCEPT/);
+    assert.doesNotMatch(log, /-s 203\.0\.113\.10\/32 -p tcp --dport 8443/);
+    assert.match(log, /iptables -w 5 -t filter -I INPUT 1 -i eth0 -s 203\.0\.113\.10\/32 -p tcp --dport 2222 -j ACCEPT/);
+    // srtp v6 -> peer-scoped to peer_ipv6/128.
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8::10\/128 -p udp --dport 3478 -j ACCEPT/);
+    // cdn_ws WAN v4 -> unscoped TCP 8080.
+    assert.match(log, /iptables -w 5 -t filter -I INPUT 1 -i eth0 -p tcp --dport 8080 -j ACCEPT/);
+    // turn v4 -> scoped to turn_relay_ip/32.
+    assert.match(log, /iptables -w 5 -t filter -I INPUT 1 -i eth0 -s 198\.51\.100\.40\/32 -p udp --dport 5349 -j ACCEPT/);
+    // IPv6 AnyIP: UDP, ESP (50), and only IPv6-verified L3.5 protos (ipcomp=108, rohc=142, hip=139, shim6=140), NOT wesp=141/dccp=33/ah=51/etherip=97.
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::\/64 -p udp -j ACCEPT/);
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::\/64 -p 50 -j ACCEPT/);
+    for (const num of [108, 142, 139, 140]) {
+      assert.match(log, new RegExp(`ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::/64 -p ${num} -j ACCEPT`));
+    }
+    for (const num of [141, 33, 51, 97]) {
+      assert.doesNotMatch(log, new RegExp(`ip6tables .* -s 2001:db8:2::/64 -p ${num} -j ACCEPT`));
+    }
+
+    // 2. 60-arg prune: removing alt_tls, ssh, cdn_ws, turn, and ipv6_anyip deletes exact stale rules while keeping shared UDP rule.
+    writeFileSync(fwLog, "");
+    res = spawnSync(
+      "bash",
+      [
+        fwPath, "prune", ROUTE_ID,
+        // old (30 args)
+        "203.0.113.10", "15104", "eth0", "false", "false", "41100", "41131",
+        "forward", "-", "0", "0", "false",
+        "1", "0", "v4", "v4", "-",
+        "8443", "v4", "2222", "v4", "1", "3478", "v4", "8080", "v4", "5349", "v4", "198.51.100.40", "2001:db8:2::1/128",
+        // new (30 args, defaults for v2.1)
+        "203.0.113.10", "15104", "eth0", "false", "false", "41100", "41131",
+        "forward", "-", "0", "0", "false",
+        "0", "0", "v4", "v4", "-",
+        "0", "v4", "0", "v4", "0", "0", "v4", "0", "v4", "0", "v4", "-", "-",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    log = readFileSync(fwLog, "utf8");
+    assert.match(log, /iptables -w 5 -t filter -D INPUT -i eth0 -p tcp --dport 8443 -j ACCEPT/);
+    assert.match(log, /iptables -w 5 -t filter -D INPUT -i eth0 -p tcp --dport 2222 -j ACCEPT/);
+    assert.match(log, /iptables -w 5 -t filter -D INPUT -i eth0 -s 203\.0\.113\.10\/32 -p udp --dport 3478 -j ACCEPT/);
+    assert.match(log, /iptables -w 5 -t filter -D INPUT -i eth0 -p tcp --dport 8080 -j ACCEPT/);
+    assert.match(log, /iptables -w 5 -t filter -D INPUT -i eth0 -s 198\.51\.100\.40\/32 -p udp --dport 5349 -j ACCEPT/);
+    assert.match(log, /ip6tables -w 5 -t filter -D INPUT -i eth0 -s 2001:db8:2::1\/128 -p udp -j ACCEPT/);
+    assert.doesNotMatch(log, /--dport 15104/);
+
+    // 3. Backward-compatible 17-arg up still works.
+    writeFileSync(fwLog, "");
+    res = spawnSync(
+      "bash",
+      [
+        fwPath, "up", ROUTE_ID,
+        "203.0.113.10", "15104", "eth0", "false", "false", "41100", "41131",
+        "forward", "-", "443", "0", "false",
+        "0", "0", "v4", "v4", "-",
+      ],
+      { encoding: "utf8", env },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    log = readFileSync(fwLog, "utf8");
+    assert.match(log, /iptables -w 5 -t filter -I INPUT 1 -i eth0 -s 203\.0\.113\.10\/32 -p tcp --dport 443 -j ACCEPT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

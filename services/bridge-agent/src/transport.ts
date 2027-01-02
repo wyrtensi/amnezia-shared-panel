@@ -35,6 +35,7 @@ const SNI_RE =
 const PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
 const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
 const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
+const SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$/;
 const SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const DOWNLOAD_BASE_URL_RE = /^https:\/\/[^\s"'<>]{1,500}$/;
 const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
@@ -47,7 +48,33 @@ const WYPIE_L35_PROTO_SCHEMA = z.enum([
   "ipip",
   "udplite",
   "sctp",
+  "ipcomp",
+  "rohc",
+  "wesp",
+  "dccp",
+  "ah",
+  "etherip",
+  "hip",
+  "shim6",
 ]);
+const isValidIpv6AnyipPrefix = (value: string): boolean => {
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash !== value.lastIndexOf("/")) return false;
+  const addr = value.slice(0, slash);
+  const prefixLen = value.slice(slash + 1);
+  if (prefixLen !== "48" && prefixLen !== "64") return false;
+  return isIP(addr) === 6;
+};
+const wypieIpv6AnyipPrefixSchema = z.string().min(4).max(48).refine(isValidIpv6AnyipPrefix, {
+  message: "must be a valid IPv6 /48 or /64 CIDR prefix",
+});
+const wypieIpv6AddrSchema = z
+  .string()
+  .min(2)
+  .max(45)
+  .refine((v) => isIP(v) === 6, {
+    message: "must be a valid plain IPv6 address",
+  });
 const isValidSocketAddr = (value: string): boolean => {
   const v4 = /^((?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}):([1-9]\d{0,4})$/.exec(value);
   if (v4) {
@@ -261,7 +288,7 @@ export const applyWypieSchema = z
     autoFailback: z.boolean().optional(),
     autoFailbackProbeSec: z.number().int().min(30).max(3600).optional(),
     enableSynapse: z.boolean().optional(),
-    l35Protos: z.array(WYPIE_L35_PROTO_SCHEMA).max(8).optional(),
+    l35Protos: z.array(WYPIE_L35_PROTO_SCHEMA).max(16).optional(),
     enableIcmpReply: z.boolean().optional(),
     enableStunMorph: z.boolean().optional(),
     tlsListen: wypieSocketAddrSchema.optional(),
@@ -271,6 +298,41 @@ export const applyWypieSchema = z
     quicBind: wypieSocketAddrSchema.optional(),
     quicRemote: wypieSocketAddrSchema.optional(),
     quicDecoy: wypieSocketAddrSchema.optional(),
+    altTlsListen: wypieSocketAddrSchema.optional(),
+    altTlsRemote: wypieSocketAddrSchema.optional(),
+    srtpBind: wypieSocketAddrSchema.optional(),
+    srtpRemote: wypieSocketAddrSchema.optional(),
+    sshListen: wypieSocketAddrSchema.optional(),
+    sshRemote: wypieSocketAddrSchema.optional(),
+    sshDecoy: wypieSocketAddrSchema.optional(),
+    tcp2Mode: z.enum(["stateful", "phantom", "half-chiral"]).optional(),
+    cdnWsListen: wypieSocketAddrSchema.optional(),
+    cdnWsRemote: wypieSocketAddrSchema.optional(),
+    cdnWsHost: z.string().min(1).max(253).regex(SNI_RE).optional(),
+    cdnWsPath: z.string().min(1).max(128).regex(PATH_RE).optional(),
+    cdnWsTls: z.boolean().optional(),
+    cdnWsSpkiPin: z.string().regex(SPKI_PIN_RE).optional(),
+    turnBind: wypieSocketAddrSchema.optional(),
+    turnRelay: wypieSocketAddrSchema.optional(),
+    turnChannel: z.number().int().min(16_384).max(32_767).optional(),
+    ipv6AnyipPrefix: wypieIpv6AnyipPrefixSchema.optional(),
+    ipv6AnyipPeerPrefix: wypieIpv6AnyipPrefixSchema.optional(),
+    ipv6AnyipPeerAddr: wypieIpv6AddrSchema.optional(),
+    ipv6AnyipZeroHeader: z.boolean().optional(),
+    chiralBipartiteAf: z.boolean().optional(),
+    pqHybrid: z.boolean().optional(),
+    tlsPqClientHello: z.boolean().optional(),
+    tlsStreamQuantumBytes: z
+      .number()
+      .int()
+      .refine((v) => v === 0 || (v >= 65_536 && v <= 134_217_728), {
+        message: "tlsStreamQuantumBytes must be 0 or 65536..134217728",
+      })
+      .optional(),
+    adaptProbeSecs: z.number().int().min(5).max(3_600).optional(),
+    mirageMode: z.enum(["off", "citadel", "full"]).optional(),
+    morphProfile: z.enum(["auto", "uniform", "srtp", "quic", "dns-edns0"]).optional(),
+    parasiteProfile: z.enum(["off", "openssh-git", "webrtc-720p", "dot-853"]).optional(),
     version: z.string().regex(VERSION_TAG).optional(),
     repo: z.string().regex(REPO).optional(),
   })
@@ -293,6 +355,36 @@ export const applyWypieSchema = z
         path: ["l35Protos"],
         message: "l35Protos must not contain duplicate entries",
       });
+    }
+    if (v.cdnWsTls === true && !v.cdnWsSpkiPin) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cdnWsSpkiPin"],
+        message: "cdnWsSpkiPin is required when cdnWsTls is true",
+      });
+    }
+    if (v.cdnWsSpkiPin && v.cdnWsTls !== true) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cdnWsTls"],
+        message: "cdnWsTls must be true when cdnWsSpkiPin is set",
+      });
+    }
+    if (v.ipv6AnyipZeroHeader === true) {
+      if (!v.ipv6AnyipPrefix) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["ipv6AnyipPrefix"],
+          message: "ipv6AnyipPrefix is required when ipv6AnyipZeroHeader is true",
+        });
+      }
+      if (!v.ipv6AnyipPeerPrefix) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["ipv6AnyipPeerPrefix"],
+          message: "ipv6AnyipPeerPrefix is required when ipv6AnyipZeroHeader is true",
+        });
+      }
     }
   });
 

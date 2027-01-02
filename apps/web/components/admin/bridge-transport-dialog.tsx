@@ -4,16 +4,10 @@ import * as React from "react";
 import { SlidersHorizontal, Zap } from "lucide-react";
 import { toast } from "sonner";
 import {
-  BRIDGE_WYPIE_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
-  BRIDGE_WYPIE_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
-  BRIDGE_WYPIE_DEFAULT_CANARY_INTERVAL_MS,
-  BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS,
-  BRIDGE_WYPIE_DEFAULT_DUTY_QUANTUM_BYTES,
-  BRIDGE_WYPIE_DEFAULT_GRANT_PPS,
-  BRIDGE_WYPIE_DEFAULT_RATCHET_INTERVAL_SEC,
+  BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS,
   BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END,
   BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START,
-  BRIDGE_WYPIE_DEFAULT_WORKHORSE_SLOTS,
+  BRIDGE_WYPIE_DEFAULT_TURN_CHANNEL,
   BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_DELAY_SEC,
@@ -22,20 +16,37 @@ import {
   BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
   BRIDGE_WYTUNNEL_DEFAULT_ROTATE_DRAIN_SEC,
   BRIDGE_WYTUNNEL_DEFAULT_ROTATE_INTERVAL_SEC,
+  DEFAULT_WYPIE_TRANSPORT_CONFIG,
+  WYPIE_CARRIER_LISTENER_SIDES,
+  WYPIE_L35_PROTOS,
+  WYPIE_MIRAGE_MODES,
+  WYPIE_MORPH_PROFILES,
+  WYPIE_PARASITE_PROFILES,
+  WYPIE_TCP2_MODES,
   WYTUNNEL_WIRE_TRANSPORTS,
   isSymmetricFaketcpConfig,
   isWypieVersionOutdated,
   isWytunnelVersionOutdated,
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
+  wypieAltTlsCarrierEnabled,
+  wypieCdnWsCarrierEnabled,
+  wypieSrtpCarrierEnabled,
+  wypieSshCarrierEnabled,
+  wypieTurnCarrierEnabled,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresRawTransports,
   type ApplyBridgeRouteTransportResult,
   type BridgeRouteTelemetry,
   type BridgeRouteTransport,
   type WypieAutoDirection,
+  type WypieCarrierListenerSide,
   type WypieConnectMode,
   type WypieL35Proto,
+  type WypieMirageMode,
+  type WypieMorphProfile,
+  type WypieParasiteProfile,
+  type WypieTcp2Mode,
   type WypieTransportConfig,
   type WytunnelAutoDirection,
   type WytunnelCipher,
@@ -81,6 +92,446 @@ const ROTATE_PRESETS = [
   { label: "45m", sec: 2700 },
   { label: "60m", sec: 3600 },
 ] as const;
+
+export const PROVEN_V21_L35_PROTOS = ["ipcomp", "rohc", "wesp", "dccp", "ah"] as const;
+const WYPIE_L35_PROTO_SET: ReadonlySet<string> = new Set(WYPIE_L35_PROTOS);
+
+export type WypieFormState = {
+  enableEsp: boolean;
+  enableTcp2: boolean;
+  tcp2PortStart: string;
+  tcp2PortEnd: string;
+  tcp2Mode: WypieTcp2Mode;
+  citadelSlots: string;
+  workhorseSlots: string;
+  dutyQuantumBytes: number;
+  ratchetIntervalSecs: string;
+  enableCanary: boolean;
+  canaryIntervalMs: number;
+  grantPps: number;
+  enableSynapse: boolean;
+  l35Protos: string;
+  enableIcmpReply: boolean;
+  enableStunMorph: boolean;
+  carrierListenerSide: WypieCarrierListenerSide;
+  tlsListen: string;
+  tlsRemote: string;
+  tlsDecoy: string;
+  tlsSni: string;
+  tlsPqClientHello: boolean;
+  tlsStreamQuantumBytes: string;
+  quicBind: string;
+  quicRemote: string;
+  quicDecoy: string;
+  altTlsListen: string;
+  altTlsRemote: string;
+  srtpBind: string;
+  srtpRemote: string;
+  sshListen: string;
+  sshRemote: string;
+  sshDecoy: string;
+  cdnWsListen: string;
+  cdnWsRemote: string;
+  cdnWsHost: string;
+  cdnWsPath: string;
+  cdnWsTls: boolean;
+  cdnWsSpkiPin: string;
+  turnBind: string;
+  turnRelay: string;
+  turnChannel: string;
+  bridgeIpv6AnyipPrefix: string;
+  nodeIpv6AnyipPrefix: string;
+  bridgeIpv6AnyipAddr: string;
+  nodeIpv6AnyipAddr: string;
+  ipv6AnyipZeroHeader: boolean;
+  chiralBipartiteAf: boolean;
+  pqHybrid: boolean;
+  adaptProbeSecs: string;
+  mirageMode: WypieMirageMode;
+  morphProfile: WypieMorphProfile;
+  parasiteProfile: WypieParasiteProfile;
+  connectMode: WypieConnectMode;
+  autoPreferredDirection: WypieAutoDirection;
+  autoFailoverDelaySec: number;
+  autoFailback: boolean;
+  autoFailbackProbeSec: number;
+  reverseTransportPort: string;
+};
+
+export const wypieFormStateFromConfig = (
+  input?: Partial<WypieTransportConfig>,
+): WypieFormState => {
+  const cfg = normalizeWypieTransportConfig(input);
+  return {
+    enableEsp: cfg.enableEsp,
+    enableTcp2: cfg.enableTcp2,
+    tcp2PortStart: String(cfg.tcp2PortStart),
+    tcp2PortEnd: String(cfg.tcp2PortEnd),
+    tcp2Mode: cfg.tcp2Mode,
+    citadelSlots: String(cfg.citadelSlots),
+    workhorseSlots: String(cfg.workhorseSlots),
+    dutyQuantumBytes: cfg.dutyQuantumBytes,
+    ratchetIntervalSecs: String(cfg.ratchetIntervalSecs),
+    enableCanary: cfg.enableCanary,
+    canaryIntervalMs: cfg.canaryIntervalMs,
+    grantPps: cfg.grantPps,
+    enableSynapse: cfg.enableSynapse,
+    l35Protos: cfg.l35Protos.join(","),
+    enableIcmpReply: cfg.enableIcmpReply,
+    enableStunMorph: cfg.enableStunMorph,
+    carrierListenerSide: cfg.carrierListenerSide,
+    tlsListen: cfg.tlsListen ?? "",
+    tlsRemote: cfg.tlsRemote ?? "",
+    tlsDecoy: cfg.tlsDecoy ?? "",
+    tlsSni: cfg.tlsSni ?? "",
+    tlsPqClientHello: cfg.tlsPqClientHello,
+    tlsStreamQuantumBytes: String(cfg.tlsStreamQuantumBytes),
+    quicBind: cfg.quicBind ?? "",
+    quicRemote: cfg.quicRemote ?? "",
+    quicDecoy: cfg.quicDecoy ?? "",
+    altTlsListen: cfg.altTlsListen ?? "",
+    altTlsRemote: cfg.altTlsRemote ?? "",
+    srtpBind: cfg.srtpBind ?? "",
+    srtpRemote: cfg.srtpRemote ?? "",
+    sshListen: cfg.sshListen ?? "",
+    sshRemote: cfg.sshRemote ?? "",
+    sshDecoy: cfg.sshDecoy ?? "",
+    cdnWsListen: cfg.cdnWsListen ?? "",
+    cdnWsRemote: cfg.cdnWsRemote ?? "",
+    cdnWsHost: cfg.cdnWsHost ?? "",
+    cdnWsPath: cfg.cdnWsPath ?? "",
+    cdnWsTls: cfg.cdnWsTls,
+    cdnWsSpkiPin: cfg.cdnWsSpkiPin ?? "",
+    turnBind: cfg.turnBind ?? "",
+    turnRelay: cfg.turnRelay ?? "",
+    turnChannel: String(cfg.turnChannel),
+    bridgeIpv6AnyipPrefix: cfg.bridgeIpv6AnyipPrefix ?? "",
+    nodeIpv6AnyipPrefix: cfg.nodeIpv6AnyipPrefix ?? "",
+    bridgeIpv6AnyipAddr: cfg.bridgeIpv6AnyipAddr ?? "",
+    nodeIpv6AnyipAddr: cfg.nodeIpv6AnyipAddr ?? "",
+    ipv6AnyipZeroHeader: cfg.ipv6AnyipZeroHeader,
+    chiralBipartiteAf: cfg.chiralBipartiteAf,
+    pqHybrid: cfg.pqHybrid,
+    adaptProbeSecs: String(cfg.adaptProbeSecs),
+    mirageMode: cfg.mirageMode,
+    morphProfile: cfg.morphProfile,
+    parasiteProfile: cfg.parasiteProfile,
+    connectMode: cfg.connectMode,
+    autoPreferredDirection: cfg.autoPreferredDirection,
+    autoFailoverDelaySec: cfg.autoFailoverDelaySec,
+    autoFailback: cfg.autoFailback,
+    autoFailbackProbeSec: cfg.autoFailbackProbeSec,
+    reverseTransportPort: cfg.reverseTransportPort ? String(cfg.reverseTransportPort) : "",
+  };
+};
+
+export const getWypieSectionDefaults = (
+  cfg: WypieTransportConfig,
+): { non443: boolean; overlay: boolean; stealth: boolean } => ({
+  non443:
+    cfg.carrierListenerSide !== "auto" ||
+    cfg.l35Protos.length > 0 ||
+    cfg.altTlsListen != null ||
+    cfg.altTlsRemote != null ||
+    cfg.srtpBind != null ||
+    cfg.srtpRemote != null ||
+    cfg.sshListen != null ||
+    cfg.sshRemote != null ||
+    cfg.sshDecoy != null ||
+    cfg.tlsListen != null ||
+    cfg.tlsRemote != null ||
+    cfg.tlsDecoy != null ||
+    cfg.tlsSni != null ||
+    cfg.quicBind != null ||
+    cfg.quicRemote != null ||
+    cfg.quicDecoy != null ||
+    cfg.tlsPqClientHello === true ||
+    cfg.tlsStreamQuantumBytes > 0,
+  overlay:
+    cfg.cdnWsListen != null ||
+    cfg.cdnWsRemote != null ||
+    cfg.cdnWsHost != null ||
+    cfg.cdnWsPath != null ||
+    cfg.cdnWsTls === true ||
+    cfg.cdnWsSpkiPin != null ||
+    cfg.turnBind != null ||
+    cfg.turnRelay != null ||
+    cfg.turnChannel !== BRIDGE_WYPIE_DEFAULT_TURN_CHANNEL ||
+    cfg.bridgeIpv6AnyipPrefix != null ||
+    cfg.nodeIpv6AnyipPrefix != null ||
+    cfg.bridgeIpv6AnyipAddr != null ||
+    cfg.nodeIpv6AnyipAddr != null ||
+    cfg.ipv6AnyipZeroHeader === true ||
+    cfg.chiralBipartiteAf === true,
+  stealth:
+    cfg.pqHybrid === true ||
+    cfg.mirageMode !== "off" ||
+    cfg.morphProfile !== "auto" ||
+    cfg.parasiteProfile !== "off" ||
+    cfg.adaptProbeSecs !== BRIDGE_WYPIE_DEFAULT_ADAPT_PROBE_SECS,
+});
+
+export const toggleWypieL35Proto = (csv: string, proto: WypieL35Proto): string => {
+  const tokens = csv
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const exists = tokens.includes(proto);
+  const next = exists ? tokens.filter((item) => item !== proto) : [...tokens, proto];
+  return Array.from(new Set(next)).join(",");
+};
+
+const parseStrictInt = (raw: string, emptyFallback?: number): number => {
+  const trimmed = raw.trim();
+  if (trimmed === "") return emptyFallback ?? Number.NaN;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) ? parsed : Number.NaN;
+};
+
+const trimOrNull = (raw: string): string | null => {
+  const trimmed = raw.trim();
+  return trimmed === "" ? null : trimmed;
+};
+
+export const validateAndBuildWypieConfig = (
+  form: WypieFormState,
+  nodeTargetIp: string,
+  t: Translate,
+): { ok: true; config: WypieTransportConfig } | { ok: false; error: string } => {
+  const parsedTcp2Start = parseStrictInt(form.tcp2PortStart);
+  const parsedTcp2End = parseStrictInt(form.tcp2PortEnd);
+  const parsedCitadel = parseStrictInt(form.citadelSlots);
+  const parsedWorkhorse = parseStrictInt(form.workhorseSlots);
+  const parsedRatchet = parseStrictInt(form.ratchetIntervalSecs);
+  const parsedTurnChannel = parseStrictInt(form.turnChannel);
+  const parsedTlsStreamQuantumBytes = parseStrictInt(form.tlsStreamQuantumBytes, 0);
+  const parsedAdaptProbeSecs = parseStrictInt(form.adaptProbeSecs);
+
+  if (
+    !Number.isInteger(parsedCitadel) ||
+    parsedCitadel < 1 ||
+    parsedCitadel > 8 ||
+    !Number.isInteger(parsedWorkhorse) ||
+    parsedWorkhorse < 1 ||
+    parsedWorkhorse > 24 ||
+    parsedCitadel + parsedWorkhorse > 20
+  ) {
+    return { ok: false, error: t("bridge.wypie.validation.slots") };
+  }
+  if (
+    form.enableTcp2 &&
+    (!Number.isInteger(parsedTcp2Start) ||
+      parsedTcp2Start < 1 ||
+      parsedTcp2Start > 65500 ||
+      !Number.isInteger(parsedTcp2End) ||
+      parsedTcp2End < parsedTcp2Start ||
+      parsedTcp2End > 65535)
+  ) {
+    return { ok: false, error: t("bridge.wypie.validation.tcp2Ports") };
+  }
+  if (!Number.isInteger(parsedRatchet) || parsedRatchet < 0 || parsedRatchet > 86400) {
+    return { ok: false, error: t("bridge.wypie.validation.ratchet") };
+  }
+  let parsedReversePort: number | null = null;
+  if (form.connectMode !== "forward" && form.reverseTransportPort.trim() !== "") {
+    parsedReversePort = parseStrictInt(form.reverseTransportPort);
+    if (!Number.isInteger(parsedReversePort) || parsedReversePort < 1 || parsedReversePort > 65535) {
+      return { ok: false, error: t("bridge.wypie.validation.reversePort") };
+    }
+  }
+
+  const rawL35 = Array.from(
+    new Set(
+      form.l35Protos
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+  for (const proto of rawL35) {
+    if (!WYPIE_L35_PROTO_SET.has(proto)) {
+      return { ok: false, error: t("bridge.wypie.validation.l35InvalidProto", { proto }) };
+    }
+  }
+
+  const tlsListen = trimOrNull(form.tlsListen);
+  const tlsRemote = trimOrNull(form.tlsRemote);
+  const altTlsListen = trimOrNull(form.altTlsListen);
+  const altTlsRemote = trimOrNull(form.altTlsRemote);
+  const quicBind = trimOrNull(form.quicBind);
+  const quicRemote = trimOrNull(form.quicRemote);
+  const srtpBind = trimOrNull(form.srtpBind);
+  const srtpRemote = trimOrNull(form.srtpRemote);
+  const sshListen = trimOrNull(form.sshListen);
+  const sshRemote = trimOrNull(form.sshRemote);
+  const cdnWsListen = trimOrNull(form.cdnWsListen);
+  const cdnWsRemote = trimOrNull(form.cdnWsRemote);
+  const cdnWsSpkiPin = trimOrNull(form.cdnWsSpkiPin);
+  const turnBind = trimOrNull(form.turnBind);
+  const turnRelay = trimOrNull(form.turnRelay);
+  const bridgeIpv6AnyipPrefix = trimOrNull(form.bridgeIpv6AnyipPrefix);
+  const nodeIpv6AnyipPrefix = trimOrNull(form.nodeIpv6AnyipPrefix);
+
+  const endpointPairs: ReadonlyArray<readonly [string, string | null, string | null]> = [
+    ["TLS", tlsListen, tlsRemote],
+    ["Alt-TLS", altTlsListen, altTlsRemote],
+    ["QUIC", quicBind, quicRemote],
+    ["DTLS-SRTP", srtpBind, srtpRemote],
+    ["SSH-2", sshListen, sshRemote],
+    ["CDN WS", cdnWsListen, cdnWsRemote],
+    ["TURN", turnBind, turnRelay],
+  ];
+  for (const [carrier, a, b] of endpointPairs) {
+    if (Boolean(a) !== Boolean(b)) {
+      return {
+        ok: false,
+        error: t("bridge.wypie.validation.carrierPairRequired", { carrier }),
+      };
+    }
+  }
+
+  if (form.cdnWsTls && cdnWsSpkiPin === null) {
+    return { ok: false, error: t("bridge.wypie.validation.cdnWsSpkiRequired") };
+  }
+  if (!form.cdnWsTls && cdnWsSpkiPin !== null) {
+    return { ok: false, error: t("bridge.wypie.validation.cdnWsTlsRequired") };
+  }
+  if (
+    form.ipv6AnyipZeroHeader &&
+    (bridgeIpv6AnyipPrefix === null || nodeIpv6AnyipPrefix === null)
+  ) {
+    return { ok: false, error: t("bridge.wypie.validation.ipv6ZeroHeaderPrefixes") };
+  }
+  if (
+    !Number.isInteger(parsedTurnChannel) ||
+    parsedTurnChannel < 16_384 ||
+    parsedTurnChannel > 32_767
+  ) {
+    return { ok: false, error: t("bridge.wypie.validation.turnChannelRange") };
+  }
+  if (
+    !Number.isInteger(parsedTlsStreamQuantumBytes) ||
+    (parsedTlsStreamQuantumBytes !== 0 &&
+      (parsedTlsStreamQuantumBytes < 65_536 || parsedTlsStreamQuantumBytes > 134_217_728))
+  ) {
+    return { ok: false, error: t("bridge.wypie.validation.tlsStreamQuantumRange") };
+  }
+  if (
+    !Number.isInteger(parsedAdaptProbeSecs) ||
+    parsedAdaptProbeSecs < 5 ||
+    parsedAdaptProbeSecs > 3_600
+  ) {
+    return { ok: false, error: t("bridge.wypie.validation.adaptProbeRange") };
+  }
+
+  const hasSynapseCarriers =
+    rawL35.length > 0 ||
+    form.enableIcmpReply ||
+    form.enableStunMorph ||
+    Boolean(tlsListen || tlsRemote) ||
+    Boolean(altTlsListen || altTlsRemote) ||
+    Boolean(quicBind || quicRemote) ||
+    Boolean(srtpBind || srtpRemote) ||
+    Boolean(sshListen || sshRemote) ||
+    Boolean(cdnWsListen || cdnWsRemote) ||
+    Boolean(turnBind || turnRelay);
+  if (hasSynapseCarriers && !form.enableSynapse) {
+    return { ok: false, error: t("bridge.wypie.validation.synapseRequired") };
+  }
+
+  const safeTcp2Start =
+    Number.isInteger(parsedTcp2Start) && parsedTcp2Start >= 1 && parsedTcp2Start <= 65500
+      ? parsedTcp2Start
+      : BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START;
+  const safeTcp2End =
+    Number.isInteger(parsedTcp2End) && parsedTcp2End >= safeTcp2Start && parsedTcp2End <= 65535
+      ? parsedTcp2End
+      : Math.max(safeTcp2Start, BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END);
+
+  return {
+    ok: true,
+    config: {
+      enableEsp: form.enableEsp,
+      enableTcp2: form.enableTcp2,
+      tcp2PortStart: safeTcp2Start,
+      tcp2PortEnd: safeTcp2End,
+      tcp2Mode: form.tcp2Mode,
+      citadelSlots: parsedCitadel,
+      workhorseSlots: parsedWorkhorse,
+      dutyQuantumBytes: form.dutyQuantumBytes,
+      ratchetIntervalSecs: parsedRatchet,
+      enableCanary: form.enableCanary,
+      canaryIntervalMs: form.canaryIntervalMs,
+      grantPps: form.grantPps,
+      nodeTargetIp: trimOrNull(nodeTargetIp),
+      connectMode: form.connectMode,
+      autoPreferredDirection: form.autoPreferredDirection,
+      autoFailoverDelaySec: form.autoFailoverDelaySec,
+      autoFailback: form.autoFailback,
+      autoFailbackProbeSec: form.autoFailbackProbeSec,
+      reverseTransportPort: form.connectMode !== "forward" ? parsedReversePort : null,
+      enableSynapse: form.enableSynapse,
+      l35Protos: rawL35 as WypieL35Proto[],
+      enableIcmpReply: form.enableIcmpReply,
+      enableStunMorph: form.enableStunMorph,
+      carrierListenerSide: form.carrierListenerSide,
+      tlsListen,
+      tlsRemote,
+      tlsDecoy: trimOrNull(form.tlsDecoy),
+      tlsSni: trimOrNull(form.tlsSni),
+      tlsPqClientHello: form.tlsPqClientHello,
+      tlsStreamQuantumBytes: parsedTlsStreamQuantumBytes,
+      quicBind,
+      quicRemote,
+      quicDecoy: trimOrNull(form.quicDecoy),
+      altTlsListen,
+      altTlsRemote,
+      srtpBind,
+      srtpRemote,
+      sshListen,
+      sshRemote,
+      sshDecoy: trimOrNull(form.sshDecoy),
+      cdnWsListen,
+      cdnWsRemote,
+      cdnWsHost: trimOrNull(form.cdnWsHost),
+      cdnWsPath: trimOrNull(form.cdnWsPath),
+      cdnWsTls: form.cdnWsTls,
+      cdnWsSpkiPin,
+      turnBind,
+      turnRelay,
+      turnChannel: parsedTurnChannel,
+      bridgeIpv6AnyipPrefix,
+      nodeIpv6AnyipPrefix,
+      bridgeIpv6AnyipAddr: trimOrNull(form.bridgeIpv6AnyipAddr),
+      nodeIpv6AnyipAddr: trimOrNull(form.nodeIpv6AnyipAddr),
+      ipv6AnyipZeroHeader: form.ipv6AnyipZeroHeader,
+      chiralBipartiteAf: form.chiralBipartiteAf,
+      pqHybrid: form.pqHybrid,
+      adaptProbeSecs: parsedAdaptProbeSecs,
+      mirageMode: form.mirageMode,
+      morphProfile: form.morphProfile,
+      parasiteProfile: form.parasiteProfile,
+    },
+  };
+};
+
+export const submitWypieTransportUpdate = async (
+  request: Requester,
+  routeId: string,
+  transportPort: number | null,
+  form: WypieFormState,
+  nodeTargetIp: string,
+  t: Translate,
+): Promise<{ ok: true; config: WypieTransportConfig } | { ok: false; error: string }> => {
+  const built = validateAndBuildWypieConfig(form, nodeTargetIp, t);
+  if (!built.ok) return built;
+  await updateRouteTransport(request, routeId, {
+    transport: "wypie",
+    transportPort,
+    wypieConfig: built.config,
+  });
+  return built;
+};
 
 /** Enforce pool mode (`poolSize >= 1`) whenever `reverse` or `auto` is chosen. */
 export const normalizePoolSizeForConnectMode = (
@@ -152,6 +603,31 @@ export function BridgeRouteTransportStrip({
       telemetry?.citadelAlive !== undefined || telemetry?.workhorseAlive !== undefined
         ? `C${telemetry.citadelAlive ?? 0}/W${telemetry.workhorseAlive ?? 0}`
         : `C${wpCfg.citadelSlots}/W${wpCfg.workhorseSlots}`;
+    const hasAltTls = wypieAltTlsCarrierEnabled(wpCfg);
+    const hasSrtp = wypieSrtpCarrierEnabled(wpCfg);
+    const hasSsh = wypieSshCarrierEnabled(wpCfg);
+    const hasWss = wypieCdnWsCarrierEnabled(wpCfg);
+    const hasTurn = wypieTurnCarrierEnabled(wpCfg);
+    const hasPq = wpCfg.pqHybrid || wpCfg.tlsPqClientHello;
+    const hasAnyIp = Boolean(
+      wpCfg.bridgeIpv6AnyipPrefix ||
+        wpCfg.nodeIpv6AnyipPrefix ||
+        wpCfg.bridgeIpv6AnyipAddr ||
+        wpCfg.nodeIpv6AnyipAddr,
+    );
+    const hasMirage = wpCfg.mirageMode !== "off";
+    const activeUp = telemetry?.activeUplinkCarrier ?? null;
+    const activeDown = telemetry?.activeDownlinkCarrier ?? null;
+    const showActiveCarriers =
+      (activeUp != null || activeDown != null) &&
+      (activeUp !== activeDown ||
+        (activeUp != null && activeUp !== "direct_udp") ||
+        (activeDown != null && activeDown !== "direct_udp"));
+    const activeCarriersTag = showActiveCarriers
+      ? activeUp && activeDown && activeUp === activeDown
+        ? activeUp
+        : `${activeUp ?? "-"}→/${activeDown ?? "-"}←`
+      : null;
     return (
       <span className="inline-flex flex-wrap items-center gap-1">
         <Badge variant="secondary" className="gap-1 font-mono text-[11px]">
@@ -180,14 +656,107 @@ export function BridgeRouteTransportStrip({
           </Badge>
         ) : null}
         {wpCfg.enableTcp2 ? (
-          <Badge variant="outline" className="font-mono text-[10px]">
+          <Badge
+            variant="outline"
+            className="font-mono text-[10px]"
+            title={wpCfg.tcp2Mode !== "stateful" ? `TCP2 (${wpCfg.tcp2Mode})` : undefined}
+          >
             TCP2
+          </Badge>
+        ) : null}
+        {hasAltTls ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            AltTLS
+          </Badge>
+        ) : null}
+        {hasSrtp ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            SRTP
+          </Badge>
+        ) : null}
+        {hasSsh ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            SSH
+          </Badge>
+        ) : null}
+        {hasWss ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            WSS
+          </Badge>
+        ) : null}
+        {hasTurn ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            TURN
+          </Badge>
+        ) : null}
+        {hasPq ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            PQ
+          </Badge>
+        ) : null}
+        {hasAnyIp ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            AnyIP
+          </Badge>
+        ) : null}
+        {hasMirage ? (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            Mirage
+          </Badge>
+        ) : null}
+        {activeCarriersTag ? (
+          <Badge
+            variant="secondary"
+            className="font-mono text-[10px]"
+            title={t("bridge.wypie.activeCarriers")}
+          >
+            {activeCarriersTag}
           </Badge>
         ) : null}
         {outdated && telemetry?.version && latestWypieVersion ? (
           <Badge variant="warning" className="font-mono text-[10px]">
             v{telemetry.version} → v{latestWypieVersion}
           </Badge>
+        ) : null}
+        {telemetry?.activeMorphProfile ? (
+          <span
+            className="font-mono text-[11px] text-muted-foreground"
+            title={t("bridge.wypie.activeMorphProfile")}
+          >
+            morph {telemetry.activeMorphProfile}
+          </span>
+        ) : null}
+        {telemetry?.effectiveInnerMtu != null ? (
+          <span
+            className="font-mono text-[11px] text-muted-foreground tabular"
+            title={t("bridge.wypie.effectiveInnerMtu")}
+          >
+            MTU {telemetry.effectiveInnerMtu}
+          </span>
+        ) : null}
+        {telemetry?.spoofedSrcDrops != null && telemetry.spoofedSrcDrops > 0 ? (
+          <span
+            className="text-[11px] text-warning tabular"
+            title={t("bridge.wypie.spoofedSrcDrops")}
+          >
+            spoof {telemetry.spoofedSrcDrops}
+          </span>
+        ) : null}
+        {telemetry?.wsRxFrames != null && telemetry.wsRxFrames > 0 ? (
+          <span
+            className="text-[11px] text-muted-foreground tabular"
+            title={t("bridge.wypie.wsRxFrames")}
+          >
+            ws {telemetry.wsRxFrames}
+          </span>
+        ) : null}
+        {telemetry?.turnRxFrames != null && telemetry.turnRxFrames > 0 ? (
+          <span
+            className="text-[11px] text-muted-foreground tabular"
+            title={t("bridge.wypie.turnRxFrames")}
+          >
+            turn {telemetry.turnRxFrames}
+          </span>
         ) : null}
         {telemetry?.failoversTotal ? (
           <span
@@ -384,8 +953,14 @@ export function BridgeTransportDialog({
   request: Requester;
 }) {
   const { t } = useT();
-  const [transport, setTransport] = React.useState<BridgeRouteTransport>("wytunnel");
-  const [transportPort, setTransportPort] = React.useState("");
+  const initialWpCfg = normalizeWypieTransportConfig(route?.wypieConfig);
+  const initialSections = getWypieSectionDefaults(initialWpCfg);
+  const [transport, setTransport] = React.useState<BridgeRouteTransport>(
+    route?.transport ?? "wytunnel",
+  );
+  const [transportPort, setTransportPort] = React.useState(
+    route?.transportPort ? String(route.transportPort) : "",
+  );
   const [connectMode, setConnectMode] = React.useState<WytunnelConnectMode>("forward");
   const [autoPreferredDirection, setAutoPreferredDirection] =
     React.useState<WytunnelAutoDirection>("forward");
@@ -414,7 +989,9 @@ export function BridgeTransportDialog({
   const [handshakePath, setHandshakePath] = React.useState("");
   const [handshakePacketData, setHandshakePacketData] = React.useState("");
   const [ebpfEnabled, setEbpfEnabled] = React.useState(true);
-  const [nodeTargetIp, setNodeTargetIp] = React.useState("");
+  const [nodeTargetIp, setNodeTargetIp] = React.useState(
+    route?.transport === "wypie" ? (initialWpCfg.nodeTargetIp ?? "") : "",
+  );
   const [txTransport, setTxTransport] = React.useState<WytunnelWireTransport>("faketcp");
   const [rxTransport, setRxTransport] = React.useState<WytunnelWireTransport>("faketcp");
   const [fallbackTxTransports, setFallbackTxTransports] = React.useState<WytunnelWireTransport[]>(
@@ -431,56 +1008,21 @@ export function BridgeTransportDialog({
     BRIDGE_WYTUNNEL_DEFAULT_FALLBACK_PROBE_SEC,
   );
   const [cipher, setCipher] = React.useState<WytunnelCipher>("chacha20poly1305");
-  const [wpEnableEsp, setWpEnableEsp] = React.useState(false);
-  const [wpEnableTcp2, setWpEnableTcp2] = React.useState(false);
-  const [wpTcp2PortStart, setWpTcp2PortStart] = React.useState(
-    String(BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START),
+  const [wpForm, setWpForm] = React.useState<WypieFormState>(() =>
+    wypieFormStateFromConfig(route?.wypieConfig ?? DEFAULT_WYPIE_TRANSPORT_CONFIG),
   );
-  const [wpTcp2PortEnd, setWpTcp2PortEnd] = React.useState(
-    String(BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END),
-  );
-  const [wpCitadelSlots, setWpCitadelSlots] = React.useState(
-    String(BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS),
-  );
-  const [wpWorkhorseSlots, setWpWorkhorseSlots] = React.useState(
-    String(BRIDGE_WYPIE_DEFAULT_WORKHORSE_SLOTS),
-  );
-  const [wpRatchetIntervalSecs, setWpRatchetIntervalSecs] = React.useState(
-    String(BRIDGE_WYPIE_DEFAULT_RATCHET_INTERVAL_SEC),
-  );
-  const [wpEnableCanary, setWpEnableCanary] = React.useState(true);
-  const [wpEnableSynapse, setWpEnableSynapse] = React.useState(false);
-  const [wpL35Protos, setWpL35Protos] = React.useState("");
-  const [wpEnableIcmpReply, setWpEnableIcmpReply] = React.useState(false);
-  const [wpEnableStunMorph, setWpEnableStunMorph] = React.useState(false);
-  const [wpTlsListen, setWpTlsListen] = React.useState("");
-  const [wpTlsRemote, setWpTlsRemote] = React.useState("");
-  const [wpTlsDecoy, setWpTlsDecoy] = React.useState("");
-  const [wpTlsSni, setWpTlsSni] = React.useState("");
-  const [wpQuicBind, setWpQuicBind] = React.useState("");
-  const [wpQuicRemote, setWpQuicRemote] = React.useState("");
-  const [wpQuicDecoy, setWpQuicDecoy] = React.useState("");
-  const [wpCanaryIntervalMs, setWpCanaryIntervalMs] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_CANARY_INTERVAL_MS,
-  );
-  const [wpDutyQuantumBytes, setWpDutyQuantumBytes] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_DUTY_QUANTUM_BYTES,
-  );
-  const [wpGrantPps, setWpGrantPps] = React.useState(BRIDGE_WYPIE_DEFAULT_GRANT_PPS);
-  const [wpConnectMode, setWpConnectMode] = React.useState<WypieConnectMode>("forward");
-  const [wpAutoPreferredDirection, setWpAutoPreferredDirection] =
-    React.useState<WypieAutoDirection>("forward");
-  const [wpAutoFailoverDelaySec, setWpAutoFailoverDelaySec] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_AUTO_FAILOVER_DELAY_SEC,
-  );
-  const [wpAutoFailback, setWpAutoFailback] = React.useState(true);
-  const [wpAutoFailbackProbeSec, setWpAutoFailbackProbeSec] = React.useState(
-    BRIDGE_WYPIE_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
-  );
-  const [wpReverseTransportPort, setWpReverseTransportPort] = React.useState("");
+  const [openWpCore, setOpenWpCore] = React.useState(true);
+  const [openWpNon443, setOpenWpNon443] = React.useState(initialSections.non443);
+  const [openWpOverlay, setOpenWpOverlay] = React.useState(initialSections.overlay);
+  const [openWpStealth, setOpenWpStealth] = React.useState(initialSections.stealth);
   const [busyMode, setBusyMode] = React.useState<"save" | "apply" | null>(null);
   const [applyResult, setApplyResult] = React.useState<ApplyBridgeRouteTransportResult | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+
+  const patchWp = <K extends keyof WypieFormState>(key: K, value: WypieFormState[K]) => {
+    setWpForm((prev) => ({ ...prev, [key]: value }));
+  };
+  const setWpConnectMode = (nextMode: WypieConnectMode) => patchWp("connectMode", nextMode);
 
   React.useEffect(() => {
     if (!route) return;
@@ -513,36 +1055,12 @@ export function BridgeTransportDialog({
     setFallbackProbeSec(cfg.fallbackProbeSec);
     setCipher(cfg.cipher);
     const wpCfg = normalizeWypieTransportConfig(route.wypieConfig);
-    setWpEnableEsp(wpCfg.enableEsp);
-    setWpEnableTcp2(wpCfg.enableTcp2);
-    setWpTcp2PortStart(String(wpCfg.tcp2PortStart));
-    setWpTcp2PortEnd(String(wpCfg.tcp2PortEnd));
-    setWpCitadelSlots(String(wpCfg.citadelSlots));
-    setWpWorkhorseSlots(String(wpCfg.workhorseSlots));
-    setWpRatchetIntervalSecs(String(wpCfg.ratchetIntervalSecs));
-    setWpEnableCanary(wpCfg.enableCanary);
-    setWpEnableSynapse(wpCfg.enableSynapse);
-    setWpL35Protos(wpCfg.l35Protos.join(","));
-    setWpEnableIcmpReply(wpCfg.enableIcmpReply);
-    setWpEnableStunMorph(wpCfg.enableStunMorph);
-    setWpTlsListen(wpCfg.tlsListen ?? "");
-    setWpTlsRemote(wpCfg.tlsRemote ?? "");
-    setWpTlsDecoy(wpCfg.tlsDecoy ?? "");
-    setWpTlsSni(wpCfg.tlsSni ?? "");
-    setWpQuicBind(wpCfg.quicBind ?? "");
-    setWpQuicRemote(wpCfg.quicRemote ?? "");
-    setWpQuicDecoy(wpCfg.quicDecoy ?? "");
-    setWpCanaryIntervalMs(wpCfg.canaryIntervalMs);
-    setWpDutyQuantumBytes(wpCfg.dutyQuantumBytes);
-    setWpGrantPps(wpCfg.grantPps);
-    setWpConnectMode(wpCfg.connectMode);
-    setWpAutoPreferredDirection(wpCfg.autoPreferredDirection);
-    setWpAutoFailoverDelaySec(wpCfg.autoFailoverDelaySec);
-    setWpAutoFailback(wpCfg.autoFailback);
-    setWpAutoFailbackProbeSec(wpCfg.autoFailbackProbeSec);
-    setWpReverseTransportPort(
-      wpCfg.reverseTransportPort ? String(wpCfg.reverseTransportPort) : "",
-    );
+    setWpForm(wypieFormStateFromConfig(wpCfg));
+    const sections = getWypieSectionDefaults(wpCfg);
+    setOpenWpCore(true);
+    setOpenWpNon443(sections.non443);
+    setOpenWpOverlay(sections.overlay);
+    setOpenWpStealth(sections.stealth);
     if (route.transport === "wypie" && wpCfg.nodeTargetIp) {
       setNodeTargetIp(wpCfg.nodeTargetIp);
     }
@@ -571,6 +1089,17 @@ export function BridgeTransportDialog({
     setter(current.includes(kind) ? current.filter((item) => item !== kind) : [...current, kind]);
   };
 
+  const activeL35ProtoSet = React.useMemo(
+    () =>
+      new Set(
+        wpForm.l35Protos
+          .split(",")
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    [wpForm.l35Protos],
+  );
+
   const save = async (andApply: boolean) => {
     if (!route) return;
     if (transport === "wytunnel" && keepaliveSec !== 0 && (keepaliveSec < 5 || keepaliveSec > 300)) {
@@ -581,46 +1110,13 @@ export function BridgeTransportDialog({
       setError(t("bridge.wytunnel.handshakeCustomRequired"));
       return;
     }
-    const parsedWpTcp2Start = Number(wpTcp2PortStart);
-    const parsedWpTcp2End = Number(wpTcp2PortEnd);
-    const parsedWpCitadel = Number(wpCitadelSlots);
-    const parsedWpWorkhorse = Number(wpWorkhorseSlots);
-    const parsedWpRatchet = Number(wpRatchetIntervalSecs);
+    const parsedPort = transportPort.trim() === "" ? null : Number(transportPort);
+    const trimmedTargetIp = nodeTargetIp.trim();
     if (transport === "wypie") {
-      if (
-        !Number.isInteger(parsedWpCitadel) ||
-        parsedWpCitadel < 1 ||
-        parsedWpCitadel > 8 ||
-        !Number.isInteger(parsedWpWorkhorse) ||
-        parsedWpWorkhorse < 1 ||
-        parsedWpWorkhorse > 24 ||
-        parsedWpCitadel + parsedWpWorkhorse > 20
-      ) {
-        setError("Citadel slots (1-8) + Workhorse slots (1-24) must be <= 20.");
+      const precheck = validateAndBuildWypieConfig(wpForm, trimmedTargetIp, t);
+      if (!precheck.ok) {
+        setError(precheck.error);
         return;
-      }
-      if (
-        wpEnableTcp2 &&
-        (!Number.isInteger(parsedWpTcp2Start) ||
-          parsedWpTcp2Start < 1 ||
-          parsedWpTcp2Start > 65500 ||
-          !Number.isInteger(parsedWpTcp2End) ||
-          parsedWpTcp2End < parsedWpTcp2Start ||
-          parsedWpTcp2End > 65535)
-      ) {
-        setError("TCP2 port range must satisfy 1 <= start <= 65500 and start <= end <= 65535.");
-        return;
-      }
-      if (!Number.isInteger(parsedWpRatchet) || parsedWpRatchet < 0 || parsedWpRatchet > 86400) {
-        setError("Ratchet interval must be 0..86400 seconds.");
-        return;
-      }
-      if (wpConnectMode !== "forward" && wpReverseTransportPort.trim() !== "") {
-        const revPort = Number(wpReverseTransportPort);
-        if (!Number.isInteger(revPort) || revPort < 1 || revPort > 65535) {
-          setError("Reverse UDP port must be 1..65535.");
-          return;
-        }
       }
     }
     setBusyMode(andApply ? "apply" : "save");
@@ -635,62 +1131,30 @@ export function BridgeTransportDialog({
               const [k, m] = fecPreset.split(":").map(Number);
               return k && m ? { k, m } : null;
             })();
-      const parsedPort = transportPort.trim() === "" ? null : Number(transportPort);
       const parsedReversePort =
         reverseTransportPort.trim() === "" ? null : Number(reverseTransportPort);
-      const parsedWpReversePort =
-        wpReverseTransportPort.trim() === "" ? null : Number(wpReverseTransportPort);
       const effectivePoolSize = symmetricFaketcp
         ? hasFallbacks && poolSize === 0
           ? BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE
           : normalizePoolSizeForConnectMode(connectMode, poolSize)
         : poolSize;
-      const trimmedTargetIp = nodeTargetIp.trim();
-      await updateRouteTransport(request, route.id, {
-        transport,
-        ...(transport === "wypie"
-          ? {
-              transportPort: parsedPort,
-              wypieConfig: {
-                enableEsp: wpEnableEsp,
-                enableTcp2: wpEnableTcp2,
-                tcp2PortStart: parsedWpTcp2Start,
-                tcp2PortEnd: parsedWpTcp2End,
-                citadelSlots: parsedWpCitadel,
-                workhorseSlots: parsedWpWorkhorse,
-                dutyQuantumBytes: wpDutyQuantumBytes,
-                ratchetIntervalSecs: parsedWpRatchet,
-                enableCanary: wpEnableCanary,
-                enableSynapse: wpEnableSynapse,
-                l35Protos: Array.from(
-                  new Set(
-                    wpL35Protos
-                      .split(",")
-                      .map((s) => s.trim().toLowerCase())
-                      .filter(Boolean),
-                  ),
-                ) as WypieL35Proto[],
-                enableIcmpReply: wpEnableIcmpReply,
-                enableStunMorph: wpEnableStunMorph,
-                tlsListen: wpTlsListen.trim() || null,
-                tlsRemote: wpTlsRemote.trim() || null,
-                tlsDecoy: wpTlsDecoy.trim() || null,
-                tlsSni: wpTlsSni.trim() || null,
-                quicBind: wpQuicBind.trim() || null,
-                quicRemote: wpQuicRemote.trim() || null,
-                quicDecoy: wpQuicDecoy.trim() || null,
-                canaryIntervalMs: wpCanaryIntervalMs,
-                grantPps: wpGrantPps,
-                nodeTargetIp: trimmedTargetIp || null,
-                connectMode: wpConnectMode,
-                autoPreferredDirection: wpAutoPreferredDirection,
-                autoFailoverDelaySec: wpAutoFailoverDelaySec,
-                autoFailback: wpAutoFailback,
-                autoFailbackProbeSec: wpAutoFailbackProbeSec,
-                reverseTransportPort: wpConnectMode !== "forward" ? parsedWpReversePort : null,
-              },
-            }
-          : transport === "wytunnel"
+      if (transport === "wypie") {
+        const res = await submitWypieTransportUpdate(
+          request,
+          route.id,
+          parsedPort,
+          wpForm,
+          trimmedTargetIp,
+          t,
+        );
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+      } else {
+        await updateRouteTransport(request, route.id, {
+          transport,
+          ...(transport === "wytunnel"
             ? {
                 transportPort: parsedPort,
                 transportConfig: {
@@ -727,7 +1191,8 @@ export function BridgeTransportDialog({
                 },
               }
             : { transportPort: null }),
-      });
+        });
+      }
       saved = true;
       if (!andApply) {
         toast.success(t("bridge.transport.saved"));
@@ -872,360 +1337,908 @@ export function BridgeTransportDialog({
                   Private Release
                 </Badge>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
-                  <span>{t("bridge.wypie.enableEsp")}</span>
-                  <Switch checked={wpEnableEsp} onCheckedChange={setWpEnableEsp} />
-                </label>
-                <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
-                  <span>{t("bridge.wypie.enableTcp2")}</span>
-                  <Switch checked={wpEnableTcp2} onCheckedChange={setWpEnableTcp2} />
-                </label>
-              </div>
-              {wpEnableTcp2 ? (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <Label htmlFor="wp-tcp2-start" className="text-xs">
-                      {t("bridge.wypie.tcp2PortStart")}
-                    </Label>
-                    <Input
-                      id="wp-tcp2-start"
-                      type="number"
-                      min={1}
-                      max={65500}
-                      className="h-8 text-xs"
-                      value={wpTcp2PortStart}
-                      onChange={(e) => setWpTcp2PortStart(e.target.value)}
-                    />
+
+              <details
+                open={openWpCore}
+                className="rounded-md border bg-card px-2.5 py-2"
+              >
+                <summary
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setOpenWpCore((prev) => !prev);
+                  }}
+                  className="cursor-pointer select-none text-xs font-medium"
+                >
+                  {t("bridge.wypie.section.core")}
+                </summary>
+                <div className="mt-3 space-y-3">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs">
+                      <span>{t("bridge.wypie.enableEsp")}</span>
+                      <Switch
+                        checked={wpForm.enableEsp}
+                        onCheckedChange={(v) => patchWp("enableEsp", v)}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs">
+                      <span>{t("bridge.wypie.enableTcp2")}</span>
+                      <Switch
+                        checked={wpForm.enableTcp2}
+                        onCheckedChange={(v) => patchWp("enableTcp2", v)}
+                      />
+                    </label>
                   </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="wp-tcp2-end" className="text-xs">
-                      {t("bridge.wypie.tcp2PortEnd")}
-                    </Label>
-                    <Input
-                      id="wp-tcp2-end"
-                      type="number"
-                      min={1}
-                      max={65535}
-                      className="h-8 text-xs"
-                      value={wpTcp2PortEnd}
-                      onChange={(e) => setWpTcp2PortEnd(e.target.value)}
-                    />
+                  {wpForm.enableTcp2 ? (
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-tcp2-start" className="text-xs">
+                          {t("bridge.wypie.tcp2PortStart")}
+                        </Label>
+                        <Input
+                          id="wp-tcp2-start"
+                          type="number"
+                          min={1}
+                          max={65500}
+                          className="h-8 text-xs"
+                          value={wpForm.tcp2PortStart}
+                          onChange={(e) => patchWp("tcp2PortStart", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-tcp2-end" className="text-xs">
+                          {t("bridge.wypie.tcp2PortEnd")}
+                        </Label>
+                        <Input
+                          id="wp-tcp2-end"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          className="h-8 text-xs"
+                          value={wpForm.tcp2PortEnd}
+                          onChange={(e) => patchWp("tcp2PortEnd", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-tcp2-mode" className="text-xs">
+                          {t("bridge.wypie.tcp2Mode")}
+                        </Label>
+                        <Select
+                          value={wpForm.tcp2Mode}
+                          onValueChange={(v) => patchWp("tcp2Mode", v as WypieTcp2Mode)}
+                        >
+                          <SelectTrigger id="wp-tcp2-mode" className="h-8 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {WYPIE_TCP2_MODES.map((mode) => (
+                              <SelectItem key={mode} value={mode}>
+                                {t(`bridge.wypie.tcp2Mode.${mode}`)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs">
+                      <span>{t("bridge.wypie.enableSynapse")}</span>
+                      <Switch
+                        checked={wpForm.enableSynapse}
+                        onCheckedChange={(v) => patchWp("enableSynapse", v)}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs">
+                      <span>{t("bridge.wypie.enableStunMorph")}</span>
+                      <Switch
+                        checked={wpForm.enableStunMorph}
+                        onCheckedChange={(v) => patchWp("enableStunMorph", v)}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs">
+                      <span>{t("bridge.wypie.enableIcmpReply")}</span>
+                      <Switch
+                        checked={wpForm.enableIcmpReply}
+                        onCheckedChange={(v) => patchWp("enableIcmpReply", v)}
+                      />
+                    </label>
                   </div>
-                </div>
-              ) : null}
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="space-y-1">
-                  <Label htmlFor="wp-citadel" className="text-xs">
-                    {t("bridge.wypie.citadelSlots")}
-                  </Label>
-                  <Input
-                    id="wp-citadel"
-                    type="number"
-                    min={1}
-                    max={8}
-                    className="h-8 text-xs"
-                    value={wpCitadelSlots}
-                    onChange={(e) => setWpCitadelSlots(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="wp-workhorse" className="text-xs">
-                    {t("bridge.wypie.workhorseSlots")}
-                  </Label>
-                  <Input
-                    id="wp-workhorse"
-                    type="number"
-                    min={1}
-                    max={24}
-                    className="h-8 text-xs"
-                    value={wpWorkhorseSlots}
-                    onChange={(e) => setWpWorkhorseSlots(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="wp-ratchet" className="text-xs">
-                    {t("bridge.wypie.ratchetInterval")}
-                  </Label>
-                  <Input
-                    id="wp-ratchet"
-                    type="number"
-                    min={0}
-                    max={86400}
-                    className="h-8 text-xs"
-                    value={wpRatchetIntervalSecs}
-                    onChange={(e) => setWpRatchetIntervalSecs(e.target.value)}
-                  />
-                </div>
-              </div>
-              <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
-                <span>{t("bridge.wypie.enableCanary")}</span>
-                <Switch checked={wpEnableCanary} onCheckedChange={setWpEnableCanary} />
-              </label>
 
-              <div className="grid gap-2 sm:grid-cols-3">
-                <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
-                  <span>{t("bridge.wypie.enableSynapse")}</span>
-                  <Switch checked={wpEnableSynapse} onCheckedChange={setWpEnableSynapse} />
-                </label>
-                <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
-                  <span>{t("bridge.wypie.enableIcmpReply")}</span>
-                  <Switch checked={wpEnableIcmpReply} onCheckedChange={setWpEnableIcmpReply} />
-                </label>
-                <label className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-2 text-xs">
-                  <span>{t("bridge.wypie.enableStunMorph")}</span>
-                  <Switch checked={wpEnableStunMorph} onCheckedChange={setWpEnableStunMorph} />
-                </label>
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="wp-l35-protos" className="text-xs">
-                  {t("bridge.wypie.l35Protos")}
-                </Label>
-                <Input
-                  id="wp-l35-protos"
-                  className="h-8 font-mono text-xs"
-                  placeholder="esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp"
-                  value={wpL35Protos}
-                  onChange={(e) => setWpL35Protos(e.target.value)}
-                />
-              </div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label htmlFor="wp-tls-listen" className="text-xs">
-                    {t("bridge.wypie.tlsListen")}
-                  </Label>
-                  <Input
-                    id="wp-tls-listen"
-                    className="h-8 font-mono text-xs"
-                    placeholder="0.0.0.0:443"
-                    value={wpTlsListen}
-                    onChange={(e) => setWpTlsListen(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="wp-tls-remote" className="text-xs">
-                    {t("bridge.wypie.tlsRemote")}
-                  </Label>
-                  <Input
-                    id="wp-tls-remote"
-                    className="h-8 font-mono text-xs"
-                    placeholder="203.0.113.2:443"
-                    value={wpTlsRemote}
-                    onChange={(e) => setWpTlsRemote(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="wp-tls-decoy" className="text-xs">
-                    {t("bridge.wypie.tlsDecoy")}
-                  </Label>
-                  <Input
-                    id="wp-tls-decoy"
-                    className="h-8 font-mono text-xs"
-                    placeholder="127.0.0.1:8443"
-                    value={wpTlsDecoy}
-                    onChange={(e) => setWpTlsDecoy(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="wp-tls-sni" className="text-xs">
-                    {t("bridge.wypie.tlsSni")}
-                  </Label>
-                  <Input
-                    id="wp-tls-sni"
-                    className="h-8 font-mono text-xs"
-                    placeholder="cdn.example.com"
-                    value={wpTlsSni}
-                    onChange={(e) => setWpTlsSni(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="wp-quic-bind" className="text-xs">
-                    {t("bridge.wypie.quicBind")}
-                  </Label>
-                  <Input
-                    id="wp-quic-bind"
-                    className="h-8 font-mono text-xs"
-                    placeholder="0.0.0.0:443"
-                    value={wpQuicBind}
-                    onChange={(e) => setWpQuicBind(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="wp-quic-remote" className="text-xs">
-                    {t("bridge.wypie.quicRemote")}
-                  </Label>
-                  <Input
-                    id="wp-quic-remote"
-                    className="h-8 font-mono text-xs"
-                    placeholder="203.0.113.2:443"
-                    value={wpQuicRemote}
-                    onChange={(e) => setWpQuicRemote(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1 sm:col-span-2">
-                  <Label htmlFor="wp-quic-decoy" className="text-xs">
-                    {t("bridge.wypie.quicDecoy")}
-                  </Label>
-                  <Input
-                    id="wp-quic-decoy"
-                    className="h-8 font-mono text-xs"
-                    placeholder="127.0.0.1:8443"
-                    value={wpQuicDecoy}
-                    onChange={(e) => setWpQuicDecoy(e.target.value)}
-                  />
-                </div>
-              </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-citadel" className="text-xs">
+                        {t("bridge.wypie.citadelSlots")}
+                      </Label>
+                      <Input
+                        id="wp-citadel"
+                        type="number"
+                        min={1}
+                        max={8}
+                        className="h-8 text-xs"
+                        value={wpForm.citadelSlots}
+                        onChange={(e) => patchWp("citadelSlots", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-workhorse" className="text-xs">
+                        {t("bridge.wypie.workhorseSlots")}
+                      </Label>
+                      <Input
+                        id="wp-workhorse"
+                        type="number"
+                        min={1}
+                        max={24}
+                        className="h-8 text-xs"
+                        value={wpForm.workhorseSlots}
+                        onChange={(e) => patchWp("workhorseSlots", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-ratchet" className="text-xs">
+                        {t("bridge.wypie.ratchetInterval")}
+                      </Label>
+                      <Input
+                        id="wp-ratchet"
+                        type="number"
+                        min={0}
+                        max={86400}
+                        className="h-8 text-xs"
+                        value={wpForm.ratchetIntervalSecs}
+                        onChange={(e) => patchWp("ratchetIntervalSecs", e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs">
+                    <span>{t("bridge.wypie.enableCanary")}</span>
+                    <Switch
+                      checked={wpForm.enableCanary}
+                      onCheckedChange={(v) => patchWp("enableCanary", v)}
+                    />
+                  </label>
 
-              <div className="space-y-2">
-                <Label className="text-xs">{t("bridge.wypie.connectMode")}</Label>
-                <div className="grid gap-2 sm:grid-cols-3">
-                  {(["forward", "reverse", "auto"] as const).map((modeOption) => (
-                    <button
-                      key={modeOption}
-                      type="button"
-                      onClick={() => setWpConnectMode(modeOption)}
-                      className={cn(
-                        "flex flex-col gap-0.5 rounded-md border p-2 text-left transition-colors",
-                        wpConnectMode === modeOption
-                          ? "border-primary bg-primary/[0.08] ring-1 ring-primary/40"
-                          : "border-border bg-card hover:bg-accent/40",
-                      )}
-                    >
-                      <span className="text-xs font-medium">
-                        {t(`bridge.wytunnel.mode.${modeOption}`)}
-                      </span>
-                      <span className="text-[11px] leading-snug text-muted-foreground">
-                        {modeOption === "auto"
-                          ? t("bridge.wypie.mode.autoDesc")
-                          : t(`bridge.wytunnel.mode.${modeOption}Desc`)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {wpConnectMode === "auto" ? (
-                <div className="space-y-3 rounded-md border bg-card p-2.5">
-                  <div className="space-y-1.5">
-                    <Label className="text-xs">{t("bridge.wytunnel.autoPreferred")}</Label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {(["forward", "reverse"] as const).map((dir) => (
+                  <div className="space-y-2">
+                    <Label className="text-xs">{t("bridge.wypie.connectMode")}</Label>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      {(["forward", "reverse", "auto"] as const).map((modeOption) => (
                         <button
-                          key={dir}
+                          key={modeOption}
                           type="button"
-                          onClick={() => setWpAutoPreferredDirection(dir)}
+                          onClick={() => setWpConnectMode(modeOption)}
                           className={cn(
-                            "rounded border px-2 py-1 text-xs transition-colors",
-                            wpAutoPreferredDirection === dir
-                              ? "border-primary bg-primary/10 font-medium text-primary"
-                              : "border-border bg-card text-muted-foreground hover:bg-accent",
+                            "flex flex-col gap-0.5 rounded-md border p-2 text-left transition-colors",
+                            wpForm.connectMode === modeOption
+                              ? "border-primary bg-primary/[0.08] ring-1 ring-primary/40"
+                              : "border-border bg-card hover:bg-accent/40",
                           )}
                         >
-                          {t(
-                            dir === "forward"
-                              ? "bridge.wytunnel.autoPreferredForward"
-                              : "bridge.wytunnel.autoPreferredReverse",
-                          )}
+                          <span className="text-xs font-medium">
+                            {t(`bridge.wytunnel.mode.${modeOption}`)}
+                          </span>
+                          <span className="text-[11px] leading-snug text-muted-foreground">
+                            {modeOption === "auto"
+                              ? t("bridge.wypie.mode.autoDesc")
+                              : t(`bridge.wytunnel.mode.${modeOption}Desc`)}
+                          </span>
                         </button>
                       ))}
                     </div>
                   </div>
+
+                  {wpForm.connectMode === "auto" ? (
+                    <div className="space-y-3 rounded-md border bg-well/60 p-2.5">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs">{t("bridge.wytunnel.autoPreferred")}</Label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(["forward", "reverse"] as const).map((dir) => (
+                            <button
+                              key={dir}
+                              type="button"
+                              onClick={() => patchWp("autoPreferredDirection", dir)}
+                              className={cn(
+                                "rounded border px-2 py-1 text-xs transition-colors",
+                                wpForm.autoPreferredDirection === dir
+                                  ? "border-primary bg-primary/10 font-medium text-primary"
+                                  : "border-border bg-card text-muted-foreground hover:bg-accent",
+                              )}
+                            >
+                              {t(
+                                dir === "forward"
+                                  ? "bridge.wytunnel.autoPreferredForward"
+                                  : "bridge.wytunnel.autoPreferredReverse",
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1">
+                          <Label htmlFor="wp-failover-delay" className="text-xs">
+                            {t("bridge.wytunnel.autoFailoverDelay")}
+                          </Label>
+                          <Input
+                            id="wp-failover-delay"
+                            type="number"
+                            min={5}
+                            max={300}
+                            className="h-8 text-xs"
+                            value={wpForm.autoFailoverDelaySec}
+                            onChange={(e) =>
+                              patchWp(
+                                "autoFailoverDelaySec",
+                                Math.max(5, Math.min(300, Number(e.target.value) || 15)),
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="wp-failback-probe" className="text-xs">
+                            {t("bridge.wytunnel.autoFailbackProbe")}
+                          </Label>
+                          <Input
+                            id="wp-failback-probe"
+                            type="number"
+                            min={30}
+                            max={3600}
+                            className="h-8 text-xs"
+                            value={wpForm.autoFailbackProbeSec}
+                            onChange={(e) =>
+                              patchWp(
+                                "autoFailbackProbeSec",
+                                Math.max(30, Math.min(3600, Number(e.target.value) || 120)),
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
+                      <label className="flex items-start justify-between gap-2 text-xs">
+                        <span className="space-y-0.5">
+                          <span className="block font-medium">
+                            {t("bridge.wytunnel.autoFailback")}
+                          </span>
+                          <span className="block text-[11px] text-muted-foreground">
+                            {t("bridge.wypie.autoFailbackHint")}
+                          </span>
+                        </span>
+                        <Switch
+                          checked={wpForm.autoFailback}
+                          onCheckedChange={(v) => patchWp("autoFailback", v)}
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
-                      <Label htmlFor="wp-failover-delay" className="text-xs">
-                        {t("bridge.wytunnel.autoFailoverDelay")}
+                      <Label htmlFor="wp-port" className="text-xs">
+                        {t("bridge.wytunnel.transportPort")}
                       </Label>
                       <Input
-                        id="wp-failover-delay"
+                        id="wp-port"
                         type="number"
-                        min={5}
-                        max={300}
+                        min={1}
+                        max={65535}
+                        placeholder={t("bridge.portAuto")}
                         className="h-8 text-xs"
-                        value={wpAutoFailoverDelaySec}
-                        onChange={(e) =>
-                          setWpAutoFailoverDelaySec(
-                            Math.max(5, Math.min(300, Number(e.target.value) || 15)),
-                          )
-                        }
+                        value={transportPort}
+                        onChange={(e) => setTransportPort(e.target.value)}
+                      />
+                    </div>
+                    {wpForm.connectMode !== "forward" ? (
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-reverse-port" className="text-xs">
+                          {t("bridge.wypie.reversePort")}
+                        </Label>
+                        <Input
+                          id="wp-reverse-port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          placeholder={t("bridge.wypie.reversePortAuto")}
+                          className="h-8 text-xs"
+                          value={wpForm.reverseTransportPort}
+                          onChange={(e) => patchWp("reverseTransportPort", e.target.value)}
+                        />
+                      </div>
+                    ) : null}
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-node-ip" className="text-xs">
+                        {t("bridge.wytunnel.nodeTargetIp")}
+                      </Label>
+                      <Input
+                        id="wp-node-ip"
+                        className="h-8 font-mono text-xs"
+                        placeholder={t("bridge.wytunnel.nodeTargetIpPlaceholder")}
+                        value={nodeTargetIp}
+                        onChange={(e) => setNodeTargetIp(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <details
+                open={openWpNon443}
+                className="rounded-md border bg-card px-2.5 py-2"
+              >
+                <summary
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setOpenWpNon443((prev) => !prev);
+                  }}
+                  className="cursor-pointer select-none text-xs font-medium"
+                >
+                  {t("bridge.wypie.section.non443")}
+                </summary>
+                <div className="mt-3 space-y-3">
+                  <div className="space-y-1">
+                    <Label htmlFor="wp-carrier-listener-side" className="text-xs">
+                      {t("bridge.wypie.carrierListenerSide")}
+                    </Label>
+                    <Select
+                      value={wpForm.carrierListenerSide}
+                      onValueChange={(v) =>
+                        patchWp("carrierListenerSide", v as WypieCarrierListenerSide)
+                      }
+                    >
+                      <SelectTrigger id="wp-carrier-listener-side" className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {WYPIE_CARRIER_LISTENER_SIDES.map((side) => (
+                          <SelectItem key={side} value={side}>
+                            {t(`bridge.wypie.carrierListenerSide.${side}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="wp-l35-protos" className="text-xs">
+                      {t("bridge.wypie.l35Protos")}
+                    </Label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[11px] text-muted-foreground">
+                        {t("bridge.wypie.l35QuickChips")}
+                      </span>
+                      {PROVEN_V21_L35_PROTOS.map((proto) => {
+                        const active = activeL35ProtoSet.has(proto);
+                        return (
+                          <button
+                            key={proto}
+                            type="button"
+                            onClick={() =>
+                              patchWp("l35Protos", toggleWypieL35Proto(wpForm.l35Protos, proto))
+                            }
+                            className={cn(
+                              "rounded border px-2 py-0.5 font-mono text-[11px] transition-colors",
+                              active
+                                ? "border-primary bg-primary/10 text-primary"
+                                : "border-border bg-card text-muted-foreground hover:bg-accent",
+                            )}
+                          >
+                            {active ? "✓ " : "+ "}
+                            {proto}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <Input
+                      id="wp-l35-protos"
+                      className="h-8 font-mono text-xs"
+                      placeholder={WYPIE_L35_PROTOS.join(",")}
+                      value={wpForm.l35Protos}
+                      onChange={(e) => patchWp("l35Protos", e.target.value)}
+                    />
+                  </div>
+
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-alt-tls-listen" className="text-xs">
+                        {t("bridge.wypie.altTlsListen")}
+                      </Label>
+                      <Input
+                        id="wp-alt-tls-listen"
+                        className="h-8 font-mono text-xs"
+                        placeholder="0.0.0.0:8443"
+                        value={wpForm.altTlsListen}
+                        onChange={(e) => patchWp("altTlsListen", e.target.value)}
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label htmlFor="wp-failback-probe" className="text-xs">
-                        {t("bridge.wytunnel.autoFailbackProbe")}
+                      <Label htmlFor="wp-alt-tls-remote" className="text-xs">
+                        {t("bridge.wypie.altTlsRemote")}
                       </Label>
                       <Input
-                        id="wp-failback-probe"
-                        type="number"
-                        min={30}
-                        max={3600}
-                        className="h-8 text-xs"
-                        value={wpAutoFailbackProbeSec}
-                        onChange={(e) =>
-                          setWpAutoFailbackProbeSec(
-                            Math.max(30, Math.min(3600, Number(e.target.value) || 120)),
-                          )
-                        }
+                        id="wp-alt-tls-remote"
+                        className="h-8 font-mono text-xs"
+                        placeholder="203.0.113.2:8443"
+                        value={wpForm.altTlsRemote}
+                        onChange={(e) => patchWp("altTlsRemote", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-srtp-bind" className="text-xs">
+                        {t("bridge.wypie.srtpBind")}
+                      </Label>
+                      <Input
+                        id="wp-srtp-bind"
+                        className="h-8 font-mono text-xs"
+                        placeholder="0.0.0.0:5004"
+                        value={wpForm.srtpBind}
+                        onChange={(e) => patchWp("srtpBind", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-srtp-remote" className="text-xs">
+                        {t("bridge.wypie.srtpRemote")}
+                      </Label>
+                      <Input
+                        id="wp-srtp-remote"
+                        className="h-8 font-mono text-xs"
+                        placeholder="203.0.113.2:5004"
+                        value={wpForm.srtpRemote}
+                        onChange={(e) => patchWp("srtpRemote", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-ssh-listen" className="text-xs">
+                        {t("bridge.wypie.sshListen")}
+                      </Label>
+                      <Input
+                        id="wp-ssh-listen"
+                        className="h-8 font-mono text-xs"
+                        placeholder="0.0.0.0:2222"
+                        value={wpForm.sshListen}
+                        onChange={(e) => patchWp("sshListen", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-ssh-remote" className="text-xs">
+                        {t("bridge.wypie.sshRemote")}
+                      </Label>
+                      <Input
+                        id="wp-ssh-remote"
+                        className="h-8 font-mono text-xs"
+                        placeholder="203.0.113.2:2222"
+                        value={wpForm.sshRemote}
+                        onChange={(e) => patchWp("sshRemote", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor="wp-ssh-decoy" className="text-xs">
+                        {t("bridge.wypie.sshDecoy")}
+                      </Label>
+                      <Input
+                        id="wp-ssh-decoy"
+                        className="h-8 font-mono text-xs"
+                        placeholder="127.0.0.1:22"
+                        value={wpForm.sshDecoy}
+                        onChange={(e) => patchWp("sshDecoy", e.target.value)}
                       />
                     </div>
                   </div>
-                  <label className="flex items-start justify-between gap-2 text-xs">
-                    <span className="space-y-0.5">
-                      <span className="block font-medium">{t("bridge.wytunnel.autoFailback")}</span>
-                      <span className="block text-[11px] text-muted-foreground">
-                        {t("bridge.wypie.autoFailbackHint")}
-                      </span>
-                    </span>
-                    <Switch checked={wpAutoFailback} onCheckedChange={setWpAutoFailback} />
-                  </label>
-                </div>
-              ) : null}
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <Label htmlFor="wp-port" className="text-xs">
-                    {t("bridge.wytunnel.transportPort")}
-                  </Label>
-                  <Input
-                    id="wp-port"
-                    type="number"
-                    min={1}
-                    max={65535}
-                    placeholder={t("bridge.portAuto")}
-                    className="h-8 text-xs"
-                    value={transportPort}
-                    onChange={(e) => setTransportPort(e.target.value)}
-                  />
-                </div>
-                {wpConnectMode !== "forward" ? (
-                  <div className="space-y-1">
-                    <Label htmlFor="wp-reverse-port" className="text-xs">
-                      {t("bridge.wypie.reversePort")}
-                    </Label>
-                    <Input
-                      id="wp-reverse-port"
-                      type="number"
-                      min={1}
-                      max={65535}
-                      placeholder={t("bridge.wypie.reversePortAuto")}
-                      className="h-8 text-xs"
-                      value={wpReverseTransportPort}
-                      onChange={(e) => setWpReverseTransportPort(e.target.value)}
-                    />
+                  <div className="grid gap-2 border-t pt-2.5 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-tls-listen" className="text-xs">
+                        {t("bridge.wypie.tlsListen")}
+                      </Label>
+                      <Input
+                        id="wp-tls-listen"
+                        className="h-8 font-mono text-xs"
+                        placeholder="0.0.0.0:443"
+                        value={wpForm.tlsListen}
+                        onChange={(e) => patchWp("tlsListen", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-tls-remote" className="text-xs">
+                        {t("bridge.wypie.tlsRemote")}
+                      </Label>
+                      <Input
+                        id="wp-tls-remote"
+                        className="h-8 font-mono text-xs"
+                        placeholder="203.0.113.2:443"
+                        value={wpForm.tlsRemote}
+                        onChange={(e) => patchWp("tlsRemote", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-tls-decoy" className="text-xs">
+                        {t("bridge.wypie.tlsDecoy")}
+                      </Label>
+                      <Input
+                        id="wp-tls-decoy"
+                        className="h-8 font-mono text-xs"
+                        placeholder="127.0.0.1:8443"
+                        value={wpForm.tlsDecoy}
+                        onChange={(e) => patchWp("tlsDecoy", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-tls-sni" className="text-xs">
+                        {t("bridge.wypie.tlsSni")}
+                      </Label>
+                      <Input
+                        id="wp-tls-sni"
+                        className="h-8 font-mono text-xs"
+                        placeholder="cdn.example.com"
+                        value={wpForm.tlsSni}
+                        onChange={(e) => patchWp("tlsSni", e.target.value)}
+                      />
+                    </div>
+                    <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs">
+                      <span>{t("bridge.wypie.tlsPqClientHello")}</span>
+                      <Switch
+                        checked={wpForm.tlsPqClientHello}
+                        onCheckedChange={(v) => patchWp("tlsPqClientHello", v)}
+                      />
+                    </label>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-tls-quantum" className="text-xs">
+                        {t("bridge.wypie.tlsStreamQuantumBytes")}
+                      </Label>
+                      <Input
+                        id="wp-tls-quantum"
+                        type="number"
+                        min={0}
+                        max={134217728}
+                        className="h-8 font-mono text-xs"
+                        placeholder="0"
+                        value={wpForm.tlsStreamQuantumBytes}
+                        onChange={(e) => patchWp("tlsStreamQuantumBytes", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-quic-bind" className="text-xs">
+                        {t("bridge.wypie.quicBind")}
+                      </Label>
+                      <Input
+                        id="wp-quic-bind"
+                        className="h-8 font-mono text-xs"
+                        placeholder="0.0.0.0:443"
+                        value={wpForm.quicBind}
+                        onChange={(e) => patchWp("quicBind", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-quic-remote" className="text-xs">
+                        {t("bridge.wypie.quicRemote")}
+                      </Label>
+                      <Input
+                        id="wp-quic-remote"
+                        className="h-8 font-mono text-xs"
+                        placeholder="203.0.113.2:443"
+                        value={wpForm.quicRemote}
+                        onChange={(e) => patchWp("quicRemote", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor="wp-quic-decoy" className="text-xs">
+                        {t("bridge.wypie.quicDecoy")}
+                      </Label>
+                      <Input
+                        id="wp-quic-decoy"
+                        className="h-8 font-mono text-xs"
+                        placeholder="127.0.0.1:8443"
+                        value={wpForm.quicDecoy}
+                        onChange={(e) => patchWp("quicDecoy", e.target.value)}
+                      />
+                    </div>
                   </div>
-                ) : null}
-                <div className="space-y-1">
-                  <Label htmlFor="wp-node-ip" className="text-xs">
-                    {t("bridge.wytunnel.nodeTargetIp")}
-                  </Label>
-                  <Input
-                    id="wp-node-ip"
-                    className="h-8 font-mono text-xs"
-                    placeholder={t("bridge.wytunnel.nodeTargetIpPlaceholder")}
-                    value={nodeTargetIp}
-                    onChange={(e) => setNodeTargetIp(e.target.value)}
-                  />
                 </div>
-              </div>
+              </details>
+
+              <details
+                open={openWpOverlay}
+                className="rounded-md border bg-card px-2.5 py-2"
+              >
+                <summary
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setOpenWpOverlay((prev) => !prev);
+                  }}
+                  className="cursor-pointer select-none text-xs font-medium"
+                >
+                  {t("bridge.wypie.section.overlay")}
+                </summary>
+                <div className="mt-3 space-y-3">
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-medium text-muted-foreground">
+                      {t("bridge.wypie.cdnWsHeading")}
+                    </p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-cdn-ws-listen" className="text-xs">
+                          {t("bridge.wypie.cdnWsListen")}
+                        </Label>
+                        <Input
+                          id="wp-cdn-ws-listen"
+                          className="h-8 font-mono text-xs"
+                          placeholder="0.0.0.0:8080"
+                          value={wpForm.cdnWsListen}
+                          onChange={(e) => patchWp("cdnWsListen", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-cdn-ws-remote" className="text-xs">
+                          {t("bridge.wypie.cdnWsRemote")}
+                        </Label>
+                        <Input
+                          id="wp-cdn-ws-remote"
+                          className="h-8 font-mono text-xs"
+                          placeholder="203.0.113.2:8080"
+                          value={wpForm.cdnWsRemote}
+                          onChange={(e) => patchWp("cdnWsRemote", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-cdn-ws-host" className="text-xs">
+                          {t("bridge.wypie.cdnWsHost")}
+                        </Label>
+                        <Input
+                          id="wp-cdn-ws-host"
+                          className="h-8 font-mono text-xs"
+                          placeholder="edge.example.com"
+                          value={wpForm.cdnWsHost}
+                          onChange={(e) => patchWp("cdnWsHost", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-cdn-ws-path" className="text-xs">
+                          {t("bridge.wypie.cdnWsPath")}
+                        </Label>
+                        <Input
+                          id="wp-cdn-ws-path"
+                          className="h-8 font-mono text-xs"
+                          placeholder="/ws"
+                          value={wpForm.cdnWsPath}
+                          onChange={(e) => patchWp("cdnWsPath", e.target.value)}
+                        />
+                      </div>
+                      <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs sm:col-span-2">
+                        <span>{t("bridge.wypie.cdnWsTls")}</span>
+                        <Switch
+                          checked={wpForm.cdnWsTls}
+                          onCheckedChange={(v) => patchWp("cdnWsTls", v)}
+                        />
+                      </label>
+                      <div className="space-y-1 sm:col-span-2">
+                        <Label htmlFor="wp-cdn-ws-spki" className="text-xs">
+                          {t("bridge.wypie.cdnWsSpkiPin")}
+                        </Label>
+                        <Input
+                          id="wp-cdn-ws-spki"
+                          className="h-8 font-mono text-xs"
+                          placeholder="64-hex or base64 SHA-256"
+                          value={wpForm.cdnWsSpkiPin}
+                          onChange={(e) => patchWp("cdnWsSpkiPin", e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 border-t pt-2.5">
+                    <p className="text-[11px] font-medium text-muted-foreground">
+                      {t("bridge.wypie.turnHeading")}
+                    </p>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-turn-bind" className="text-xs">
+                          {t("bridge.wypie.turnBind")}
+                        </Label>
+                        <Input
+                          id="wp-turn-bind"
+                          className="h-8 font-mono text-xs"
+                          placeholder="0.0.0.0:3478"
+                          value={wpForm.turnBind}
+                          onChange={(e) => patchWp("turnBind", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-turn-relay" className="text-xs">
+                          {t("bridge.wypie.turnRelay")}
+                        </Label>
+                        <Input
+                          id="wp-turn-relay"
+                          className="h-8 font-mono text-xs"
+                          placeholder="203.0.113.2:3478"
+                          value={wpForm.turnRelay}
+                          onChange={(e) => patchWp("turnRelay", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-turn-channel" className="text-xs">
+                          {t("bridge.wypie.turnChannel")}
+                        </Label>
+                        <Input
+                          id="wp-turn-channel"
+                          type="number"
+                          min={16384}
+                          max={32767}
+                          className="h-8 font-mono text-xs"
+                          value={wpForm.turnChannel}
+                          onChange={(e) => patchWp("turnChannel", e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 border-t pt-2.5">
+                    <p className="text-[11px] font-medium text-muted-foreground">
+                      {t("bridge.wypie.ipv6AnyipHeading")}
+                    </p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-bridge-anyip-prefix" className="text-xs">
+                          {t("bridge.wypie.bridgeIpv6AnyipPrefix")}
+                        </Label>
+                        <Input
+                          id="wp-bridge-anyip-prefix"
+                          className="h-8 font-mono text-xs"
+                          placeholder="2001:db8:1::/64"
+                          value={wpForm.bridgeIpv6AnyipPrefix}
+                          onChange={(e) => patchWp("bridgeIpv6AnyipPrefix", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-node-anyip-prefix" className="text-xs">
+                          {t("bridge.wypie.nodeIpv6AnyipPrefix")}
+                        </Label>
+                        <Input
+                          id="wp-node-anyip-prefix"
+                          className="h-8 font-mono text-xs"
+                          placeholder="2001:db8:2::/64"
+                          value={wpForm.nodeIpv6AnyipPrefix}
+                          onChange={(e) => patchWp("nodeIpv6AnyipPrefix", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-bridge-anyip-addr" className="text-xs">
+                          {t("bridge.wypie.bridgeIpv6AnyipAddr")}
+                        </Label>
+                        <Input
+                          id="wp-bridge-anyip-addr"
+                          className="h-8 font-mono text-xs"
+                          placeholder="2001:db8:1::1"
+                          value={wpForm.bridgeIpv6AnyipAddr}
+                          onChange={(e) => patchWp("bridgeIpv6AnyipAddr", e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="wp-node-anyip-addr" className="text-xs">
+                          {t("bridge.wypie.nodeIpv6AnyipAddr")}
+                        </Label>
+                        <Input
+                          id="wp-node-anyip-addr"
+                          className="h-8 font-mono text-xs"
+                          placeholder="2001:db8:2::1"
+                          value={wpForm.nodeIpv6AnyipAddr}
+                          onChange={(e) => patchWp("nodeIpv6AnyipAddr", e.target.value)}
+                        />
+                      </div>
+                      <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs sm:col-span-2">
+                        <span>{t("bridge.wypie.ipv6AnyipZeroHeader")}</span>
+                        <Switch
+                          checked={wpForm.ipv6AnyipZeroHeader}
+                          onCheckedChange={(v) => patchWp("ipv6AnyipZeroHeader", v)}
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs sm:col-span-2">
+                        <span>{t("bridge.wypie.chiralBipartiteAf")}</span>
+                        <Switch
+                          checked={wpForm.chiralBipartiteAf}
+                          onCheckedChange={(v) => patchWp("chiralBipartiteAf", v)}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <details
+                open={openWpStealth}
+                className="rounded-md border bg-card px-2.5 py-2"
+              >
+                <summary
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setOpenWpStealth((prev) => !prev);
+                  }}
+                  className="cursor-pointer select-none text-xs font-medium"
+                >
+                  {t("bridge.wypie.section.stealth")}
+                </summary>
+                <div className="mt-3 space-y-3">
+                  <label className="flex items-center justify-between gap-2 rounded-md border bg-well/60 px-2.5 py-2 text-xs">
+                    <span>{t("bridge.wypie.pqHybrid")}</span>
+                    <Switch
+                      checked={wpForm.pqHybrid}
+                      onCheckedChange={(v) => patchWp("pqHybrid", v)}
+                    />
+                  </label>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-mirage-mode" className="text-xs">
+                        {t("bridge.wypie.mirageMode")}
+                      </Label>
+                      <Select
+                        value={wpForm.mirageMode}
+                        onValueChange={(v) => patchWp("mirageMode", v as WypieMirageMode)}
+                      >
+                        <SelectTrigger id="wp-mirage-mode" className="h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {WYPIE_MIRAGE_MODES.map((mode) => (
+                            <SelectItem key={mode} value={mode}>
+                              {t(`bridge.wypie.mirageMode.${mode}`)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-morph-profile" className="text-xs">
+                        {t("bridge.wypie.morphProfile")}
+                      </Label>
+                      <Select
+                        value={wpForm.morphProfile}
+                        onValueChange={(v) => patchWp("morphProfile", v as WypieMorphProfile)}
+                      >
+                        <SelectTrigger id="wp-morph-profile" className="h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {WYPIE_MORPH_PROFILES.map((profile) => (
+                            <SelectItem key={profile} value={profile}>
+                              {t(`bridge.wypie.morphProfile.${profile}`)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-parasite-profile" className="text-xs">
+                        {t("bridge.wypie.parasiteProfile")}
+                      </Label>
+                      <Select
+                        value={wpForm.parasiteProfile}
+                        onValueChange={(v) =>
+                          patchWp("parasiteProfile", v as WypieParasiteProfile)
+                        }
+                      >
+                        <SelectTrigger id="wp-parasite-profile" className="h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {WYPIE_PARASITE_PROFILES.map((profile) => (
+                            <SelectItem key={profile} value={profile}>
+                              {t(`bridge.wypie.parasiteProfile.${profile}`)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="wp-adapt-probe" className="text-xs">
+                        {t("bridge.wypie.adaptProbeSecs")}
+                      </Label>
+                      <Input
+                        id="wp-adapt-probe"
+                        type="number"
+                        min={5}
+                        max={3600}
+                        className="h-8 text-xs"
+                        value={wpForm.adaptProbeSecs}
+                        onChange={(e) => patchWp("adaptProbeSecs", e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </details>
             </div>
           ) : null}
 

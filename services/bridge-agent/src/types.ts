@@ -18,6 +18,8 @@ export const WYPIE_CAPABILITY = "wypie.v1";
 export const WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 /** Reported when bridge-agent + host scripts support WyPie v1.4+ Synapse/L3.5/:443 transports. */
 export const WYPIE_V14_CAPABILITY = "wypie.synapse.v1";
+/** Reported when bridge-agent + host scripts support WyPie v2.1+ non-443/AnyIP/PQ/morph transports. */
+export const WYPIE_V21_CAPABILITY = "wypie.v21.v1";
 
 /** Fixed enum: the panel keys behavior off these, never off the message text. */
 export const ERROR_CODES = [
@@ -163,6 +165,16 @@ export type WypieTelemetry = {
   lastSwitchReason?: string | null;
   antiFlapCooldownMs?: number | null;
   zeroHeaderFallbackActive?: boolean | null;
+  activeMorphProfile?: string | null;
+  effectiveInnerMtu?: number | null;
+  uplinkPlane?: string | null;
+  downlinkPlane?: string | null;
+  spoofedSrcDrops?: number | null;
+  decoySplicesTotal?: number | null;
+  quicRxFrames?: number | null;
+  tlsRxFrames?: number | null;
+  wsRxFrames?: number | null;
+  turnRxFrames?: number | null;
 };
 
 export type WypieInstanceStatus = {

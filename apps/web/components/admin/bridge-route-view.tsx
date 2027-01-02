@@ -1,5 +1,12 @@
 import {
   normalizeWytunnelTransportConfig,
+  wypieAltTlsCarrierEnabled,
+  wypieCdnWsCarrierEnabled,
+  wypieQuicCarrierEnabled,
+  wypieSrtpCarrierEnabled,
+  wypieSshCarrierEnabled,
+  wypieTlsCarrierEnabled,
+  wypieTurnCarrierEnabled,
   type BridgeRouteVerification,
   type NodeBridgeRoute,
 } from "@amnezia/contracts";
@@ -88,11 +95,17 @@ export function BridgeRouteFacts({
             <dd className="font-mono">
               {(() => {
                 const cfg = route.wypieConfig;
+                const hasAnyIp = Boolean(
+                  cfg?.bridgeIpv6AnyipPrefix ||
+                    cfg?.nodeIpv6AnyipPrefix ||
+                    cfg?.bridgeIpv6AnyipAddr ||
+                    cfg?.nodeIpv6AnyipAddr,
+                );
                 const carriers = [
                   "UDP",
                   cfg?.enableEsp ? "ESP" : null,
                   cfg?.enableTcp2
-                    ? `TCP2 ${cfg.tcp2PortStart ?? 41100}-${cfg.tcp2PortEnd ?? 41131}`
+                    ? `TCP2${cfg.tcp2Mode && cfg.tcp2Mode !== "stateful" ? `(${cfg.tcp2Mode})` : ""} ${cfg.tcp2PortStart ?? 41100}-${cfg.tcp2PortEnd ?? 41131}`
                     : null,
                   cfg?.enableSynapse ? "Synapse" : null,
                   cfg?.l35Protos && cfg.l35Protos.length > 0
@@ -100,8 +113,18 @@ export function BridgeRouteFacts({
                     : null,
                   cfg?.enableIcmpReply ? "ICMP" : null,
                   cfg?.enableStunMorph ? "STUN" : null,
-                  cfg?.tlsListen || cfg?.tlsRemote ? "TLS" : null,
-                  cfg?.quicBind || cfg?.quicRemote ? "QUIC" : null,
+                  cfg && wypieTlsCarrierEnabled(cfg) ? "TLS" : null,
+                  cfg && wypieAltTlsCarrierEnabled(cfg) ? "AltTLS" : null,
+                  cfg && wypieQuicCarrierEnabled(cfg) ? "QUIC" : null,
+                  cfg && wypieSrtpCarrierEnabled(cfg) ? "SRTP" : null,
+                  cfg && wypieSshCarrierEnabled(cfg) ? "SSH" : null,
+                  cfg && wypieCdnWsCarrierEnabled(cfg) ? "WSS" : null,
+                  cfg && wypieTurnCarrierEnabled(cfg) ? "TURN" : null,
+                  cfg?.pqHybrid || cfg?.tlsPqClientHello ? "PQ" : null,
+                  hasAnyIp ? "AnyIP" : null,
+                  cfg?.mirageMode && cfg.mirageMode !== "off"
+                    ? `Mirage(${cfg.mirageMode})`
+                    : null,
                 ]
                   .filter(Boolean)
                   .join("+");
@@ -110,7 +133,11 @@ export function BridgeRouteFacts({
                   cfg?.connectMode && cfg.connectMode !== "forward"
                     ? ` · ${cfg.connectMode}${cfg.reverseTransportPort ? ` :${cfg.reverseTransportPort}` : ""}`
                     : "";
-                return `WyPie :${route.transportPort ?? "auto"}${modeTag} · ${carriers} · ${slots}`;
+                const listenerTag =
+                  cfg?.carrierListenerSide && cfg.carrierListenerSide !== "auto"
+                    ? ` · listener=${cfg.carrierListenerSide}`
+                    : "";
+                return `WyPie :${route.transportPort ?? "auto"}${modeTag}${listenerTag} · ${carriers} · ${slots}`;
               })()}
             </dd>
             {route.telemetry ? (
@@ -132,6 +159,33 @@ export function BridgeRouteFacts({
                         : route.telemetry.activeDirection === "reverse"
                           ? t("bridge.wypie.direction.reverse")
                           : t("bridge.wypie.direction.none")}
+                    </span>
+                  ) : null}
+                  {(() => {
+                    const up = route.telemetry.activeUplinkCarrier ?? null;
+                    const down = route.telemetry.activeDownlinkCarrier ?? null;
+                    const showCarriers =
+                      (up != null || down != null) &&
+                      (up !== down ||
+                        (up != null && up !== "direct_udp") ||
+                        (down != null && down !== "direct_udp"));
+                    if (!showCarriers) return null;
+                    const summary =
+                      up && down && up === down ? up : `${up ?? "-"}→/${down ?? "-"}←`;
+                    return (
+                      <span>
+                        {t("bridge.wypie.activeCarriers")}: {summary}
+                      </span>
+                    );
+                  })()}
+                  {route.telemetry.activeMorphProfile ? (
+                    <span>
+                      {t("bridge.wypie.activeMorphProfile")}: {route.telemetry.activeMorphProfile}
+                    </span>
+                  ) : null}
+                  {route.telemetry.effectiveInnerMtu != null ? (
+                    <span>
+                      {t("bridge.wypie.effectiveInnerMtu")}: {route.telemetry.effectiveInnerMtu}
                     </span>
                   ) : null}
                   {route.telemetry.activeEpoch !== undefined ? (
@@ -184,6 +238,22 @@ export function BridgeRouteFacts({
                     <span>
                       {t("bridge.wypie.quarantineTransitions")}:{" "}
                       {route.telemetry.quarantineTransitionsTotal}
+                    </span>
+                  ) : null}
+                  {route.telemetry.spoofedSrcDrops != null &&
+                  route.telemetry.spoofedSrcDrops > 0 ? (
+                    <span className="text-warning">
+                      {t("bridge.wypie.spoofedSrcDrops")}: {route.telemetry.spoofedSrcDrops}
+                    </span>
+                  ) : null}
+                  {route.telemetry.wsRxFrames != null && route.telemetry.wsRxFrames > 0 ? (
+                    <span>
+                      {t("bridge.wypie.wsRxFrames")}: {route.telemetry.wsRxFrames}
+                    </span>
+                  ) : null}
+                  {route.telemetry.turnRxFrames != null && route.telemetry.turnRxFrames > 0 ? (
+                    <span>
+                      {t("bridge.wypie.turnRxFrames")}: {route.telemetry.turnRxFrames}
                     </span>
                   ) : null}
                   {route.telemetry.failoversTotal !== undefined &&

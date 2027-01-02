@@ -3,13 +3,23 @@ import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_WYPIE_TRANSPORT_CONFIG,
   DEFAULT_WYTUNNEL_TRANSPORT_CONFIG,
   type Bridge,
   type NodeBridgeRoute,
+  type UpdateBridgeRouteTransportRequest,
 } from "@amnezia/contracts";
 import { messages, type Lang } from "@/lib/i18n/messages";
 import { formatDateTime } from "@/lib/format";
 import { BridgeCardView, BridgeDetailDialog } from "./bridges-tab";
+import {
+  BridgeRouteTransportStrip,
+  getWypieSectionDefaults,
+  submitWypieTransportUpdate,
+  toggleWypieL35Proto,
+  validateAndBuildWypieConfig,
+  wypieFormStateFromConfig,
+} from "./bridge-transport-dialog";
 import { OverviewBridgesBlock } from "./overview-bridges";
 import { BridgeRouteFacts } from "./bridge-route-view";
 import { agentUpdateTone } from "@/lib/bridge-ui";
@@ -742,6 +752,7 @@ describe("OverviewBridgesBlock", () => {
           transport: "wypie",
           transportPort: 15104,
           wypieConfig: {
+            ...DEFAULT_WYPIE_TRANSPORT_CONFIG,
             enableEsp: true,
             enableTcp2: false,
             tcp2PortStart: 41100,
@@ -790,5 +801,344 @@ describe("OverviewBridgesBlock", () => {
     expect(html).toContain("C4/W16");
     expect(html).toContain("ESP");
     expect(html).toContain("Online");
+  });
+});
+
+describe("WyPie v2.1 badges, telemetry, validation, and submission", () => {
+  const spkiPin = "a".repeat(64);
+  const fullV21Config = {
+    ...DEFAULT_WYPIE_TRANSPORT_CONFIG,
+    enableEsp: true,
+    enableTcp2: true,
+    tcp2Mode: "phantom" as const,
+    enableSynapse: true,
+    l35Protos: ["ipcomp", "rohc", "wesp"] as const satisfies readonly ("ipcomp" | "rohc" | "wesp")[],
+    carrierListenerSide: "node" as const,
+    altTlsListen: "0.0.0.0:8443",
+    altTlsRemote: "203.0.113.2:8443",
+    srtpBind: "0.0.0.0:5004",
+    srtpRemote: "203.0.113.2:5004",
+    sshListen: "0.0.0.0:2222",
+    sshRemote: "203.0.113.2:2222",
+    sshDecoy: "127.0.0.1:22",
+    tlsPqClientHello: true,
+    tlsStreamQuantumBytes: 131_072,
+    cdnWsListen: "0.0.0.0:8080",
+    cdnWsRemote: "203.0.113.2:8080",
+    cdnWsHost: "edge.example.com",
+    cdnWsPath: "/ws",
+    cdnWsTls: true,
+    cdnWsSpkiPin: spkiPin,
+    turnBind: "0.0.0.0:3478",
+    turnRelay: "203.0.113.2:3478",
+    turnChannel: 20_000,
+    bridgeIpv6AnyipPrefix: "2001:db8:1::/64",
+    nodeIpv6AnyipPrefix: "2001:db8:2::/64",
+    bridgeIpv6AnyipAddr: "2001:db8:1::1",
+    nodeIpv6AnyipAddr: "2001:db8:2::1",
+    ipv6AnyipZeroHeader: true,
+    chiralBipartiteAf: true,
+    pqHybrid: true,
+    adaptProbeSecs: 45,
+    mirageMode: "citadel" as const,
+    morphProfile: "quic" as const,
+    parasiteProfile: "webrtc-720p" as const,
+  };
+
+  it("renders all v2.1 carrier badges and telemetry fields on BridgeRouteTransportStrip and BridgeRouteFacts", () => {
+    const stripHtml = renderToStaticMarkup(
+      <BridgeRouteTransportStrip
+        transport="wypie"
+        transportPort={15104}
+        wypieConfig={{ ...fullV21Config, l35Protos: [...fullV21Config.l35Protos] }}
+        telemetry={{
+          version: "2.1.0",
+          citadelAlive: 4,
+          workhorseAlive: 16,
+          weatherMode: "Calm",
+          activeEpoch: 5,
+          activeUplinkCarrier: "alt_tls",
+          activeDownlinkCarrier: "cdn_ws",
+          activeMorphProfile: "quic",
+          effectiveInnerMtu: 1320,
+          spoofedSrcDrops: 4,
+          wsRxFrames: 120,
+          turnRxFrames: 18,
+        }}
+        t={tFor("en")}
+      />,
+    );
+    for (const badge of ["AltTLS", "SRTP", "SSH", "WSS", "TURN", "PQ", "AnyIP", "Mirage"]) {
+      expect(stripHtml).toContain(`>${badge}<`);
+    }
+    expect(stripHtml).toContain("alt_tls→/cdn_ws←");
+    expect(stripHtml).toContain("morph quic");
+    expect(stripHtml).toContain("MTU 1320");
+    expect(stripHtml).toContain("spoof 4");
+    expect(stripHtml).toContain("ws 120");
+    expect(stripHtml).toContain("turn 18");
+
+    const quietUdpStrip = renderToStaticMarkup(
+      <BridgeRouteTransportStrip
+        transport="wypie"
+        transportPort={15104}
+        wypieConfig={DEFAULT_WYPIE_TRANSPORT_CONFIG}
+        telemetry={{
+          version: "2.1.0",
+          activeUplinkCarrier: "direct_udp",
+          activeDownlinkCarrier: "direct_udp",
+          spoofedSrcDrops: 0,
+          wsRxFrames: 0,
+          turnRxFrames: 0,
+        }}
+        t={tFor("en")}
+      />,
+    );
+    expect(quietUdpStrip).not.toContain("direct_udp");
+    expect(quietUdpStrip).not.toContain("AltTLS");
+    expect(quietUdpStrip).not.toContain("spoof");
+    expect(quietUdpStrip).not.toContain("ws ");
+    expect(quietUdpStrip).not.toContain("turn ");
+
+    const v21Route: NodeBridgeRoute = {
+      id: "00000000-0000-4000-8000-000000000009",
+      nodeId: NODE,
+      bridgeId: bridge.id,
+      publicUdpPort: 41009,
+      state: "active",
+      transport: "wypie",
+      transportPort: 15109,
+      wypieConfig: { ...fullV21Config, l35Protos: [...fullV21Config.l35Protos] },
+      telemetry: {
+        version: "2.1.0",
+        citadelAlive: 4,
+        workhorseAlive: 16,
+        activeUplinkCarrier: "direct_udp",
+        activeDownlinkCarrier: "alt_tls",
+        activeMorphProfile: "dns-edns0",
+        effectiveInnerMtu: 1280,
+        spoofedSrcDrops: 7,
+        wsRxFrames: 55,
+        turnRxFrames: 9,
+      },
+      frpProxyName: "awg-route-wp",
+      observedOnline: true,
+      observedRegistrationMarker: "wp-v21",
+      observedAt: "2026-11-13T11:59:55.000Z",
+      verificationMethod: null,
+      verifiedRegistrationMarker: null,
+      verifiedAt: null,
+      verificationResult: null,
+      verificationError: null,
+      activatedAt: "2026-11-13T12:00:00.000Z",
+      retiringSince: null,
+      createdAt: "2026-11-13T11:59:00.000Z",
+      bridgeName: "Amsterdam bridge",
+      bridgePublicIpv4: "198.51.100.10",
+      bridgeControlTcpPort: 7000,
+      bridgeManagementStatus: "ok",
+      bridgeLastObservedAt: "2026-11-13T11:59:55.000Z",
+      registration: { status: "online", marker: "wp-v21", observedAt: "2026-11-13T11:59:55.000Z" },
+      verification: { kind: "awg_path", status: "ok", checkedAt: "2026-11-13T12:00:00.000Z" },
+    };
+    const factsHtml = renderToStaticMarkup(
+      <BridgeRouteFacts route={v21Route} t={tFor("en")} lang="en" />,
+    );
+    expect(factsHtml).toContain("listener=node");
+    expect(factsHtml).toContain("TCP2(phantom)");
+    expect(factsHtml).toContain("Active carriers: direct_udp→/alt_tls←");
+    expect(factsHtml).toContain("Morph: dns-edns0");
+    expect(factsHtml).toContain("Inner MTU: 1280");
+    expect(factsHtml).toContain("Spoofed src drops: 7");
+    expect(factsHtml).toContain("WS RX frames: 55");
+    expect(factsHtml).toContain("TURN RX frames: 9");
+  });
+
+  it("auto-expands collapsible sections only when non-default and toggles proven v2.1 L3.5 chips", () => {
+    expect(getWypieSectionDefaults(DEFAULT_WYPIE_TRANSPORT_CONFIG)).toEqual({
+      non443: false,
+      overlay: false,
+      stealth: false,
+    });
+    expect(
+      getWypieSectionDefaults({
+        ...DEFAULT_WYPIE_TRANSPORT_CONFIG,
+        carrierListenerSide: "node",
+      }),
+    ).toEqual({ non443: true, overlay: false, stealth: false });
+    expect(
+      getWypieSectionDefaults({
+        ...DEFAULT_WYPIE_TRANSPORT_CONFIG,
+        chiralBipartiteAf: true,
+      }),
+    ).toEqual({ non443: false, overlay: true, stealth: false });
+    expect(
+      getWypieSectionDefaults({
+        ...DEFAULT_WYPIE_TRANSPORT_CONFIG,
+        pqHybrid: true,
+      }),
+    ).toEqual({ non443: false, overlay: false, stealth: true });
+
+    let csv = toggleWypieL35Proto("esp,gre", "ipcomp");
+    expect(csv).toBe("esp,gre,ipcomp");
+    csv = toggleWypieL35Proto(csv, "rohc");
+    expect(csv).toBe("esp,gre,ipcomp,rohc");
+    csv = toggleWypieL35Proto(csv, "ipcomp");
+    expect(csv).toBe("esp,gre,rohc");
+  });
+
+  it("submits v2.1 options including carrierListenerSide='node' and preserves defaults cleanly without cdnWsInsecure", async () => {
+    const calls: Array<{ path: string; body: UpdateBridgeRouteTransportRequest }> = [];
+    const mockRequest = <T,>(path: string, init?: RequestInit): Promise<T> => {
+      calls.push({
+        path,
+        body: JSON.parse(
+          typeof init?.body === "string" ? init.body : "{}",
+        ) as UpdateBridgeRouteTransportRequest,
+      });
+      return Promise.resolve({} as T);
+    };
+
+    const form = wypieFormStateFromConfig({
+      ...fullV21Config,
+      l35Protos: [...fullV21Config.l35Protos],
+    });
+    const res = await submitWypieTransportUpdate(
+      mockRequest,
+      "route-v21",
+      15104,
+      form,
+      "",
+      tFor("en"),
+    );
+    expect(res.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.path).toBe("/api/admin/vpn-bridge-routes/route-v21/transport");
+    const sent = calls[0]?.body.wypieConfig;
+    expect(sent).toBeDefined();
+    expect(sent?.carrierListenerSide).toBe("node");
+    expect(sent?.tcp2Mode).toBe("phantom");
+    expect(sent?.altTlsListen).toBe("0.0.0.0:8443");
+    expect(sent?.srtpRemote).toBe("203.0.113.2:5004");
+    expect(sent?.sshDecoy).toBe("127.0.0.1:22");
+    expect(sent?.cdnWsTls).toBe(true);
+    expect(sent?.cdnWsSpkiPin).toBe(spkiPin);
+    expect(sent?.turnChannel).toBe(20_000);
+    expect(sent?.ipv6AnyipZeroHeader).toBe(true);
+    expect(sent?.chiralBipartiteAf).toBe(true);
+    expect(sent?.pqHybrid).toBe(true);
+    expect(sent?.tlsPqClientHello).toBe(true);
+    expect(sent?.tlsStreamQuantumBytes).toBe(131_072);
+    expect(sent?.adaptProbeSecs).toBe(45);
+    expect(sent?.mirageMode).toBe("citadel");
+    expect(sent?.morphProfile).toBe("quic");
+    expect(sent?.parasiteProfile).toBe("webrtc-720p");
+    expect("cdnWsInsecure" in (sent ?? {})).toBe(false);
+
+    // Untouched defaults round-trip cleanly.
+    const defaultRes = await submitWypieTransportUpdate(
+      mockRequest,
+      "route-default",
+      null,
+      wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      "",
+      tFor("en"),
+    );
+    expect(defaultRes.ok).toBe(true);
+    expect(calls[1]?.body.wypieConfig).toMatchObject({
+      carrierListenerSide: "auto",
+      tcp2Mode: "stateful",
+      cdnWsTls: false,
+      cdnWsSpkiPin: null,
+      turnChannel: 16_385,
+      ipv6AnyipZeroHeader: false,
+      tlsStreamQuantumBytes: 0,
+      adaptProbeSecs: 30,
+      mirageMode: "off",
+      morphProfile: "auto",
+      parasiteProfile: "off",
+    });
+  });
+
+  it("enforces v2.1 client-side validation rules (cdnWsTls <-> cdnWsSpkiPin, AnyIP zero-header, numeric bounds)", async () => {
+    const t = tFor("en");
+    let requestCalled = false;
+    const mockRequest = <T,>(): Promise<T> => {
+      requestCalled = true;
+      return Promise.resolve({} as T);
+    };
+
+    const tlsWithoutPin = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      enableSynapse: true,
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsRemote: "203.0.113.2:8080",
+      cdnWsTls: true,
+      cdnWsSpkiPin: "",
+    };
+    const r1 = await submitWypieTransportUpdate(mockRequest, "r1", null, tlsWithoutPin, "", t);
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) expect(r1.error).toContain("SPKI pin");
+    expect(requestCalled).toBe(false);
+
+    const pinWithoutTls = {
+      ...tlsWithoutPin,
+      cdnWsTls: false,
+      cdnWsSpkiPin: spkiPin,
+    };
+    const r2 = validateAndBuildWypieConfig(pinWithoutTls, "", t);
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) expect(r2.error).toContain("TLS");
+
+    const zeroHeaderMissingPrefix = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      bridgeIpv6AnyipPrefix: "2001:db8:1::/64",
+      nodeIpv6AnyipPrefix: "",
+      ipv6AnyipZeroHeader: true,
+    };
+    const r3 = validateAndBuildWypieConfig(zeroHeaderMissingPrefix, "", t);
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) expect(r3.error).toContain("both bridge and node");
+
+    const badTurnChannel = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      turnChannel: "16383",
+    };
+    const r4 = validateAndBuildWypieConfig(badTurnChannel, "", t);
+    expect(r4.ok).toBe(false);
+    if (!r4.ok) expect(r4.error).toContain("16384");
+
+    const badQuantum = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      tlsStreamQuantumBytes: "1024",
+    };
+    const r5 = validateAndBuildWypieConfig(badQuantum, "", t);
+    expect(r5.ok).toBe(false);
+    if (!r5.ok) expect(r5.error).toContain("65536");
+
+    const badAdaptProbe = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      adaptProbeSecs: "4",
+    };
+    const r6 = validateAndBuildWypieConfig(badAdaptProbe, "", t);
+    expect(r6.ok).toBe(false);
+    if (!r6.ok) expect(r6.error).toContain("5 and 3600");
+  });
+
+  it("keeps EN and RU i18n keys 100% balanced and never exposes cdnWsInsecure", () => {
+    const enKeys = Object.keys(messages.en).sort();
+    const ruKeys = Object.keys(messages.ru).sort();
+    expect(enKeys).toEqual(ruKeys);
+
+    const dialogSrc = readFileSync(
+      fileURLToPath(new URL("./bridge-transport-dialog.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(dialogSrc).not.toContain("cdnWsInsecure");
+    const messagesSrc = readFileSync(
+      fileURLToPath(new URL("../../lib/i18n/messages.ts", import.meta.url)),
+      "utf8",
+    );
+    expect(messagesSrc).not.toContain("cdnWsInsecure");
   });
 });

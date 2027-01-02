@@ -104,6 +104,16 @@ type RouteTelemetryView = {
   halfOpenHandshakes?: number | null;
   tlsStreamRotations?: number | null;
   quarantineTransitionsTotal?: number | null;
+  activeMorphProfile?: string | null;
+  effectiveInnerMtu?: number | null;
+  uplinkPlane?: string | null;
+  downlinkPlane?: string | null;
+  spoofedSrcDrops?: number | null;
+  decoySplicesTotal?: number | null;
+  quicRxFrames?: number | null;
+  tlsRxFrames?: number | null;
+  wsRxFrames?: number | null;
+  turnRxFrames?: number | null;
   fecRecovered?: number;
   fecLostGroups?: number;
   keepaliveResets?: number;
@@ -614,7 +624,7 @@ const BRIDGE_ERROR_HINTS: Record<string, string> = {
   WYTUNNEL_VERSION_UNSUPPORTED:
     "The resolved WyTunnel release does not meet the required minimum version (v0.3.0+ for reverse/auto, v0.4.0+ for ESP/L2TPv3/asymmetric transports).",
   WYPIE_VERSION_UNSUPPORTED:
-    "The resolved WyPie release does not meet the required minimum version (v1.3.0+ for reverse/auto bidirectional mode).",
+    "The resolved WyPie release does not meet the required minimum version (v1.3.0+ for reverse/auto, v1.4.0+ for Synapse/L3.5/:443, v2.1.0+ for non-443/AnyIP/PQ/morph transports).",
   BRIDGE_REVERSE_PORT_CONFLICT:
     "That reverse transport port is reserved or already used by another route on this bridge.",
   BRIDGE_PANEL_DOOR_PORT_CONFLICT:
@@ -842,6 +852,37 @@ const WYTUNNEL_VALUE_FLAGS = [
   "quic-bind",
   "quic-remote",
   "quic-decoy",
+  "alt-tls-listen",
+  "alt-tls-remote",
+  "srtp-bind",
+  "srtp-remote",
+  "ssh-listen",
+  "ssh-remote",
+  "ssh-decoy",
+  "tcp2-mode",
+  "carrier-listener-side",
+  "cdn-ws-listen",
+  "cdn-ws-remote",
+  "cdn-ws-host",
+  "cdn-ws-path",
+  "cdn-ws-tls",
+  "cdn-ws-spki-pin",
+  "turn-bind",
+  "turn-relay",
+  "turn-channel",
+  "bridge-ipv6-anyip-prefix",
+  "node-ipv6-anyip-prefix",
+  "bridge-ipv6-anyip-addr",
+  "node-ipv6-anyip-addr",
+  "ipv6-anyip-zero-header",
+  "chiral-bipartite-af",
+  "pq-hybrid",
+  "tls-pq-client-hello",
+  "tls-stream-quantum-bytes",
+  "adapt-probe-secs",
+  "mirage-mode",
+  "morph-profile",
+  "parasite-profile",
   "tcp2-port-start",
   "tcp2-port-end",
   "citadel-slots",
@@ -894,6 +935,37 @@ type WypieConfigView = {
   quicBind?: string | null;
   quicRemote?: string | null;
   quicDecoy?: string | null;
+  altTlsListen?: string | null;
+  altTlsRemote?: string | null;
+  srtpBind?: string | null;
+  srtpRemote?: string | null;
+  sshListen?: string | null;
+  sshRemote?: string | null;
+  sshDecoy?: string | null;
+  tcp2Mode?: "stateful" | "phantom" | "half-chiral";
+  carrierListenerSide?: "auto" | "node" | "bridge";
+  cdnWsListen?: string | null;
+  cdnWsRemote?: string | null;
+  cdnWsHost?: string | null;
+  cdnWsPath?: string | null;
+  cdnWsTls?: boolean;
+  cdnWsSpkiPin?: string | null;
+  turnBind?: string | null;
+  turnRelay?: string | null;
+  turnChannel?: number;
+  bridgeIpv6AnyipPrefix?: string | null;
+  nodeIpv6AnyipPrefix?: string | null;
+  bridgeIpv6AnyipAddr?: string | null;
+  nodeIpv6AnyipAddr?: string | null;
+  ipv6AnyipZeroHeader?: boolean;
+  chiralBipartiteAf?: boolean;
+  pqHybrid?: boolean;
+  tlsPqClientHello?: boolean;
+  tlsStreamQuantumBytes?: number;
+  adaptProbeSecs?: number;
+  mirageMode?: "off" | "citadel" | "full";
+  morphProfile?: "auto" | "uniform" | "srtp" | "quic" | "dns-edns0";
+  parasiteProfile?: "off" | "openssh-git" | "webrtc-720p" | "dot-853";
   tcp2PortStart?: number;
   tcp2PortEnd?: number;
   citadelSlots?: number;
@@ -945,7 +1017,24 @@ function parseWytunnelOptions(args: string[], usage: string): {
     if (lowered === "none" || lowered === "off" || lowered === "clear" || lowered === "") {
       wypieCfg.l35Protos = [];
     } else {
-      const allowed = new Set(["esp", "gre", "l2tpv3", "mpls", "sit", "ipip", "udplite", "sctp"]);
+      const allowed = new Set([
+        "esp",
+        "gre",
+        "l2tpv3",
+        "mpls",
+        "sit",
+        "ipip",
+        "udplite",
+        "sctp",
+        "ipcomp",
+        "rohc",
+        "wesp",
+        "dccp",
+        "ah",
+        "etherip",
+        "hip",
+        "shim6",
+      ]);
       const seen = new Set<string>();
       const list: string[] = [];
       for (const part of rawL35Protos.split(",")) {
@@ -953,7 +1042,7 @@ function parseWytunnelOptions(args: string[], usage: string): {
         if (!p) continue;
         if (!allowed.has(p)) {
           throw new Error(
-            `--l35-protos entry "${part}" invalid (allowed: esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp)\n${usage}`,
+            `--l35-protos entry "${part}" invalid (allowed: esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp,ipcomp,rohc,wesp,dccp,ah,etherip,hip,shim6)\n${usage}`,
           );
         }
         if (!seen.has(p)) {
@@ -991,6 +1080,151 @@ function parseWytunnelOptions(args: string[], usage: string): {
   if (quicRemoteVal !== undefined) wypieCfg.quicRemote = quicRemoteVal;
   const quicDecoyVal = clearableOpt(flagOf(args, "quic-decoy"));
   if (quicDecoyVal !== undefined) wypieCfg.quicDecoy = quicDecoyVal;
+  const altTlsListenVal = clearableOpt(flagOf(args, "alt-tls-listen"));
+  if (altTlsListenVal !== undefined) wypieCfg.altTlsListen = altTlsListenVal;
+  const altTlsRemoteVal = clearableOpt(flagOf(args, "alt-tls-remote"));
+  if (altTlsRemoteVal !== undefined) wypieCfg.altTlsRemote = altTlsRemoteVal;
+  const srtpBindVal = clearableOpt(flagOf(args, "srtp-bind"));
+  if (srtpBindVal !== undefined) wypieCfg.srtpBind = srtpBindVal;
+  const srtpRemoteVal = clearableOpt(flagOf(args, "srtp-remote"));
+  if (srtpRemoteVal !== undefined) wypieCfg.srtpRemote = srtpRemoteVal;
+  const sshListenVal = clearableOpt(flagOf(args, "ssh-listen"));
+  if (sshListenVal !== undefined) wypieCfg.sshListen = sshListenVal;
+  const sshRemoteVal = clearableOpt(flagOf(args, "ssh-remote"));
+  if (sshRemoteVal !== undefined) wypieCfg.sshRemote = sshRemoteVal;
+  const sshDecoyVal = clearableOpt(flagOf(args, "ssh-decoy"));
+  if (sshDecoyVal !== undefined) wypieCfg.sshDecoy = sshDecoyVal;
+  const rawTcp2Mode = flagOf(args, "tcp2-mode");
+  if (rawTcp2Mode !== undefined) {
+    const norm = rawTcp2Mode.trim().toLowerCase();
+    if (norm !== "stateful" && norm !== "phantom" && norm !== "half-chiral") {
+      throw new Error(
+        `--tcp2-mode expects stateful, phantom, or half-chiral, got "${rawTcp2Mode}"\n${usage}`,
+      );
+    }
+    wypieCfg.tcp2Mode = norm;
+  }
+  const rawCarrierListenerSide = flagOf(args, "carrier-listener-side");
+  if (rawCarrierListenerSide !== undefined) {
+    const norm = rawCarrierListenerSide.trim().toLowerCase();
+    if (norm !== "auto" && norm !== "node" && norm !== "bridge") {
+      throw new Error(
+        `--carrier-listener-side expects auto, node, or bridge, got "${rawCarrierListenerSide}"\n${usage}`,
+      );
+    }
+    wypieCfg.carrierListenerSide = norm;
+  }
+  const cdnWsListenVal = clearableOpt(flagOf(args, "cdn-ws-listen"));
+  if (cdnWsListenVal !== undefined) wypieCfg.cdnWsListen = cdnWsListenVal;
+  const cdnWsRemoteVal = clearableOpt(flagOf(args, "cdn-ws-remote"));
+  if (cdnWsRemoteVal !== undefined) wypieCfg.cdnWsRemote = cdnWsRemoteVal;
+  const cdnWsHostVal = clearableOpt(flagOf(args, "cdn-ws-host"));
+  if (cdnWsHostVal !== undefined) wypieCfg.cdnWsHost = cdnWsHostVal;
+  const cdnWsPathVal = clearableOpt(flagOf(args, "cdn-ws-path"));
+  if (cdnWsPathVal !== undefined) wypieCfg.cdnWsPath = cdnWsPathVal;
+  const rawCdnWsTls = flagOf(args, "cdn-ws-tls");
+  if (rawCdnWsTls !== undefined) {
+    wypieCfg.cdnWsTls = parseOnOffFlag(rawCdnWsTls, "cdn-ws-tls", usage);
+  }
+  const cdnWsSpkiPinVal = clearableOpt(flagOf(args, "cdn-ws-spki-pin"));
+  if (cdnWsSpkiPinVal !== undefined) wypieCfg.cdnWsSpkiPin = cdnWsSpkiPinVal;
+  const turnBindVal = clearableOpt(flagOf(args, "turn-bind"));
+  if (turnBindVal !== undefined) wypieCfg.turnBind = turnBindVal;
+  const turnRelayVal = clearableOpt(flagOf(args, "turn-relay"));
+  if (turnRelayVal !== undefined) wypieCfg.turnRelay = turnRelayVal;
+  const turnChannel = intFlag(args, "turn-channel");
+  if (turnChannel !== undefined) wypieCfg.turnChannel = turnChannel;
+  const bridgeIpv6AnyipPrefixVal = clearableOpt(flagOf(args, "bridge-ipv6-anyip-prefix"));
+  if (bridgeIpv6AnyipPrefixVal !== undefined) {
+    wypieCfg.bridgeIpv6AnyipPrefix = bridgeIpv6AnyipPrefixVal;
+  }
+  const nodeIpv6AnyipPrefixVal = clearableOpt(flagOf(args, "node-ipv6-anyip-prefix"));
+  if (nodeIpv6AnyipPrefixVal !== undefined) {
+    wypieCfg.nodeIpv6AnyipPrefix = nodeIpv6AnyipPrefixVal;
+  }
+  const bridgeIpv6AnyipAddrVal = clearableOpt(flagOf(args, "bridge-ipv6-anyip-addr"));
+  if (bridgeIpv6AnyipAddrVal !== undefined) {
+    wypieCfg.bridgeIpv6AnyipAddr = bridgeIpv6AnyipAddrVal;
+  }
+  const nodeIpv6AnyipAddrVal = clearableOpt(flagOf(args, "node-ipv6-anyip-addr"));
+  if (nodeIpv6AnyipAddrVal !== undefined) {
+    wypieCfg.nodeIpv6AnyipAddr = nodeIpv6AnyipAddrVal;
+  }
+  const rawIpv6AnyipZeroHeader = flagOf(args, "ipv6-anyip-zero-header");
+  if (rawIpv6AnyipZeroHeader !== undefined) {
+    wypieCfg.ipv6AnyipZeroHeader = parseOnOffFlag(
+      rawIpv6AnyipZeroHeader,
+      "ipv6-anyip-zero-header",
+      usage,
+    );
+  }
+  const rawChiralBipartiteAf = flagOf(args, "chiral-bipartite-af");
+  if (rawChiralBipartiteAf !== undefined) {
+    wypieCfg.chiralBipartiteAf = parseOnOffFlag(
+      rawChiralBipartiteAf,
+      "chiral-bipartite-af",
+      usage,
+    );
+  }
+  const rawPqHybrid = flagOf(args, "pq-hybrid");
+  if (rawPqHybrid !== undefined) {
+    wypieCfg.pqHybrid = parseOnOffFlag(rawPqHybrid, "pq-hybrid", usage);
+  }
+  const rawTlsPqClientHello = flagOf(args, "tls-pq-client-hello");
+  if (rawTlsPqClientHello !== undefined) {
+    wypieCfg.tlsPqClientHello = parseOnOffFlag(
+      rawTlsPqClientHello,
+      "tls-pq-client-hello",
+      usage,
+    );
+  }
+  const tlsStreamQuantumBytes = intFlag(args, "tls-stream-quantum-bytes");
+  if (tlsStreamQuantumBytes !== undefined) {
+    wypieCfg.tlsStreamQuantumBytes = tlsStreamQuantumBytes;
+  }
+  const adaptProbeSecs = intFlag(args, "adapt-probe-secs");
+  if (adaptProbeSecs !== undefined) wypieCfg.adaptProbeSecs = adaptProbeSecs;
+  const rawMirageMode = flagOf(args, "mirage-mode");
+  if (rawMirageMode !== undefined) {
+    const norm = rawMirageMode.trim().toLowerCase();
+    if (norm !== "off" && norm !== "citadel" && norm !== "full") {
+      throw new Error(
+        `--mirage-mode expects off, citadel, or full, got "${rawMirageMode}"\n${usage}`,
+      );
+    }
+    wypieCfg.mirageMode = norm;
+  }
+  const rawMorphProfile = flagOf(args, "morph-profile");
+  if (rawMorphProfile !== undefined) {
+    const norm = rawMorphProfile.trim().toLowerCase();
+    if (
+      norm !== "auto" &&
+      norm !== "uniform" &&
+      norm !== "srtp" &&
+      norm !== "quic" &&
+      norm !== "dns-edns0"
+    ) {
+      throw new Error(
+        `--morph-profile expects auto, uniform, srtp, quic, or dns-edns0, got "${rawMorphProfile}"\n${usage}`,
+      );
+    }
+    wypieCfg.morphProfile = norm;
+  }
+  const rawParasiteProfile = flagOf(args, "parasite-profile");
+  if (rawParasiteProfile !== undefined) {
+    const norm = rawParasiteProfile.trim().toLowerCase();
+    if (
+      norm !== "off" &&
+      norm !== "openssh-git" &&
+      norm !== "webrtc-720p" &&
+      norm !== "dot-853"
+    ) {
+      throw new Error(
+        `--parasite-profile expects off, openssh-git, webrtc-720p, or dot-853, got "${rawParasiteProfile}"\n${usage}`,
+      );
+    }
+    wypieCfg.parasiteProfile = norm;
+  }
   const tcp2PortStart = intFlag(args, "tcp2-port-start");
   if (tcp2PortStart !== undefined) wypieCfg.tcp2PortStart = tcp2PortStart;
   const tcp2PortEnd = intFlag(args, "tcp2-port-end");
@@ -2164,7 +2398,34 @@ export const BRIDGE_USAGE_LINES = `  infrastructure [--json]                 Lis
                          [--handshake-sni=<host|clear>] [--handshake-path=<path|clear>]
                          [--handshake-data=<base64|clear>] [--ebpf=on|off]
                          [--enable-esp=on|off] [--enable-tcp2=on|off]
+                         [--tcp2-mode=stateful|phantom|half-chiral]
                          [--tcp2-port-start=<port>] [--tcp2-port-end=<port>]
+                         [--enable-synapse=on|off] [--l35-protos=<list|none>]
+                         [--enable-icmp-reply=on|off] [--enable-stun-morph=on|off]
+                         [--carrier-listener-side=auto|node|bridge]
+                         [--tls-listen=<sock|clear>] [--tls-remote=<sock|clear>]
+                         [--tls-decoy=<sock|clear>] [--tls-sni=<host|clear>]
+                         [--tls-pq-client-hello=on|off] [--tls-stream-quantum-bytes=<bytes>]
+                         [--alt-tls-listen=<sock|clear>] [--alt-tls-remote=<sock|clear>]
+                         [--quic-bind=<sock|clear>] [--quic-remote=<sock|clear>]
+                         [--quic-decoy=<sock|clear>]
+                         [--srtp-bind=<sock|clear>] [--srtp-remote=<sock|clear>]
+                         [--ssh-listen=<sock|clear>] [--ssh-remote=<sock|clear>]
+                         [--ssh-decoy=<sock|clear>]
+                         [--cdn-ws-listen=<sock|clear>] [--cdn-ws-remote=<sock|clear>]
+                         [--cdn-ws-host=<host|clear>] [--cdn-ws-path=<path|clear>]
+                         [--cdn-ws-tls=on|off] [--cdn-ws-spki-pin=<sha256|clear>]
+                         [--turn-bind=<sock|clear>] [--turn-relay=<sock|clear>]
+                         [--turn-channel=<16384..32767>]
+                         [--bridge-ipv6-anyip-prefix=<cidr|clear>]
+                         [--node-ipv6-anyip-prefix=<cidr|clear>]
+                         [--bridge-ipv6-anyip-addr=<ipv6|clear>]
+                         [--node-ipv6-anyip-addr=<ipv6|clear>]
+                         [--ipv6-anyip-zero-header=on|off] [--chiral-bipartite-af=on|off]
+                         [--pq-hybrid=on|off] [--adapt-probe-secs=<5..3600>]
+                         [--mirage-mode=off|citadel|full]
+                         [--morph-profile=auto|uniform|srtp|quic|dns-edns0]
+                         [--parasite-profile=off|openssh-git|webrtc-720p|dot-853]
                          [--citadel-slots=<n>] [--workhorse-slots=<n>]
                          [--duty-quantum-bytes=<bytes>] [--ratchet-interval=<sec>]
                          [--canary=on|off] [--canary-interval=<ms>] [--grant-pps=<pps>]
