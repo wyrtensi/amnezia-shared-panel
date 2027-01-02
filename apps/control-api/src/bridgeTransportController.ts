@@ -22,6 +22,7 @@ import {
   bridgeRouteTelemetrySchema,
   deriveWypieTransportPort,
   deriveWytunnelTransportPort,
+  extractWypieSocketHost,
   isAllowedBridgeManagementUrl,
   isPureRawWytunnelConfig,
   isSymmetricFaketcpConfig,
@@ -923,6 +924,23 @@ export class BridgeTransportController {
           : wypieCfg.carrierListenerSide === "node"
             ? false
             : isReverse443;
+      const listenerPeerIpv6 = listenerOnBridge
+        ? wypieCfg.nodeIpv6AnyipAddr
+        : wypieCfg.bridgeIpv6AnyipAddr;
+      const hasIpv6Listener = [
+        tlsEnabled ? wypieCfg.tlsListen : null,
+        altTlsEnabled ? wypieCfg.altTlsListen : null,
+        sshEnabled ? wypieCfg.sshListen : null,
+        quicEnabled ? wypieCfg.quicBind : null,
+        srtpEnabled ? wypieCfg.srtpBind : null,
+        turnEnabled ? wypieCfg.turnBind : null,
+      ].some((addr) => typeof addr === "string" && addr.trim().startsWith("["));
+      const firewallPeerIpv6 =
+        hasV21 && hasIpv6Listener && listenerPeerIpv6 ? listenerPeerIpv6 : null;
+      const firewallTurnRelayIp =
+        hasV21 && turnEnabled && wypieCfg.turnRelay
+          ? extractWypieSocketHost(wypieCfg.turnRelay)
+          : null;
       const listenerCarrierFields: Record<string, unknown> = {
         ...(tlsEnabled && wypieCfg.tlsListen ? { tlsListen: wypieCfg.tlsListen } : {}),
         ...(anyTlsEnabled && wypieCfg.tlsDecoy ? { tlsDecoy: wypieCfg.tlsDecoy } : {}),
@@ -938,6 +956,8 @@ export class BridgeTransportController {
           ? { cdnWsListen: wypieCfg.cdnWsListen }
           : {}),
         ...(hasV21 && turnEnabled && wypieCfg.turnBind ? { turnBind: wypieCfg.turnBind } : {}),
+        ...(firewallPeerIpv6 ? { firewallPeerIpv6 } : {}),
+        ...(firewallTurnRelayIp ? { firewallTurnRelayIp } : {}),
       };
       const dialerCarrierFields: Record<string, unknown> = {
         ...(tlsEnabled && wypieCfg.tlsRemote ? { tlsRemote: wypieCfg.tlsRemote } : {}),

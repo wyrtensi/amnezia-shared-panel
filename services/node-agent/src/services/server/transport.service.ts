@@ -30,7 +30,7 @@ const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
 const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/;
 const REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
-const SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$/;
+const SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$/;
 const SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const DOWNLOAD_BASE_URL_RE = /^https:\/\/[^\s"'<>]{1,500}$/;
 const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
@@ -535,6 +535,19 @@ export class TransportService {
       if (
         payload.parasiteProfile !== undefined &&
         !WYPIE_PARASITE_PROFILES.has(payload.parasiteProfile)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.firewallPeerIpv6 !== undefined &&
+        !isIpv6(payload.firewallPeerIpv6)
+      ) {
+        throw invalid();
+      }
+      if (
+        payload.firewallTurnRelayIp !== undefined &&
+        !isIpv4(payload.firewallTurnRelayIp) &&
+        !isIpv6(payload.firewallTurnRelayIp)
       ) {
         throw invalid();
       }

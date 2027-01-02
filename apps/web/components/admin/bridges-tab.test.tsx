@@ -1125,6 +1125,117 @@ describe("WyPie v2.1 badges, telemetry, validation, and submission", () => {
     if (!r6.ok) expect(r6.error).toContain("5 and 3600");
   });
 
+  it("rejects schema format errors client-side without invoking updateRouteTransport", async () => {
+    const t = tFor("en");
+    let requestCalled = false;
+    const mockRequest = <T,>(): Promise<T> => {
+      requestCalled = true;
+      return Promise.resolve({} as T);
+    };
+
+    const malformedCdnWsHost = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      enableSynapse: true,
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsRemote: "203.0.113.2:8080",
+      cdnWsHost: "edge host.example.com",
+    };
+    const hostRes = await submitWypieTransportUpdate(
+      mockRequest,
+      "r-bad-host",
+      null,
+      malformedCdnWsHost,
+      "",
+      t,
+    );
+    expect(hostRes.ok).toBe(false);
+    if (!hostRes.ok) {
+      expect(hostRes.error).toContain("cdnWsHost");
+      expect(hostRes.error).toContain("hostname");
+    }
+
+    const pin33BytesBase64 = `${"A".repeat(44)}==`;
+    const malformedSpkiPin = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      enableSynapse: true,
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsRemote: "203.0.113.2:8080",
+      cdnWsTls: true,
+      cdnWsSpkiPin: pin33BytesBase64,
+    };
+    const pinRes = await submitWypieTransportUpdate(
+      mockRequest,
+      "r-bad-pin",
+      null,
+      malformedSpkiPin,
+      "",
+      t,
+    );
+    expect(pinRes.ok).toBe(false);
+    if (!pinRes.ok) {
+      expect(pinRes.error).toContain("cdnWsSpkiPin");
+      expect(pinRes.error).toContain("SPKI pin");
+    }
+
+    const malformedCdnWsPath = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      enableSynapse: true,
+      cdnWsListen: "0.0.0.0:8080",
+      cdnWsRemote: "203.0.113.2:8080",
+      cdnWsPath: "missing-slash",
+    };
+    const pathRes = await submitWypieTransportUpdate(
+      mockRequest,
+      "r-bad-path",
+      null,
+      malformedCdnWsPath,
+      "",
+      t,
+    );
+    expect(pathRes.ok).toBe(false);
+    if (!pathRes.ok) {
+      expect(pathRes.error).toContain("cdnWsPath");
+    }
+
+    const malformedSocketAddr = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      enableSynapse: true,
+      altTlsListen: "not-a-socket",
+      altTlsRemote: "203.0.113.2:8443",
+    };
+    const sockRes = await submitWypieTransportUpdate(
+      mockRequest,
+      "r-bad-sock",
+      null,
+      malformedSocketAddr,
+      "",
+      t,
+    );
+    expect(sockRes.ok).toBe(false);
+    if (!sockRes.ok) {
+      expect(sockRes.error).toContain("altTlsListen");
+    }
+
+    const malformedIpv6Prefix = {
+      ...wypieFormStateFromConfig(DEFAULT_WYPIE_TRANSPORT_CONFIG),
+      bridgeIpv6AnyipPrefix: "2001:db8::/32",
+    };
+    const prefixRes = await submitWypieTransportUpdate(
+      mockRequest,
+      "r-bad-prefix",
+      null,
+      malformedIpv6Prefix,
+      "",
+      t,
+    );
+    expect(prefixRes.ok).toBe(false);
+    if (!prefixRes.ok) {
+      expect(prefixRes.error).toContain("bridgeIpv6AnyipPrefix");
+    }
+
+    expect(requestCalled).toBe(false);
+  });
+
   it("keeps EN and RU i18n keys 100% balanced and never exposes cdnWsInsecure", () => {
     const enKeys = Object.keys(messages.en).sort();
     const ruKeys = Object.keys(messages.ru).sort();

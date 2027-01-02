@@ -15,7 +15,7 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
 PATH_RE='^/[A-Za-z0-9._~:@+%,/-]{0,127}$'
 PSK_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
-SPKI_PIN_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
+SPKI_PIN_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$'
 WYTUNNEL_ETC_DIR="${WYTUNNEL_ETC_DIR:-/etc/amnezia-node/wytunnel}"
 WYPIE_ETC_DIR="${WYPIE_ETC_DIR:-/etc/amnezia-node/wypie}"
 
@@ -511,6 +511,8 @@ case "$ACTION" in
     MIRAGE_MODE="$(json_string mirageMode)"
     MORPH_PROFILE="$(json_string morphProfile)"
     PARASITE_PROFILE="$(json_string parasiteProfile)"
+    FIREWALL_PEER_IPV6="$(json_string firewallPeerIpv6)"
+    FIREWALL_TURN_RELAY_IP="$(json_string firewallTurnRelayIp)"
     VERSION="$(json_string version)"
     REPO="$(json_string repo)"
     is_ipv4 "$BRIDGE_IP" || fail_out "invalid bridgeIp"
@@ -603,6 +605,12 @@ case "$ACTION" in
     fi
     if [ -n "$PARASITE_PROFILE" ] && [ "$PARASITE_PROFILE" != "off" ] && [ "$PARASITE_PROFILE" != "openssh-git" ] && [ "$PARASITE_PROFILE" != "webrtc-720p" ] && [ "$PARASITE_PROFILE" != "dot-853" ]; then
       fail_out "invalid parasiteProfile"
+    fi
+    if [ -n "$FIREWALL_PEER_IPV6" ] && ! is_ipv6 "$FIREWALL_PEER_IPV6"; then
+      fail_out "invalid firewallPeerIpv6"
+    fi
+    if [ -n "$FIREWALL_TURN_RELAY_IP" ] && ! is_ipv4 "$FIREWALL_TURN_RELAY_IP" && ! is_ipv6 "$FIREWALL_TURN_RELAY_IP"; then
+      fail_out "invalid firewallTurnRelayIp"
     fi
     mkdir -p "$WYPIE_ETC_DIR" || fail_out "failed to create ${WYPIE_ETC_DIR}"
     PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
@@ -698,6 +706,8 @@ case "$ACTION" in
     [ -n "$MIRAGE_MODE" ] && [ "$MIRAGE_MODE" != "off" ] && cmd+=(--mirage-mode "$MIRAGE_MODE")
     [ -n "$MORPH_PROFILE" ] && [ "$MORPH_PROFILE" != "auto" ] && cmd+=(--morph-profile "$MORPH_PROFILE")
     [ -n "$PARASITE_PROFILE" ] && [ "$PARASITE_PROFILE" != "off" ] && cmd+=(--parasite-profile "$PARASITE_PROFILE")
+    [ -n "$FIREWALL_PEER_IPV6" ] && cmd+=(--firewall-peer-ipv6 "$FIREWALL_PEER_IPV6")
+    [ -n "$FIREWALL_TURN_RELAY_IP" ] && cmd+=(--firewall-turn-relay-ip "$FIREWALL_TURN_RELAY_IP")
     [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
     [ -n "$REPO" ] && cmd+=(--repo "$REPO")
     if ! "${cmd[@]}" >>"$LOG" 2>&1; then

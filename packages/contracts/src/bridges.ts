@@ -174,7 +174,7 @@ export const wypieParasiteProfileSchema = z.enum(WYPIE_PARASITE_PROFILES);
 export type WypieParasiteProfile = z.infer<typeof wypieParasiteProfileSchema>;
 
 const WYPIE_CDN_WS_PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
-const WYPIE_SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$/;
+const WYPIE_SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$/;
 
 const isValidIpv6Literal = (value: string): boolean => z.ipv6().safeParse(value).success;
 
@@ -199,7 +199,7 @@ export const wypieSpkiPinSchema = z
   .trim()
   .regex(
     WYPIE_SPKI_PIN_RE,
-    "Must be a 64-char hex or 43-44-char base64 SHA-256 SPKI pin",
+    "Must be a 64-char hex or 43-char base64 SHA-256 SPKI pin",
   );
 
 export const wypieIpv6AnyipPrefixSchema = z
@@ -252,6 +252,24 @@ const isValidWypieSocketAddr = (value: string): boolean => {
     }
   }
   return false;
+};
+
+/**
+ * Extract the bare IPv4 or IPv6 host literal from a WyPie socket address
+ * (`IPv4:PORT` or `[IPv6]:PORT`, stripping brackets and `:PORT`).
+ * Returns `null` when absent or malformed.
+ */
+export const extractWypieSocketHost = (
+  addr: string | null | undefined,
+): string | null => {
+  const trimmed = addr?.trim() ?? "";
+  if (!trimmed || !isValidWypieSocketAddr(trimmed)) return null;
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    return end > 1 ? trimmed.slice(1, end) : null;
+  }
+  const colon = trimmed.lastIndexOf(":");
+  return colon > 0 ? trimmed.slice(0, colon) : null;
 };
 
 export const wypieSocketAddrSchema = z

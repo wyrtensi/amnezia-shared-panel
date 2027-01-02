@@ -191,6 +191,8 @@ export const bridgeAgentTransportApplyWypieRequestSchema = z.strictObject({
   mirageMode: wypieMirageModeSchema.optional(),
   morphProfile: wypieMorphProfileSchema.optional(),
   parasiteProfile: wypieParasiteProfileSchema.optional(),
+  firewallPeerIpv6: z.ipv6().optional(),
+  firewallTurnRelayIp: z.union([z.ipv4(), z.ipv6()]).optional(),
   version: wytunnelReleaseTagSchema.optional(),
   repo: wytunnelRepoSchema.optional(),
 }).superRefine((value, ctx) => {

@@ -3,6 +3,7 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { requestServerTransportSchema } from "@/schemas/server/requestServerTransport.schema";
 import { TransportService } from "@/services/server/transport.service";
 import { APIError } from "@/utils/APIError";
 
@@ -418,6 +419,7 @@ describe("TransportService", () => {
     const psk = "f".repeat(64);
     const hexPin = "a1".repeat(32);
     const b64Pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const b64PinUnpadded = "A".repeat(43);
 
     const staged = await svc.requestTransport({
       action: "stage_wypie",
@@ -476,6 +478,8 @@ describe("TransportService", () => {
       mirageMode: "citadel",
       morphProfile: "dns-edns0",
       parasiteProfile: "openssh-git",
+      firewallPeerIpv6: "2001:db8:2::1",
+      firewallTurnRelayIp: "203.0.113.50",
       version: "v2.1.0",
     });
     expect(staged.action).toBe("stage_wypie");
@@ -485,7 +489,7 @@ describe("TransportService", () => {
       JSON.stringify({ id: staged.id, action: "stage_wypie", ok: true, message: "ok" }),
     );
 
-    // Base64 SPKI pin + tlsStreamQuantumBytes = 0 are also valid.
+    // Base64 SPKI pin (43-char + '=') + tlsStreamQuantumBytes = 0 + IPv6 firewallTurnRelayIp are also valid.
     const stagedB64 = await svc.requestTransport({
       action: "stage_wypie",
       routeId: ROUTE_ID,
@@ -495,6 +499,7 @@ describe("TransportService", () => {
       cdnWsTls: true,
       cdnWsSpkiPin: b64Pin,
       tlsStreamQuantumBytes: 0,
+      firewallTurnRelayIp: "2001:db8:5::1",
     });
     expect(stagedB64.action).toBe("stage_wypie");
     await fs.unlink(path.join(spoolDir, "request.json"));
@@ -503,12 +508,58 @@ describe("TransportService", () => {
       JSON.stringify({ id: stagedB64.id, action: "stage_wypie", ok: true, message: "ok" }),
     );
 
+    // Unpadded 43-char base64 SPKI pin is also valid.
+    const stagedB64Unpadded = await svc.requestTransport({
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "198.51.100.10",
+      transportPort: 15104,
+      psk,
+      cdnWsTls: true,
+      cdnWsSpkiPin: b64PinUnpadded,
+    });
+    expect(stagedB64Unpadded.action).toBe("stage_wypie");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({
+        id: stagedB64Unpadded.id,
+        action: "stage_wypie",
+        ok: true,
+        message: "ok",
+      }),
+    );
+
+    // Fastify JSON schema pattern for cdnWsSpkiPin enforces exact 32-byte SHA-256 digest.
+    const pinSchemaRe = new RegExp(
+      requestServerTransportSchema.body.properties.cdnWsSpkiPin.pattern,
+    );
+    expect(pinSchemaRe.test(hexPin)).toBe(true);
+    expect(pinSchemaRe.test(b64Pin)).toBe(true);
+    expect(pinSchemaRe.test(b64PinUnpadded)).toBe(true);
+    expect(pinSchemaRe.test(`${"A".repeat(44)}==`)).toBe(false);
+    expect(pinSchemaRe.test("A".repeat(44))).toBe(false);
+    expect(pinSchemaRe.test(`${"A".repeat(43)}==`)).toBe(false);
+
     const invalidCases: Array<Record<string, unknown>> = [
       // Mutual requirement: cdnWsTls <-> cdnWsSpkiPin
       { cdnWsTls: true },
       { cdnWsSpkiPin: hexPin },
       { cdnWsTls: false, cdnWsSpkiPin: hexPin },
       { cdnWsTls: true, cdnWsSpkiPin: "not-a-pin" },
+      // Overlong / malformed SPKI pins (33-byte 44-char + '==', 44-char unpadded, 43-char + '==')
+      { cdnWsTls: true, cdnWsSpkiPin: `${"A".repeat(44)}==` },
+      { cdnWsTls: true, cdnWsSpkiPin: "A".repeat(44) },
+      { cdnWsTls: true, cdnWsSpkiPin: `${"A".repeat(43)}==` },
+      // Listener firewall scoping wire fields
+      { firewallPeerIpv6: "198.51.100.10" },
+      { firewallPeerIpv6: "2001:db8:2::/64" },
+      { firewallPeerIpv6: "[2001:db8:2::1]" },
+      { firewallPeerIpv6: "not-an-ip" },
+      { firewallTurnRelayIp: "203.0.113.50:3478" },
+      { firewallTurnRelayIp: "203.0.113.50/32" },
+      { firewallTurnRelayIp: "[2001:db8:5::1]" },
+      { firewallTurnRelayIp: "not-an-ip" },
       // CDN WS host / path
       { cdnWsHost: "bad host!" },
       { cdnWsPath: "missing-slash" },

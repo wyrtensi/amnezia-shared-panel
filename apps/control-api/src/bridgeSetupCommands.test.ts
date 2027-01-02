@@ -704,6 +704,8 @@ describe("bridge setup commands", () => {
     expect(v21Cmd.install).toContain("--cdn-ws-path /ws/v2");
     expect(v21Cmd.install).toContain("--turn-bind 0.0.0.0:3478");
     expect(v21Cmd.install).toContain("--turn-channel 18000");
+    expect(v21Cmd.install).toContain("--firewall-turn-relay-ip 45.10.20.99");
+    expect(v21Cmd.install).not.toContain("--firewall-peer-ipv6");
     expect(v21Cmd.install).toContain("--ipv6-anyip-prefix 2001:db8:2::/48");
     expect(v21Cmd.install).toContain("--ipv6-anyip-peer-prefix 2001:db8:1::/64");
     expect(v21Cmd.install).toContain("--ipv6-anyip-peer-addr 2001:db8:1::10");
@@ -757,6 +759,8 @@ describe("bridge setup commands", () => {
     expect(br).not.toContain("--ssh-decoy");
     expect(br).not.toContain("--cdn-ws-listen");
     expect(br).not.toContain("--turn-bind");
+    expect(br).not.toContain("--firewall-turn-relay-ip");
+    expect(br).not.toContain("--firewall-peer-ipv6");
     expect(br).not.toContain("--cdn-ws-insecure");
 
     // Default config emits zero v2.1 flags.
@@ -773,8 +777,100 @@ describe("bridge setup commands", () => {
     });
     for (const text of [defaultCmd.install, defaultCmd.bridgeInstall ?? ""]) {
       expect(text).not.toMatch(
-        /--(alt-tls|srtp|ssh|tcp2-mode|cdn-ws|turn|ipv6-anyip|chiral-bipartite-af|pq-hybrid|tls-pq-client-hello|tls-stream-quantum-bytes|adapt-probe-secs|mirage-mode|morph-profile|parasite-profile)/,
+        /--(alt-tls|srtp|ssh|tcp2-mode|cdn-ws|turn|ipv6-anyip|chiral-bipartite-af|pq-hybrid|tls-pq-client-hello|tls-stream-quantum-bytes|adapt-probe-secs|mirage-mode|morph-profile|parasite-profile|firewall-peer-ipv6|firewall-turn-relay-ip)/,
       );
+    }
+  });
+
+  it("emits --firewall-turn-relay-ip and --firewall-peer-ipv6 on the listener setup command only, and never for non-v2.1 configs", () => {
+    const nodeListenerCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      transport: "wypie",
+      transportPort: 15109,
+      nodePublicIp: "45.10.20.99",
+      wypieConfig: {
+        connectMode: "forward",
+        enableSynapse: true,
+        altTlsListen: "[::]:8443",
+        altTlsRemote: "[2001:db8:2::20]:8443",
+        turnBind: "0.0.0.0:3478",
+        turnRelay: "198.51.100.42:3478",
+        bridgeIpv6AnyipAddr: "2001:db8:1::10",
+        nodeIpv6AnyipAddr: "2001:db8:2::20",
+      },
+    });
+    expect(nodeListenerCmd.install).toContain("--firewall-peer-ipv6 2001:db8:1::10");
+    expect(nodeListenerCmd.install).toContain("--firewall-turn-relay-ip 198.51.100.42");
+    expect(nodeListenerCmd.dryRun).toContain("--firewall-peer-ipv6 2001:db8:1::10");
+    expect(nodeListenerCmd.dryRun).toContain("--firewall-turn-relay-ip 198.51.100.42");
+    expect(nodeListenerCmd.bridgeInstall ?? "").not.toContain("--firewall-peer-ipv6");
+    expect(nodeListenerCmd.bridgeInstall ?? "").not.toContain("--firewall-turn-relay-ip");
+    expect(nodeListenerCmd.bridgeDryRun ?? "").not.toContain("--firewall-peer-ipv6");
+    expect(nodeListenerCmd.bridgeDryRun ?? "").not.toContain("--firewall-turn-relay-ip");
+
+    const bridgeListenerCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      transport: "wypie",
+      transportPort: 15109,
+      nodePublicIp: "45.10.20.99",
+      wypieConfig: {
+        connectMode: "forward",
+        carrierListenerSide: "bridge",
+        enableSynapse: true,
+        sshListen: "[::]:2222",
+        sshRemote: "[2001:db8:1::10]:2222",
+        turnBind: "0.0.0.0:3478",
+        turnRelay: "[2001:db8:9::5]:3478",
+        bridgeIpv6AnyipAddr: "2001:db8:1::10",
+        nodeIpv6AnyipAddr: "2001:db8:2::20",
+      },
+    });
+    expect(bridgeListenerCmd.bridgeInstall ?? "").toContain("--firewall-peer-ipv6 2001:db8:2::20");
+    expect(bridgeListenerCmd.bridgeInstall ?? "").toContain(
+      "--firewall-turn-relay-ip 2001:db8:9::5",
+    );
+    expect(bridgeListenerCmd.bridgeDryRun ?? "").toContain("--firewall-peer-ipv6 2001:db8:2::20");
+    expect(bridgeListenerCmd.bridgeDryRun ?? "").toContain(
+      "--firewall-turn-relay-ip 2001:db8:9::5",
+    );
+    expect(bridgeListenerCmd.install).not.toContain("--firewall-peer-ipv6");
+    expect(bridgeListenerCmd.install).not.toContain("--firewall-turn-relay-ip");
+    expect(bridgeListenerCmd.dryRun).not.toContain("--firewall-peer-ipv6");
+    expect(bridgeListenerCmd.dryRun).not.toContain("--firewall-turn-relay-ip");
+
+    // Non-v2.1 config (v1.4 IPv6 TLS listener without v2.1 features) emits neither flag.
+    const v14Ipv6Cmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      transport: "wypie",
+      transportPort: 15109,
+      nodePublicIp: "45.10.20.99",
+      wypieConfig: {
+        connectMode: "forward",
+        enableSynapse: true,
+        tlsListen: "[::]:443",
+        tlsRemote: "[2001:db8:2::20]:443",
+      },
+    });
+    for (const text of [
+      v14Ipv6Cmd.install,
+      v14Ipv6Cmd.dryRun,
+      v14Ipv6Cmd.bridgeInstall ?? "",
+      v14Ipv6Cmd.bridgeDryRun ?? "",
+    ]) {
+      expect(text).not.toContain("--firewall-peer-ipv6");
+      expect(text).not.toContain("--firewall-turn-relay-ip");
     }
   });
 });

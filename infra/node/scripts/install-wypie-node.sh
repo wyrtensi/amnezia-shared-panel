@@ -88,6 +88,8 @@ ADAPT_PROBE_SECS=30
 MIRAGE_MODE="off"
 MORPH_PROFILE="auto"
 PARASITE_PROFILE="off"
+FIREWALL_PEER_IPV6=""
+FIREWALL_TURN_RELAY_IP=""
 TLS_PORT=0
 QUIC_PORT=0
 ALT_TLS_PORT=0
@@ -188,7 +190,7 @@ Options:
   --cdn-ws-host <host>            CDN WebSocket Host header / SNI (v2.1+)
   --cdn-ws-path <path>            CDN WebSocket URL path starting with '/' (v2.1+)
   --cdn-ws-tls                    Enable TLS on CDN WebSocket dialer (requires --cdn-ws-spki-pin)
-  --cdn-ws-spki-pin <pin>         SHA-256 SPKI pin (64-hex or 43-44 char base64; requires --cdn-ws-tls)
+  --cdn-ws-spki-pin <pin>         SHA-256 SPKI pin (64-hex or 43-char base64 with optional '='; requires --cdn-ws-tls)
   --turn-bind <addr:port>         TURN carrier UDP bind address (v2.1+)
   --turn-relay <addr:port>        TURN relay endpoint address (v2.1+)
   --turn-channel <16384..32767>   TURN ChannelData channel number (default: 16385)
@@ -204,6 +206,8 @@ Options:
   --mirage-mode <mode>            Mirage mode: off|citadel|full (default: off)
   --morph-profile <profile>       Morph profile: auto|uniform|srtp|quic|dns-edns0 (default: auto)
   --parasite-profile <profile>    Parasite profile: off|openssh-git|webrtc-720p|dot-853 (default: off)
+  --firewall-peer-ipv6 <ipv6>     Peer plain IPv6 for listener firewall scoping (not passed to wypie)
+  --firewall-turn-relay-ip <ip>   TURN relay IPv4/IPv6 for listener firewall scoping (not passed to wypie)
   --wan-if <iface>                Override detected WAN interface
   --keep-frpc                     Do not stop/disable amnezia-frpc@<route-id>.service
   --repo <owner/repo>             Private GitHub repository (default: wyrtensi/wypie)
@@ -295,6 +299,8 @@ while [ "$#" -gt 0 ]; do
     --mirage-mode) need_val "$@"; MIRAGE_MODE="$2"; shift 2 ;;
     --morph-profile) need_val "$@"; MORPH_PROFILE="$2"; shift 2 ;;
     --parasite-profile) need_val "$@"; PARASITE_PROFILE="$2"; shift 2 ;;
+    --firewall-peer-ipv6) need_val "$@"; FIREWALL_PEER_IPV6="$2"; shift 2 ;;
+    --firewall-turn-relay-ip) need_val "$@"; FIREWALL_TURN_RELAY_IP="$2"; shift 2 ;;
     --wan-if) need_val "$@"; WAN_IF="$2"; shift 2 ;;
     --keep-frpc) DISABLE_FRPC=0; shift ;;
     --repo) need_val "$@"; WYPIE_REPO="$2"; shift 2 ;;
@@ -347,7 +353,7 @@ is_ipv6() {
 }
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
 PATH_RE='^/[A-Za-z0-9._~:@+%,/-]{0,127}$'
-SPKI_PIN_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
+SPKI_PIN_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$'
 is_ipv6_anyip_prefix() {
   local val="$1" addr prefix_len
   [[ "$val" == */* ]] || return 1
@@ -528,7 +534,7 @@ else
     echo "Error: --cdn-ws-path must start with '/' and contain valid URL path characters" >&2; exit 2
   fi
   if [ -n "$CDN_WS_SPKI_PIN" ] && [[ ! "$CDN_WS_SPKI_PIN" =~ $SPKI_PIN_RE ]]; then
-    echo "Error: --cdn-ws-spki-pin must be a 64-char hex or 43-44-char base64 SHA-256 pin" >&2; exit 2
+    echo "Error: --cdn-ws-spki-pin must be a 64-char hex or 43-char base64 (optional '=') SHA-256 pin" >&2; exit 2
   fi
   if [ "$CDN_WS_TLS" = "true" ] && [ -z "$CDN_WS_SPKI_PIN" ]; then
     echo "Error: --cdn-ws-spki-pin is required when --cdn-ws-tls is enabled" >&2; exit 2
@@ -565,6 +571,12 @@ else
   fi
   if [ "$PARASITE_PROFILE" != "off" ] && [ "$PARASITE_PROFILE" != "openssh-git" ] && [ "$PARASITE_PROFILE" != "webrtc-720p" ] && [ "$PARASITE_PROFILE" != "dot-853" ]; then
     echo "Error: --parasite-profile must be off, openssh-git, webrtc-720p, or dot-853" >&2; exit 2
+  fi
+  if [ -n "$FIREWALL_PEER_IPV6" ] && ! is_ipv6 "$FIREWALL_PEER_IPV6"; then
+    echo "Error: --firewall-peer-ipv6 must be a valid plain IPv6 address" >&2; exit 2
+  fi
+  if [ -n "$FIREWALL_TURN_RELAY_IP" ] && ! is_ipv4 "$FIREWALL_TURN_RELAY_IP" && ! is_ipv6 "$FIREWALL_TURN_RELAY_IP"; then
+    echo "Error: --firewall-turn-relay-ip must be a valid plain IPv4 or IPv6 address" >&2; exit 2
   fi
   TLS_PORT=0
   TLS_FAMILY="v4"
@@ -612,7 +624,9 @@ else
     [[ "$TURN_BIND" == \[* ]] && TURN_FAMILY="v6"
   fi
   TURN_RELAY_IP="-"
-  if [ -n "$TURN_RELAY" ]; then
+  if [ -n "$FIREWALL_TURN_RELAY_IP" ]; then
+    TURN_RELAY_IP="$FIREWALL_TURN_RELAY_IP"
+  elif [ -n "$TURN_RELAY" ]; then
     TURN_RELAY_IP="$(socket_addr_host "$TURN_RELAY")"
   fi
   IPV6_ANYIP_PEER_SRC="-"
@@ -628,14 +642,20 @@ else
   SSH_DECOY_ACTIVE=0
   [ -n "$SSH_DECOY" ] && SSH_DECOY_ACTIVE=1
   PEER_IPV6="-"
-  for _remote_sa in "$TLS_REMOTE" "$ALT_TLS_REMOTE" "$SSH_REMOTE" "$QUIC_REMOTE" "$SRTP_REMOTE"; do
-    if [[ "$_remote_sa" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
-      PEER_IPV6="${BASH_REMATCH[1]}"
-      break
+  if [ -n "$FIREWALL_PEER_IPV6" ]; then
+    PEER_IPV6="$FIREWALL_PEER_IPV6"
+  else
+    for _remote_sa in "$TLS_REMOTE" "$ALT_TLS_REMOTE" "$SSH_REMOTE" "$QUIC_REMOTE" "$SRTP_REMOTE"; do
+      if [[ "$_remote_sa" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
+        PEER_IPV6="${BASH_REMATCH[1]}"
+        break
+      fi
+    done
+    if [ "$PEER_IPV6" = "-" ] && [ -n "$IPV6_ANYIP_PEER_ADDR" ]; then
+      PEER_IPV6="$IPV6_ANYIP_PEER_ADDR"
+    elif [ "$PEER_IPV6" = "-" ] && [ -n "$IPV6_ANYIP_PEER_PREFIX" ]; then
+      PEER_IPV6="$IPV6_ANYIP_PEER_PREFIX"
     fi
-  done
-  if [ "$PEER_IPV6" = "-" ] && [ -n "$IPV6_ANYIP_PEER_ADDR" ]; then
-    PEER_IPV6="$IPV6_ANYIP_PEER_ADDR"
   fi
   _needs_ip6tables=0
   if { [ "$TLS_PORT" -gt 0 ] && [ "$TLS_FAMILY" = "v6" ]; } ||
@@ -808,8 +828,9 @@ else
   srtp_carrier    = bind=${SRTP_BIND:-none} remote=${SRTP_REMOTE:-none}
   ssh_carrier     = listen=${SSH_LISTEN:-none} remote=${SSH_REMOTE:-none} decoy=${SSH_DECOY:-none}
   cdn_ws_carrier  = listen=${CDN_WS_LISTEN:-none} remote=${CDN_WS_REMOTE:-none} host=${CDN_WS_HOST:-none} path=${CDN_WS_PATH:-none} tls=${CDN_WS_TLS} fw_port=${CDN_WS_PORT}
-  turn_carrier    = bind=${TURN_BIND:-none} relay=${TURN_RELAY:-none} channel=${TURN_CHANNEL}
+  turn_carrier    = bind=${TURN_BIND:-none} relay=${TURN_RELAY:-none} channel=${TURN_CHANNEL} fw_relay=${TURN_RELAY_IP}
   ipv6_anyip      = prefix=${IPV6_ANYIP_PREFIX:-none} peer_prefix=${IPV6_ANYIP_PEER_PREFIX:-none} peer_addr=${IPV6_ANYIP_PEER_ADDR:-none} zero_header=${IPV6_ANYIP_ZERO_HEADER} fw_src=${IPV6_ANYIP_PEER_SRC}
+  fw_scope        = peer_ipv6=${PEER_IPV6} turn_relay_ip=${TURN_RELAY_IP}
   v21_knobs       = chiral_bipartite_af=${CHIRAL_BIPARTITE_AF} pq_hybrid=${PQ_HYBRID} tls_pq_ch=${TLS_PQ_CLIENT_HELLO} tls_quantum=${TLS_STREAM_QUANTUM_BYTES} adapt_probe=${ADAPT_PROBE_SECS} mirage=${MIRAGE_MODE} morph=${MORPH_PROFILE} parasite=${PARASITE_PROFILE}
   citadel_slots   = ${CITADEL_SLOTS}
   workhorse_slots = ${WORKHORSE_SLOTS}
@@ -1126,7 +1147,10 @@ l35_proto_num() {
 
 route_rules() {
   local bridge_ip="$1" transport_port="$2" wan_if="$3" enable_esp="$4" enable_tcp2="$5" tcp2_start="$6" tcp2_end="$7" connect_mode="${8:-forward}" l35_protos="${9:--}" tls_port="${10:-0}" quic_port="${11:-0}" enable_icmp_reply="${12:-false}" tls_decoy_active="${13:-0}" quic_decoy_active="${14:-0}" tls_family="${15:-v4}" quic_family="${16:-v4}" peer_ipv6="${17:--}" alt_tls_port="${18:-0}" alt_tls_family="${19:-v4}" ssh_port="${20:-0}" ssh_family="${21:-v4}" ssh_decoy_active="${22:-0}" srtp_port="${23:-0}" srtp_family="${24:-v4}" cdn_ws_port="${25:-0}" cdn_ws_family="${26:-v4}" turn_port="${27:-0}" turn_family="${28:-v4}" turn_relay_ip="${29:--}" ipv6_anyip_peer_src="${30:--}"
-  local need_proto_unreach=0 need_port_unreach=0 need_sctp_abort=0 p num
+  local need_proto_unreach=0 need_port_unreach=0 need_sctp_abort=0 p num _p6=""
+  if [ -n "$peer_ipv6" ] && [ "$peer_ipv6" != "-" ]; then
+    if [[ "$peer_ipv6" == */* ]]; then _p6="$peer_ipv6"; else _p6="${peer_ipv6}/128"; fi
+  fi
   if [ "$connect_mode" != "reverse" ]; then
     echo "iptables filter INPUT -i ${wan_if} -s ${bridge_ip}/32 -p udp --dport ${transport_port} -j ACCEPT -m comment --comment ${COMMENT}"
   fi
@@ -1164,7 +1188,7 @@ route_rules() {
       if [ "$tls_decoy_active" = "1" ] || [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
         echo "ip6tables filter INPUT -i ${wan_if} -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
       else
-        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${_p6} -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
       fi
     elif [ "$tls_decoy_active" = "1" ]; then
       echo "iptables filter INPUT -i ${wan_if} -p tcp --dport ${tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
@@ -1177,7 +1201,7 @@ route_rules() {
       if [ "$tls_decoy_active" = "1" ] || [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
         echo "ip6tables filter INPUT -i ${wan_if} -p tcp --dport ${alt_tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
       else
-        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p tcp --dport ${alt_tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${_p6} -p tcp --dport ${alt_tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
       fi
     elif [ "$tls_decoy_active" = "1" ]; then
       echo "iptables filter INPUT -i ${wan_if} -p tcp --dport ${alt_tls_port} -j ACCEPT -m comment --comment ${COMMENT}"
@@ -1190,7 +1214,7 @@ route_rules() {
       if [ "$ssh_decoy_active" = "1" ] || [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
         echo "ip6tables filter INPUT -i ${wan_if} -p tcp --dport ${ssh_port} -j ACCEPT -m comment --comment ${COMMENT}"
       else
-        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p tcp --dport ${ssh_port} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${_p6} -p tcp --dport ${ssh_port} -j ACCEPT -m comment --comment ${COMMENT}"
       fi
     elif [ "$ssh_decoy_active" = "1" ]; then
       echo "iptables filter INPUT -i ${wan_if} -p tcp --dport ${ssh_port} -j ACCEPT -m comment --comment ${COMMENT}"
@@ -1203,7 +1227,7 @@ route_rules() {
       if [ "$quic_decoy_active" = "1" ] || [ -z "$peer_ipv6" ] || [ "$peer_ipv6" = "-" ]; then
         echo "ip6tables filter INPUT -i ${wan_if} -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
       else
-        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${_p6} -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
       fi
     elif [ "$quic_decoy_active" = "1" ]; then
       echo "iptables filter INPUT -i ${wan_if} -p udp --dport ${quic_port} -j ACCEPT -m comment --comment ${COMMENT}"
@@ -1214,7 +1238,7 @@ route_rules() {
   if [[ "$srtp_port" =~ ^[0-9]+$ ]] && [ "$srtp_port" -ge 1 ] && [ "$srtp_port" -le 65535 ]; then
     if [ "$srtp_family" = "v6" ]; then
       if [ -n "$peer_ipv6" ] && [ "$peer_ipv6" != "-" ]; then
-        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p udp --dport ${srtp_port} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${_p6} -p udp --dport ${srtp_port} -j ACCEPT -m comment --comment ${COMMENT}"
       else
         echo "ip6tables filter INPUT -i ${wan_if} -p udp --dport ${srtp_port} -j ACCEPT -m comment --comment ${COMMENT}"
       fi
@@ -1234,7 +1258,7 @@ route_rules() {
       if [ -n "$turn_relay_ip" ] && [ "$turn_relay_ip" != "-" ] && [[ "$turn_relay_ip" == *:* ]]; then
         echo "ip6tables filter INPUT -i ${wan_if} -s ${turn_relay_ip}/128 -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
       elif [ -n "$peer_ipv6" ] && [ "$peer_ipv6" != "-" ]; then
-        echo "ip6tables filter INPUT -i ${wan_if} -s ${peer_ipv6}/128 -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
+        echo "ip6tables filter INPUT -i ${wan_if} -s ${_p6} -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
       else
         echo "ip6tables filter INPUT -i ${wan_if} -p udp --dport ${turn_port} -j ACCEPT -m comment --comment ${COMMENT}"
       fi

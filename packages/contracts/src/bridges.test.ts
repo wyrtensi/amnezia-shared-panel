@@ -42,6 +42,7 @@ import {
   WYPIE_V21_MIN_VERSION,
   WYTUNNEL_DEFAULT_REPO,
   bridgeAgentTransportApplyWypieRequestSchema,
+  extractWypieSocketHost,
   normalizeWypieTransportConfig,
   wypieAltTlsCarrierEnabled,
   wypieAnyTlsCarrierEnabled,
@@ -49,6 +50,7 @@ import {
   wypieConfigHasV21Features,
   wypieConfigNeedsReversePort,
   wypieQuicCarrierEnabled,
+  wypieSpkiPinSchema,
   wypieSrtpCarrierEnabled,
   wypieSshCarrierEnabled,
   wypieTlsCarrierEnabled,
@@ -1104,16 +1106,48 @@ describe("bidirectional wypie contracts", () => {
     expect(full.l35Protos).toHaveLength(16);
     expect(full.cdnWsSpkiPin).toBe(hexPin);
 
-    // Base64 SPKI pin accepted.
-    expect(
-      wypieTransportConfigSchema.safeParse({
-        enableSynapse: true,
-        cdnWsListen: "0.0.0.0:8080",
-        cdnWsRemote: "203.0.113.2:443",
-        cdnWsTls: true,
-        cdnWsSpkiPin: b64Pin,
-      }).success,
-    ).toBe(true);
+    // Base64 SPKI pins: accept exact 32-byte (64-hex, 43-char unpadded, 43-char + '='), reject 33-byte (44-char + '==') & malformed.
+    const b64UnpaddedPin = "A".repeat(43);
+    const b64UrlSafePin = `${"A".repeat(41)}-_`;
+    const b64Padded33BytePin = `${"A".repeat(44)}==`;
+    const b64Unpadded44Pin = "A".repeat(44);
+    const b64DoubleEq43Pin = `${"A".repeat(43)}==`;
+    for (const validPin of [hexPin, b64Pin, b64UnpaddedPin, b64UrlSafePin]) {
+      expect(wypieSpkiPinSchema.safeParse(validPin).success, validPin).toBe(true);
+      expect(
+        wypieTransportConfigSchema.safeParse({
+          enableSynapse: true,
+          cdnWsListen: "0.0.0.0:8080",
+          cdnWsRemote: "203.0.113.2:443",
+          cdnWsTls: true,
+          cdnWsSpkiPin: validPin,
+        }).success,
+        validPin,
+      ).toBe(true);
+    }
+    for (const badPin of [b64Padded33BytePin, b64Unpadded44Pin, b64DoubleEq43Pin, "A".repeat(42)]) {
+      expect(wypieSpkiPinSchema.safeParse(badPin).success, badPin).toBe(false);
+      expect(
+        wypieTransportConfigSchema.safeParse({
+          enableSynapse: true,
+          cdnWsListen: "0.0.0.0:8080",
+          cdnWsRemote: "203.0.113.2:443",
+          cdnWsTls: true,
+          cdnWsSpkiPin: badPin,
+        }).success,
+        badPin,
+      ).toBe(false);
+    }
+
+    // Socket host extraction helper strips brackets and :port cleanly.
+    expect(extractWypieSocketHost("45.10.20.99:3478")).toBe("45.10.20.99");
+    expect(extractWypieSocketHost("[2001:db8:9::5]:3478")).toBe("2001:db8:9::5");
+    expect(extractWypieSocketHost(" [::1]:443 ")).toBe("::1");
+    expect(extractWypieSocketHost("45.10.20.99")).toBeNull();
+    expect(extractWypieSocketHost("[:::]:443")).toBeNull();
+    expect(extractWypieSocketHost("not-a-socket")).toBeNull();
+    expect(extractWypieSocketHost(null)).toBeNull();
+    expect(extractWypieSocketHost(undefined)).toBeNull();
 
     // cdnWsTls <-> cdnWsSpkiPin mutual requirement.
     const tlsWithoutPin = wypieTransportConfigSchema.safeParse({
@@ -1207,6 +1241,61 @@ describe("bidirectional wypie contracts", () => {
       parasiteProfile: "webrtc-720p" as const,
     };
     expect(bridgeAgentTransportApplyWypieRequestSchema.safeParse(wireBase).success).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        cdnWsSpkiPin: b64UnpaddedPin,
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        cdnWsSpkiPin: b64Pin,
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        cdnWsSpkiPin: b64Padded33BytePin,
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallPeerIpv6: "2001:db8:1::10",
+        firewallTurnRelayIp: "203.0.113.9",
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallTurnRelayIp: "2001:db8:9::5",
+      }).success,
+    ).toBe(true);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallPeerIpv6: "203.0.113.9",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallPeerIpv6: "[2001:db8:1::10]",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallTurnRelayIp: "203.0.113.9:3478",
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeAgentTransportApplyWypieRequestSchema.safeParse({
+        ...wireBase,
+        firewallTurnRelayIp: "relay.example.com",
+      }).success,
+    ).toBe(false);
     expect(
       bridgeAgentTransportApplyWypieRequestSchema.safeParse({
         ...wireBase,

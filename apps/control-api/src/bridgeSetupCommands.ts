@@ -5,12 +5,14 @@ import {
   WYTUNNEL_DEFAULT_REPO,
   deriveWypieTransportPort,
   deriveWytunnelTransportPort,
+  extractWypieSocketHost,
   isSymmetricFaketcpConfig,
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
   wypieAltTlsCarrierEnabled,
   wypieAnyTlsCarrierEnabled,
   wypieCdnWsCarrierEnabled,
+  wypieConfigHasV21Features,
   wypieConfigNeedsReversePort,
   wypieQuicCarrierEnabled,
   wypieSrtpCarrierEnabled,
@@ -171,6 +173,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     if (cfg.l35Protos.length > 0) {
       commonArgs.push(["--l35-protos", cfg.l35Protos.join(",")]);
     }
+    const hasV21 = wypieConfigHasV21Features(cfg);
     const tlsEnabled = wypieTlsCarrierEnabled(cfg);
     const altTlsEnabled = wypieAltTlsCarrierEnabled(cfg);
     const anyTlsEnabled = wypieAnyTlsCarrierEnabled(cfg);
@@ -188,6 +191,23 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
         : cfg.carrierListenerSide === "node"
           ? false
           : isReverse443;
+    const listenerPeerIpv6 = listenerOnBridge
+      ? cfg.nodeIpv6AnyipAddr
+      : cfg.bridgeIpv6AnyipAddr;
+    const hasIpv6Listener = [
+      tlsEnabled ? cfg.tlsListen : null,
+      altTlsEnabled ? cfg.altTlsListen : null,
+      sshEnabled ? cfg.sshListen : null,
+      quicEnabled ? cfg.quicBind : null,
+      srtpEnabled ? cfg.srtpBind : null,
+      turnEnabled ? cfg.turnBind : null,
+    ].some((addr) => typeof addr === "string" && addr.trim().startsWith("["));
+    const firewallPeerIpv6 =
+      hasV21 && hasIpv6Listener && listenerPeerIpv6 ? listenerPeerIpv6 : null;
+    const firewallTurnRelayIp =
+      hasV21 && turnEnabled && cfg.turnRelay
+        ? extractWypieSocketHost(cfg.turnRelay)
+        : null;
     if (anyTlsEnabled && cfg.tlsSni) commonArgs.push(["--tls-sni", cfg.tlsSni]);
     if (anyTlsEnabled && cfg.tlsStreamQuantumBytes > 0) {
       commonArgs.push(["--tls-stream-quantum-bytes", cfg.tlsStreamQuantumBytes]);
@@ -214,6 +234,12 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ...(srtpEnabled && cfg.srtpBind ? ([["--srtp-bind", cfg.srtpBind]] as Array<[string, string]>) : []),
       ...(cdnWsEnabled && cfg.cdnWsListen ? ([["--cdn-ws-listen", cfg.cdnWsListen]] as Array<[string, string]>) : []),
       ...(turnEnabled && cfg.turnBind ? ([["--turn-bind", cfg.turnBind]] as Array<[string, string]>) : []),
+      ...(firewallPeerIpv6
+        ? ([["--firewall-peer-ipv6", firewallPeerIpv6]] as Array<[string, string]>)
+        : []),
+      ...(firewallTurnRelayIp
+        ? ([["--firewall-turn-relay-ip", firewallTurnRelayIp]] as Array<[string, string]>)
+        : []),
     ];
     const dialerCarrierArgs: Array<[string, string | number]> = [
       ...(tlsEnabled && cfg.tlsRemote ? ([["--tls-remote", cfg.tlsRemote]] as Array<[string, string]>) : []),

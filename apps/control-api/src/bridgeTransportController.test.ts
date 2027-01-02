@@ -2629,6 +2629,8 @@ describe("BridgeTransportController", () => {
       "mirageMode",
       "morphProfile",
       "parasiteProfile",
+      "firewallPeerIpv6",
+      "firewallTurnRelayIp",
     ];
     for (const key of v21Keys) {
       expect(bridgeApply).not.toHaveProperty(key);
@@ -2894,6 +2896,7 @@ describe("BridgeTransportController", () => {
       cdnWsPath: "/ws/v2",
       turnBind: "0.0.0.0:3478",
       turnChannel: 20_000,
+      firewallTurnRelayIp: "45.10.20.99",
       ipv6AnyipPrefix: "2001:db8:2::/48",
       ipv6AnyipPeerPrefix: "2001:db8:1::/64",
       ipv6AnyipPeerAddr: "2001:db8:1::10",
@@ -2912,6 +2915,7 @@ describe("BridgeTransportController", () => {
     expect(nodeStage).not.toHaveProperty("cdnWsTls");
     expect(nodeStage).not.toHaveProperty("cdnWsSpkiPin");
     expect(nodeStage).not.toHaveProperty("turnRelay");
+    expect(nodeStage).not.toHaveProperty("firewallPeerIpv6");
 
     expect(bridgeApply).toMatchObject({
       l35Protos: ["gre", "ipcomp", "dccp"],
@@ -2947,7 +2951,115 @@ describe("BridgeTransportController", () => {
     expect(bridgeApply).not.toHaveProperty("sshDecoy");
     expect(bridgeApply).not.toHaveProperty("cdnWsListen");
     expect(bridgeApply).not.toHaveProperty("turnBind");
+    expect(bridgeApply).not.toHaveProperty("firewallTurnRelayIp");
+    expect(bridgeApply).not.toHaveProperty("firewallPeerIpv6");
     expect(bridgeApply).not.toHaveProperty("carrierListenerSide");
     expect(nodeStage).not.toHaveProperty("carrierListenerSide");
+
+    // Listener firewall scoping: IPv6 listener + TURN relay on node-listener side (IPv6 TURN relay).
+    const ipv6NodeListener = makeSetup({
+      bridgeCaps: [...allBridgeV14, "wypie.v21.v1"],
+      nodeCaps: [...allNodeV14, "wypie.v21.v1"],
+      wypieTag: "v2.1.0",
+      config: {
+        connectMode: "forward",
+        enableSynapse: true,
+        altTlsListen: "[::]:8443",
+        altTlsRemote: "[2001:db8:2::20]:8443",
+        turnBind: "0.0.0.0:3478",
+        turnRelay: "[2001:db8:9::5]:3478",
+        bridgeIpv6AnyipAddr: "2001:db8:1::10",
+        nodeIpv6AnyipAddr: "2001:db8:2::20",
+      },
+    });
+    expect(
+      (await ipv6NodeListener.controller.applyRouteTransport(admin, routeId, { mode: "apply" })).ok,
+    ).toBe(true);
+    const nodeListenerStage = ipv6NodeListener.nodePayloads.find((p) => p.action === "stage_wypie");
+    const bridgeDialerApply = ipv6NodeListener.bridgePayloads.find((p) => p.action === "apply_wypie");
+    expect(nodeListenerStage).toMatchObject({
+      firewallPeerIpv6: "2001:db8:1::10",
+      firewallTurnRelayIp: "2001:db8:9::5",
+    });
+    expect(bridgeDialerApply).not.toHaveProperty("firewallPeerIpv6");
+    expect(bridgeDialerApply).not.toHaveProperty("firewallTurnRelayIp");
+
+    // Listener firewall scoping: bridge-listener side gets nodeIpv6AnyipAddr and IPv4 TURN relay host.
+    const ipv6BridgeListener = makeSetup({
+      bridgeCaps: [...allBridgeV14, "wypie.v21.v1"],
+      nodeCaps: [...allNodeV14, "wypie.v21.v1"],
+      wypieTag: "v2.1.0",
+      config: {
+        connectMode: "forward",
+        carrierListenerSide: "bridge",
+        enableSynapse: true,
+        srtpBind: "[::]:5004",
+        srtpRemote: "[2001:db8:1::10]:5004",
+        turnBind: "0.0.0.0:3478",
+        turnRelay: "198.51.100.42:3478",
+        bridgeIpv6AnyipAddr: "2001:db8:1::10",
+        nodeIpv6AnyipAddr: "2001:db8:2::20",
+      },
+    });
+    expect(
+      (await ipv6BridgeListener.controller.applyRouteTransport(admin, routeId, { mode: "apply" }))
+        .ok,
+    ).toBe(true);
+    const bridgeListenerApply = ipv6BridgeListener.bridgePayloads.find(
+      (p) => p.action === "apply_wypie",
+    );
+    const nodeDialerStage = ipv6BridgeListener.nodePayloads.find((p) => p.action === "stage_wypie");
+    expect(bridgeListenerApply).toMatchObject({
+      firewallPeerIpv6: "2001:db8:2::20",
+      firewallTurnRelayIp: "198.51.100.42",
+    });
+    expect(nodeDialerStage).not.toHaveProperty("firewallPeerIpv6");
+    expect(nodeDialerStage).not.toHaveProperty("firewallTurnRelayIp");
+
+    // IPv6 listener without opposite host's IPv6 address known omits firewallPeerIpv6 on both sides.
+    const missingPeerIpv6 = makeSetup({
+      bridgeCaps: [...allBridgeV14, "wypie.v21.v1"],
+      nodeCaps: [...allNodeV14, "wypie.v21.v1"],
+      wypieTag: "v2.1.0",
+      config: {
+        connectMode: "forward",
+        enableSynapse: true,
+        altTlsListen: "[::]:8443",
+        altTlsRemote: "[2001:db8:2::20]:8443",
+        nodeIpv6AnyipAddr: "2001:db8:2::20",
+      },
+    });
+    expect(
+      (await missingPeerIpv6.controller.applyRouteTransport(admin, routeId, { mode: "apply" })).ok,
+    ).toBe(true);
+    expect(
+      missingPeerIpv6.nodePayloads.find((p) => p.action === "stage_wypie"),
+    ).not.toHaveProperty("firewallPeerIpv6");
+    expect(
+      missingPeerIpv6.bridgePayloads.find((p) => p.action === "apply_wypie"),
+    ).not.toHaveProperty("firewallPeerIpv6");
+
+    // Pure v1.4 config (wypieConfigHasV21Features === false) with IPv6 tlsListen emits neither firewall field.
+    const v14Ipv6Only = makeSetup({
+      bridgeCaps: allBridgeV14,
+      nodeCaps: allNodeV14,
+      wypieTag: "v1.4.0",
+      config: {
+        connectMode: "forward",
+        enableSynapse: true,
+        tlsListen: "[::]:443",
+        tlsRemote: "[2001:db8:2::20]:443",
+      },
+    });
+    expect(
+      (await v14Ipv6Only.controller.applyRouteTransport(admin, routeId, { mode: "apply" })).ok,
+    ).toBe(true);
+    for (const payload of [
+      v14Ipv6Only.nodePayloads.find((p) => p.action === "stage_wypie"),
+      v14Ipv6Only.bridgePayloads.find((p) => p.action === "apply_wypie"),
+    ]) {
+      expect(payload).not.toHaveProperty("firewallPeerIpv6");
+      expect(payload).not.toHaveProperty("firewallTurnRelayIp");
+    }
   });
 });

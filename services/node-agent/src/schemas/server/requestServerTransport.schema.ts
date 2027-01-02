@@ -145,7 +145,12 @@ export const requestServerTransportSchema = {
       cdnWsHost: { type: "string", minLength: 1, maxLength: 253 },
       cdnWsPath: { type: "string", minLength: 1, maxLength: 128 },
       cdnWsTls: { type: "boolean" },
-      cdnWsSpkiPin: { type: "string", minLength: 43, maxLength: 64 },
+      cdnWsSpkiPin: {
+        type: "string",
+        minLength: 43,
+        maxLength: 64,
+        pattern: "^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$",
+      },
       turnBind: { type: "string", minLength: 3, maxLength: 64 },
       turnRelay: { type: "string", minLength: 3, maxLength: 64 },
       turnChannel: { type: "integer", minimum: 16384, maximum: 32767 },
@@ -167,6 +172,8 @@ export const requestServerTransportSchema = {
         type: "string",
         enum: ["off", "openssh-git", "webrtc-720p", "dot-853"],
       },
+      firewallPeerIpv6: { type: "string", minLength: 2, maxLength: 45 },
+      firewallTurnRelayIp: { type: "string", minLength: 2, maxLength: 45 },
     },
   },
   response: {

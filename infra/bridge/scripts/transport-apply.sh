@@ -14,7 +14,7 @@ UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 SNI_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$'
 PATH_RE='^/[A-Za-z0-9._~:@+%,/-]{0,127}$'
 PSK_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
-SPKI_PIN_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$'
+SPKI_PIN_RE='^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$'
 WYTUNNEL_ETC_DIR="${WYTUNNEL_ETC_DIR:-/etc/amnezia-bridge/wytunnel}"
 WYPIE_ETC_DIR="${WYPIE_ETC_DIR:-/etc/amnezia-bridge/wypie}"
 TOK_TMP=""
@@ -478,6 +478,8 @@ for req in "${REQUESTS_DIR}"/*.json; do
       MIRAGE_MODE="$(json_str mirageMode)"
       MORPH_PROFILE="$(json_str morphProfile)"
       PARASITE_PROFILE="$(json_str parasiteProfile)"
+      FIREWALL_PEER_IPV6="$(json_str firewallPeerIpv6)"
+      FIREWALL_TURN_RELAY_IP="$(json_str firewallTurnRelayIp)"
       VERSION="$(json_str version)"
       REPO="$(json_str repo)"
       if [[ ! "$ROUTE_ID" =~ $UUID_RE ]] || ! is_port "$REMOTE_PORT" || ! is_ipv4 "$NODE_IP" || ! is_port "$TRANSPORT_PORT"; then
@@ -603,6 +605,12 @@ for req in "${REQUESTS_DIR}"/*.json; do
       elif [ -n "$PARASITE_PROFILE" ] && [ "$PARASITE_PROFILE" != "off" ] && [ "$PARASITE_PROFILE" != "openssh-git" ] && [ "$PARASITE_PROFILE" != "webrtc-720p" ] && [ "$PARASITE_PROFILE" != "dot-853" ]; then
         OUT_MSG="invalid parasiteProfile"
         RC=2
+      elif [ -n "$FIREWALL_PEER_IPV6" ] && ! is_ipv6 "$FIREWALL_PEER_IPV6"; then
+        OUT_MSG="invalid firewallPeerIpv6"
+        RC=2
+      elif [ -n "$FIREWALL_TURN_RELAY_IP" ] && ! is_ipv4 "$FIREWALL_TURN_RELAY_IP" && ! is_ipv6 "$FIREWALL_TURN_RELAY_IP"; then
+        OUT_MSG="invalid firewallTurnRelayIp"
+        RC=2
       else
         PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
         if ! mkdir -p "$WYPIE_ETC_DIR" || ! printf '%s\n' "$PSK" | atomic_write "$PSK_PATH" 0600; then
@@ -697,6 +705,8 @@ for req in "${REQUESTS_DIR}"/*.json; do
           if [ -n "$PARASITE_PROFILE" ] && [ "$PARASITE_PROFILE" != "off" ]; then
             cmd+=(--parasite-profile "$PARASITE_PROFILE")
           fi
+          [ -n "$FIREWALL_PEER_IPV6" ] && cmd+=(--firewall-peer-ipv6 "$FIREWALL_PEER_IPV6")
+          [ -n "$FIREWALL_TURN_RELAY_IP" ] && cmd+=(--firewall-turn-relay-ip "$FIREWALL_TURN_RELAY_IP")
           [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
           [ -n "$REPO" ] && cmd+=(--repo "$REPO")
           OUT_MSG="$("${cmd[@]}" 2>&1)" || RC=$?

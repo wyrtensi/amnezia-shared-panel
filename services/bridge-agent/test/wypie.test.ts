@@ -495,7 +495,7 @@ describe("wypie status reader & transport schema", () => {
       }).success,
     ).toBe(true);
 
-    // Base64 SPKI pin is also accepted with cdnWsTls: true.
+    // Base64 SPKI pin (43-char unpadded & 43-char + '=') accepted; 33-byte / overlong rejected.
     expect(
       transportRequestSchema.safeParse({
         ...baseReq,
@@ -503,6 +503,73 @@ describe("wypie status reader & transport schema", () => {
         cdnWsSpkiPin: "A".repeat(43) + "=",
       }).success,
     ).toBe(true);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        cdnWsTls: true,
+        cdnWsSpkiPin: "A".repeat(43),
+      }).success,
+    ).toBe(true);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        cdnWsTls: true,
+        cdnWsSpkiPin: "A".repeat(44) + "==",
+      }).success,
+    ).toBe(false);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        cdnWsTls: true,
+        cdnWsSpkiPin: "A".repeat(44),
+      }).success,
+    ).toBe(false);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        cdnWsTls: true,
+        cdnWsSpkiPin: "A".repeat(43) + "==",
+      }).success,
+    ).toBe(false);
+
+    // Optional listener firewall scoping wire fields: firewallPeerIpv6 (plain IPv6) and firewallTurnRelayIp (plain IPv4/IPv6).
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        firewallPeerIpv6: "2001:db8:9::1",
+        firewallTurnRelayIp: "203.0.113.50",
+      }).success,
+    ).toBe(true);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        firewallTurnRelayIp: "2001:db8:50::1",
+      }).success,
+    ).toBe(true);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        firewallPeerIpv6: "198.51.100.10",
+      }).success,
+    ).toBe(false);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        firewallPeerIpv6: "2001:db8:9::/64",
+      }).success,
+    ).toBe(false);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        firewallTurnRelayIp: "203.0.113.50:3478",
+      }).success,
+    ).toBe(false);
+    expect(
+      transportRequestSchema.safeParse({
+        ...baseReq,
+        firewallTurnRelayIp: "2001:db8:50::/64",
+      }).success,
+    ).toBe(false);
 
     // Mutual requirement: cdnWsTls without cdnWsSpkiPin fails, and vice versa.
     expect(

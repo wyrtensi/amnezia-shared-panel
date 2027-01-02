@@ -311,6 +311,8 @@ export type NodeTransportRequestPayload = {
   mirageMode?: "off" | "citadel" | "full";
   morphProfile?: "auto" | "uniform" | "srtp" | "quic" | "dns-edns0";
   parasiteProfile?: "off" | "openssh-git" | "webrtc-720p" | "dot-853";
+  firewallPeerIpv6?: string;
+  firewallTurnRelayIp?: string;
 };
 
 export type NodeTransportStatus = {

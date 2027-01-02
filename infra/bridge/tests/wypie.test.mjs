@@ -1282,3 +1282,296 @@ exit 0
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("review fixes #6 and #4: strict 32-byte SPKI pin, listener firewall scoping flags, and IPv6 CIDR safety", () => {
+  const baseArgs = [
+    "--route-id", ROUTE_ID,
+    "--node-ip", "198.51.100.10",
+    "--remote-port", "41004",
+    "--transport-port", "15104",
+    "--wan-if", "eth0",
+    "--dry-run",
+  ];
+
+  // Finding #6: SPKI pin exact 32-byte SHA-256 digest in install-wypie-bridge.sh.
+  assert.equal(run([...baseArgs, "--cdn-ws-tls", "--cdn-ws-spki-pin", "A".repeat(43)]).status, 0);
+  assert.equal(run([...baseArgs, "--cdn-ws-tls", "--cdn-ws-spki-pin", "A".repeat(43) + "="]).status, 0);
+  assert.equal(run([...baseArgs, "--cdn-ws-tls", "--cdn-ws-spki-pin", "b".repeat(64)]).status, 0);
+  assert.equal(run([...baseArgs, "--cdn-ws-tls", "--cdn-ws-spki-pin", "A".repeat(44) + "=="]).status, 2);
+  assert.equal(run([...baseArgs, "--cdn-ws-tls", "--cdn-ws-spki-pin", "A".repeat(44)]).status, 2);
+  assert.equal(run([...baseArgs, "--cdn-ws-tls", "--cdn-ws-spki-pin", "A".repeat(43) + "=="]).status, 2);
+
+  // Finding #4: Invalid --firewall-peer-ipv6 and --firewall-turn-relay-ip are rejected.
+  assert.equal(run([...baseArgs, "--firewall-peer-ipv6", "198.51.100.10"]).status, 2);
+  assert.equal(run([...baseArgs, "--firewall-peer-ipv6", "2001:db8:9::/64"]).status, 2);
+  assert.equal(run([...baseArgs, "--firewall-peer-ipv6", "[2001:db8:9::1]:5000"]).status, 2);
+  assert.equal(run([...baseArgs, "--firewall-turn-relay-ip", "203.0.113.50:3478"]).status, 2);
+  assert.equal(run([...baseArgs, "--firewall-turn-relay-ip", "2001:db8:50::/64"]).status, 2);
+  assert.equal(run([...baseArgs, "--firewall-turn-relay-ip", "not-an-ip"]).status, 2);
+
+  const src = readFileSync(SCRIPT, "utf8");
+  const fwMatch = /cat >"\$NEW_FW" <<'FWEOF'\n([\s\S]*?)\nFWEOF/.exec(src);
+  assert.ok(fwMatch, "embedded fw.sh heredoc not found");
+
+  const dir = mkdtempSync(join(tmpdir(), "wp-br-fw-fix46-"));
+  try {
+    const fwPath = join(dir, "fw.sh");
+    writeFileSync(fwPath, fwMatch[1] + "\n", { mode: 0o755 });
+    const mockBin = join(dir, "mock-bin");
+    mkdirSync(mockBin, { recursive: true });
+    const fwLog = join(dir, "fw.log");
+    const mockTool = (name) =>
+      `#!/bin/bash
+printf '%s %s\\n' ${JSON.stringify(name)} "$*" >> ${JSON.stringify(fwLog)}
+if [[ "$*" == *" -D "* ]]; then
+  exit 1
+fi
+exit 0
+`;
+    writeFileSync(join(mockBin, "iptables"), mockTool("iptables"), { mode: 0o755 });
+    writeFileSync(join(mockBin, "ip6tables"), mockTool("ip6tables"), { mode: 0o755 });
+    const fwEnv = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+
+    // 1. Listener --turn-bind (IPv4) + --firewall-turn-relay-ip (IPv4): scoped to relay IPv4/32, never in EXTRA_ARGS.
+    const turnV4Plan = run([
+      ...baseArgs,
+      "--turn-bind", "0.0.0.0:3478",
+      "--firewall-turn-relay-ip", "203.0.113.50",
+    ]);
+    assert.equal(turnV4Plan.status, 0, turnV4Plan.stderr);
+    assert.match(turnV4Plan.stdout, /turn_relay_ip=203\.0\.113\.50/);
+    assert.doesNotMatch(turnV4Plan.stdout, /--firewall-turn-relay-ip/);
+    const turnV4Relay = /turn_relay_ip=(\S+)/.exec(turnV4Plan.stdout)?.[1];
+    assert.equal(turnV4Relay, "203.0.113.50");
+
+    writeFileSync(fwLog, "");
+    let res = spawnSync(
+      "bash",
+      [
+        fwPath, "up", ROUTE_ID,
+        "198.51.100.10", "eth0", "false", "false", "41100", "41131",
+        "forward", "0", "-", "0", "0", "false",
+        "0", "0", "v4", "v4", "-",
+        "0", "v4", "0", "v4", "0", "0", "v4",
+        "0", "v4", "3478", "v4", turnV4Relay, "-",
+      ],
+      { encoding: "utf8", env: fwEnv },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    let log = readFileSync(fwLog, "utf8");
+    assert.match(log, /iptables -w 5 -t filter -I INPUT 1 -i eth0 -s 203\.0\.113\.50\/32 -p udp --dport 3478 -j ACCEPT/);
+
+    // 2. Listener --turn-bind (IPv6) + --firewall-turn-relay-ip (IPv6): scoped to relay IPv6/128, never in EXTRA_ARGS.
+    const turnV6Plan = run([
+      ...baseArgs,
+      "--turn-bind", "[::]:3478",
+      "--firewall-turn-relay-ip", "2001:db8:50::1",
+    ]);
+    assert.equal(turnV6Plan.status, 0, turnV6Plan.stderr);
+    assert.match(turnV6Plan.stdout, /turn_relay_ip=2001:db8:50::1/);
+    assert.doesNotMatch(turnV6Plan.stdout, /--firewall-turn-relay-ip/);
+    const turnV6Relay = /turn_relay_ip=(\S+)/.exec(turnV6Plan.stdout)?.[1];
+    assert.equal(turnV6Relay, "2001:db8:50::1");
+
+    writeFileSync(fwLog, "");
+    res = spawnSync(
+      "bash",
+      [
+        fwPath, "up", ROUTE_ID,
+        "198.51.100.10", "eth0", "false", "false", "41100", "41131",
+        "forward", "0", "-", "0", "0", "false",
+        "0", "0", "v4", "v4", "-",
+        "0", "v4", "0", "v4", "0", "0", "v4",
+        "0", "v4", "3478", "v6", turnV6Relay, "-",
+      ],
+      { encoding: "utf8", env: fwEnv },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    log = readFileSync(fwLog, "utf8");
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:50::1\/128 -p udp --dport 3478 -j ACCEPT/);
+
+    // 3. Listener --srtp-bind [::]:5000 + --firewall-peer-ipv6: scoped to /128, never in EXTRA_ARGS.
+    const srtpPlan = run([
+      ...baseArgs,
+      "--srtp-bind", "[::]:5000",
+      "--firewall-peer-ipv6", "2001:db8:9::1",
+    ]);
+    assert.equal(srtpPlan.status, 0, srtpPlan.stderr);
+    assert.match(srtpPlan.stdout, /peer_ipv6=2001:db8:9::1/);
+    assert.doesNotMatch(srtpPlan.stdout, /--firewall-peer-ipv6/);
+    const srtpPeerV6 = /peer_ipv6=(\S+)/.exec(srtpPlan.stdout)?.[1];
+    assert.equal(srtpPeerV6, "2001:db8:9::1");
+
+    writeFileSync(fwLog, "");
+    res = spawnSync(
+      "bash",
+      [
+        fwPath, "up", ROUTE_ID,
+        "198.51.100.10", "eth0", "false", "false", "41100", "41131",
+        "forward", "0", "-", "0", "0", "false",
+        "0", "0", "v4", "v4", srtpPeerV6,
+        "0", "v4", "0", "v4", "0", "5000", "v6",
+        "0", "v4", "0", "v4", "-", "-",
+      ],
+      { encoding: "utf8", env: fwEnv },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    log = readFileSync(fwLog, "utf8");
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:9::1\/128 -p udp --dport 5000 -j ACCEPT/);
+
+    // 4. Listener + --ipv6-anyip-peer-prefix (no remote/addr/firewallPeerIpv6): scoped to /64 WITHOUT /128!
+    const prefixPlan = run([
+      ...baseArgs,
+      "--srtp-bind", "[::]:5000",
+      "--ipv6-anyip-peer-prefix", "2001:db8:2::/64",
+    ]);
+    assert.equal(prefixPlan.status, 0, prefixPlan.stderr);
+    const prefixPeerV6 = /peer_ipv6=(\S+)/.exec(prefixPlan.stdout)?.[1];
+    assert.equal(prefixPeerV6, "2001:db8:2::/64");
+
+    writeFileSync(fwLog, "");
+    res = spawnSync(
+      "bash",
+      [
+        fwPath, "up", ROUTE_ID,
+        "198.51.100.10", "eth0", "false", "false", "41100", "41131",
+        "forward", "0", "-", "443", "8443", "false",
+        "0", "0", "v6", "v6", prefixPeerV6,
+        "9443", "v6", "2222", "v6", "0", "5000", "v6",
+        "0", "v4", "3478", "v6", "-", "2001:db8:2::/64",
+      ],
+      { encoding: "utf8", env: fwEnv },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    log = readFileSync(fwLog, "utf8");
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::\/64 -p tcp --dport 443 -j ACCEPT/);
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::\/64 -p udp --dport 8443 -j ACCEPT/);
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::\/64 -p tcp --dport 9443 -j ACCEPT/);
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::\/64 -p tcp --dport 2222 -j ACCEPT/);
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::\/64 -p udp --dport 5000 -j ACCEPT/);
+    assert.match(log, /ip6tables -w 5 -t filter -I INPUT 1 -i eth0 -s 2001:db8:2::\/64 -p udp --dport 3478 -j ACCEPT/);
+    assert.doesNotMatch(log, /\/64\/128/);
+
+    // Prune with 60 args still cleanly deletes the /64-scoped rule.
+    writeFileSync(fwLog, "");
+    res = spawnSync(
+      "bash",
+      [
+        fwPath, "prune", ROUTE_ID,
+        // old (30 args)
+        "198.51.100.10", "eth0", "false", "false", "41100", "41131",
+        "forward", "0", "-", "0", "0", "false",
+        "0", "0", "v4", "v4", prefixPeerV6,
+        "0", "v4", "0", "v4", "0", "5000", "v6",
+        "0", "v4", "0", "v4", "-", "-",
+        // new (30 args)
+        "198.51.100.10", "eth0", "false", "false", "41100", "41131",
+        "forward", "0", "-", "0", "0", "false",
+        "0", "0", "v4", "v4", "-",
+        "0", "v4", "0", "v4", "0", "0", "v4",
+        "0", "v4", "0", "v4", "-", "-",
+      ],
+      { encoding: "utf8", env: fwEnv },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    log = readFileSync(fwLog, "utf8");
+    assert.match(log, /ip6tables -w 5 -t filter -D INPUT -i eth0 -s 2001:db8:2::\/64 -p udp --dport 5000 -j ACCEPT/);
+    assert.doesNotMatch(log, /\/64\/128/);
+
+    // 5. transport-apply.sh forwards firewallPeerIpv6 & firewallTurnRelayIp, accepts 43-char SPKI pins, and rejects invalid values.
+    const scriptsDir = join(dir, "bridge/scripts");
+    const reqDir = join(dir, "spool/requests");
+    const resDir = join(dir, "spool/results");
+    const lockDir = join(dir, "lock");
+    mkdirSync(scriptsDir, { recursive: true });
+    mkdirSync(reqDir, { recursive: true });
+    mkdirSync(resDir, { recursive: true });
+
+    const captureFile = join(dir, "capture.txt");
+    writeFileSync(
+      join(scriptsDir, "install-wypie-bridge.sh"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" > ${JSON.stringify(captureFile)}
+echo "bridge-applied-ok"
+`,
+      { mode: 0o755 },
+    );
+
+    const applyEnv = {
+      ...process.env,
+      AMNEZIA_BRIDGE_DIR: join(dir, "bridge"),
+      BRIDGE_TRANSPORT_SPOOL_DIR: join(dir, "spool"),
+      BRIDGE_TRANSPORT_LOCK_DIR: lockDir,
+      WYPIE_ETC_DIR: join(dir, "etc"),
+    };
+
+    const runApply = (opId, payload) => {
+      writeFileSync(join(reqDir, `${opId}.json`), JSON.stringify({ operationId: opId, action: "apply_wypie", routeId: ROUTE_ID, remotePort: 41004, nodeIp: "198.51.100.10", transportPort: 15104, psk: "a".repeat(64), ...payload }));
+      const r = spawnSync("bash", [TRANSPORT_APPLY], { encoding: "utf8", env: applyEnv });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(readFileSync(join(resDir, `${opId}.json`), "utf8"));
+    };
+
+    // Valid forwarding with IPv4 turn relay + IPv6 peer + 43-char unpadded SPKI pin.
+    const ok1 = runApply("11111111-aaaa-4bbb-8ccc-000000000001", {
+      srtpBind: "[::]:5000",
+      turnBind: "0.0.0.0:3478",
+      cdnWsTls: true,
+      cdnWsSpkiPin: "A".repeat(43),
+      firewallPeerIpv6: "2001:db8:9::1",
+      firewallTurnRelayIp: "203.0.113.50",
+    });
+    assert.equal(ok1.ok, true, ok1.message);
+    let captured = readFileSync(captureFile, "utf8");
+    assert.match(captured, /--firewall-peer-ipv6 2001:db8:9::1/);
+    assert.match(captured, /--firewall-turn-relay-ip 203\.0\.113\.50/);
+
+    // Valid forwarding with IPv6 turn relay + 43-char '=' padded SPKI pin.
+    const ok2 = runApply("11111111-aaaa-4bbb-8ccc-000000000002", {
+      turnBind: "[::]:3478",
+      cdnWsTls: true,
+      cdnWsSpkiPin: "A".repeat(43) + "=",
+      firewallTurnRelayIp: "2001:db8:50::1",
+    });
+    assert.equal(ok2.ok, true, ok2.message);
+    captured = readFileSync(captureFile, "utf8");
+    assert.match(captured, /--firewall-turn-relay-ip 2001:db8:50::1/);
+
+    // Reject 33-byte base64 SPKI pin (44 chars + '==').
+    const badPin = runApply("11111111-aaaa-4bbb-8ccc-000000000003", {
+      cdnWsTls: true,
+      cdnWsSpkiPin: "A".repeat(44) + "==",
+    });
+    assert.equal(badPin.ok, false);
+    assert.match(badPin.message, /invalid cdnWsSpkiPin/);
+
+    // Reject invalid firewallPeerIpv6 (IPv4 and CIDR).
+    const badPeerV4 = runApply("11111111-aaaa-4bbb-8ccc-000000000004", {
+      firewallPeerIpv6: "198.51.100.10",
+    });
+    assert.equal(badPeerV4.ok, false);
+    assert.match(badPeerV4.message, /invalid firewallPeerIpv6/);
+
+    const badPeerCidr = runApply("11111111-aaaa-4bbb-8ccc-000000000005", {
+      firewallPeerIpv6: "2001:db8:9::/64",
+    });
+    assert.equal(badPeerCidr.ok, false);
+    assert.match(badPeerCidr.message, /invalid firewallPeerIpv6/);
+
+    // Reject invalid firewallTurnRelayIp (socket addr with port and CIDR).
+    const badRelayPort = runApply("11111111-aaaa-4bbb-8ccc-000000000006", {
+      firewallTurnRelayIp: "203.0.113.50:3478",
+    });
+    assert.equal(badRelayPort.ok, false);
+    assert.match(badRelayPort.message, /invalid firewallTurnRelayIp/);
+
+    const badRelayCidr = runApply("11111111-aaaa-4bbb-8ccc-000000000007", {
+      firewallTurnRelayIp: "2001:db8:50::/64",
+    });
+    assert.equal(badRelayCidr.ok, false);
+    assert.match(badRelayCidr.message, /invalid firewallTurnRelayIp/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

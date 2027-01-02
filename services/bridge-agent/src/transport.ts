@@ -35,7 +35,7 @@ const SNI_RE =
 const PATH_RE = /^\/[A-Za-z0-9._~:@+%,/-]{0,127}$/;
 const B64_RE = /^[A-Za-z0-9+/_-]{2,804}={0,2}$/;
 const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
-const SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43,44}={0,2})$/;
+const SPKI_PIN_RE = /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}=?)$/;
 const SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const DOWNLOAD_BASE_URL_RE = /^https:\/\/[^\s"'<>]{1,500}$/;
 const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
@@ -333,6 +333,8 @@ export const applyWypieSchema = z
     mirageMode: z.enum(["off", "citadel", "full"]).optional(),
     morphProfile: z.enum(["auto", "uniform", "srtp", "quic", "dns-edns0"]).optional(),
     parasiteProfile: z.enum(["off", "openssh-git", "webrtc-720p", "dot-853"]).optional(),
+    firewallPeerIpv6: wypieIpv6AddrSchema.optional(),
+    firewallTurnRelayIp: z.union([ipv4Schema, wypieIpv6AddrSchema]).optional(),
     version: z.string().regex(VERSION_TAG).optional(),
     repo: z.string().regex(REPO).optional(),
   })
