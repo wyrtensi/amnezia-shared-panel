@@ -38,6 +38,33 @@ const PSK_RE = /^[0-9a-fA-F]{64}$|^[A-Za-z0-9+/_-]{43,44}={0,2}$/;
 const SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const DOWNLOAD_BASE_URL_RE = /^https:\/\/[^\s"'<>]{1,500}$/;
 const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
+const WYPIE_L35_PROTO_SCHEMA = z.enum([
+  "esp",
+  "gre",
+  "l2tpv3",
+  "mpls",
+  "sit",
+  "ipip",
+  "udplite",
+  "sctp",
+]);
+const isValidSocketAddr = (value: string): boolean => {
+  const v4 = /^((?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}):([1-9]\d{0,4})$/.exec(value);
+  if (v4) {
+    const octets = v4[1]!.split(".").map(Number);
+    const port = Number(v4[2]);
+    return octets.every((o) => o <= 255) && port >= 1 && port <= 65_535;
+  }
+  const v6 = /^\[([0-9A-Fa-f:]+)\]:([1-9]\d{0,4})$/.exec(value);
+  if (v6) {
+    const port = Number(v6[2]);
+    return isIP(v6[1]!) === 6 && port >= 1 && port <= 65_535;
+  }
+  return false;
+};
+const wypieSocketAddrSchema = z.string().min(3).max(64).refine(isValidSocketAddr, {
+  message: "must be IPv4:PORT or [IPv6]:PORT with port 1..65535",
+});
 const wireTransportSchema = z.enum(["faketcp", "esp", "l2tpv3"]);
 const cipherSchema = z.enum(["chacha20poly1305", "none"]);
 
@@ -233,6 +260,17 @@ export const applyWypieSchema = z
     autoFailoverDelaySec: z.number().int().min(5).max(300).optional(),
     autoFailback: z.boolean().optional(),
     autoFailbackProbeSec: z.number().int().min(30).max(3600).optional(),
+    enableSynapse: z.boolean().optional(),
+    l35Protos: z.array(WYPIE_L35_PROTO_SCHEMA).max(8).optional(),
+    enableIcmpReply: z.boolean().optional(),
+    enableStunMorph: z.boolean().optional(),
+    tlsListen: wypieSocketAddrSchema.optional(),
+    tlsRemote: wypieSocketAddrSchema.optional(),
+    tlsDecoy: wypieSocketAddrSchema.optional(),
+    tlsSni: z.string().min(1).max(253).regex(SNI_RE).optional(),
+    quicBind: wypieSocketAddrSchema.optional(),
+    quicRemote: wypieSocketAddrSchema.optional(),
+    quicDecoy: wypieSocketAddrSchema.optional(),
     version: z.string().regex(VERSION_TAG).optional(),
     repo: z.string().regex(REPO).optional(),
   })
@@ -247,6 +285,13 @@ export const applyWypieSchema = z
         code: "custom",
         path: ["tcp2PortEnd"],
         message: "tcp2PortEnd must be >= tcp2PortStart",
+      });
+    }
+    if (v.l35Protos && new Set(v.l35Protos).size !== v.l35Protos.length) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["l35Protos"],
+        message: "l35Protos must not contain duplicate entries",
       });
     }
   });

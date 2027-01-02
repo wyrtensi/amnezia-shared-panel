@@ -7,6 +7,8 @@ import {
   BRIDGE_WYTUNNEL_DEFAULT_POOL_SIZE,
   WYPIE_BIDIRECTIONAL_CAPABILITY,
   WYPIE_BIDIRECTIONAL_MIN_VERSION,
+  WYPIE_V14_CAPABILITY,
+  WYPIE_V14_MIN_VERSION,
   WYPIE_FALLBACK_TAG,
   WYTUNNEL_BIDIRECTIONAL_CAPABILITY,
   WYTUNNEL_BIDIRECTIONAL_MIN_VERSION,
@@ -25,7 +27,10 @@ import {
   isWytunnelVersionOutdated,
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
+  wypieConfigHasV14Features,
   wypieConfigNeedsReversePort,
+  wypieQuicCarrierEnabled,
+  wypieTlsCarrierEnabled,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresPsk,
   wytunnelConfigRequiresRawTransports,
@@ -698,6 +703,8 @@ export class BridgeTransportController {
     const bridgeWypieBidirectional = bridgeCap.capabilities.includes(
       WYPIE_BIDIRECTIONAL_CAPABILITY,
     );
+    const nodeWypieV14 = nodeCap.capabilities.includes(WYPIE_V14_CAPABILITY);
+    const bridgeWypieV14 = bridgeCap.capabilities.includes(WYPIE_V14_CAPABILITY);
 
     const cfg = normalizeWytunnelTransportConfig(ctx.route.transportConfigJson);
     const wypieCfg = normalizeWypieTransportConfig(ctx.route.transportConfigJson);
@@ -800,6 +807,29 @@ export class BridgeTransportController {
           );
         }
       }
+      if (wypieConfigHasV14Features(wypieCfg)) {
+        if (!bridgeWypieV14) {
+          throw new ApiError(
+            409,
+            "Bridge agent does not support WyPie v1.4+ Synapse/L3.5/:443 transport options (wypie.synapse.v1); update bridge-agent first",
+            "BRIDGE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (!nodeWypieV14) {
+          throw new ApiError(
+            409,
+            "Node agent does not support WyPie v1.4+ Synapse/L3.5/:443 transport options (wypie.synapse.v1); update node-agent first",
+            "NODE_TRANSPORT_UNSUPPORTED",
+          );
+        }
+        if (isWypieVersionOutdated(version, WYPIE_V14_MIN_VERSION)) {
+          throw new ApiError(
+            409,
+            `WyPie ${version} does not support v1.4+ Synapse/L3.5/:443 transport options; requires >= v${WYPIE_V14_MIN_VERSION}`,
+            "WYPIE_VERSION_UNSUPPORTED",
+          );
+        }
+      }
       const udpPoolStart = ctx.bridge.udpPortStart || BRIDGE_DEFAULT_UDP_PORT_START;
       const transportPort =
         ctx.route.transportPort ??
@@ -840,6 +870,27 @@ export class BridgeTransportController {
           .where(eq(vpnBridgeRoutes.id, ctx.route.id));
       }
 
+      const tlsEnabled = wypieTlsCarrierEnabled(wypieCfg);
+      const quicEnabled = wypieQuicCarrierEnabled(wypieCfg);
+      const isReverse443 =
+        wypieCfg.connectMode === "reverse" ||
+        (wypieCfg.connectMode === "auto" && wypieCfg.autoPreferredDirection === "reverse");
+      const listenerCarrierFields: Record<string, unknown> = {
+        ...(tlsEnabled && wypieCfg.tlsListen ? { tlsListen: wypieCfg.tlsListen } : {}),
+        ...(tlsEnabled && wypieCfg.tlsDecoy ? { tlsDecoy: wypieCfg.tlsDecoy } : {}),
+        ...(quicEnabled && wypieCfg.quicBind ? { quicBind: wypieCfg.quicBind } : {}),
+        ...(quicEnabled && wypieCfg.quicDecoy ? { quicDecoy: wypieCfg.quicDecoy } : {}),
+      };
+      const dialerCarrierFields: Record<string, unknown> = {
+        ...(tlsEnabled && wypieCfg.tlsRemote ? { tlsRemote: wypieCfg.tlsRemote } : {}),
+        ...(quicEnabled && wypieCfg.quicRemote ? { quicRemote: wypieCfg.quicRemote } : {}),
+      };
+      const exitCarrierFields: Record<string, unknown> = isReverse443
+        ? dialerCarrierFields
+        : listenerCarrierFields;
+      const bridgeCarrierFields: Record<string, unknown> = isReverse443
+        ? listenerCarrierFields
+        : dialerCarrierFields;
       const commonWypieFields: Record<string, unknown> = {
         enableEsp: wypieCfg.enableEsp,
         enableTcp2: wypieCfg.enableTcp2,
@@ -852,6 +903,11 @@ export class BridgeTransportController {
         enableCanary: wypieCfg.enableCanary,
         canaryIntervalMs: wypieCfg.canaryIntervalMs,
         grantPps: wypieCfg.grantPps,
+        ...(wypieCfg.enableSynapse ? { enableSynapse: true } : {}),
+        ...(wypieCfg.l35Protos.length > 0 ? { l35Protos: wypieCfg.l35Protos } : {}),
+        ...(wypieCfg.enableIcmpReply ? { enableIcmpReply: true } : {}),
+        ...(wypieCfg.enableStunMorph ? { enableStunMorph: true } : {}),
+        ...(tlsEnabled && wypieCfg.tlsSni ? { tlsSni: wypieCfg.tlsSni } : {}),
         ...(isWypieBidirectional
           ? {
               connectMode: wypieCfg.connectMode,
@@ -910,6 +966,7 @@ export class BridgeTransportController {
             remotePort: ctx.route.publicUdpPort,
             transportPort,
             ...commonWypieFields,
+            ...exitCarrierFields,
           });
           steps.push({ target: "node", action: "stage_wypie", ...nodeStage });
           if (!nodeStage.ok) {
@@ -945,6 +1002,7 @@ export class BridgeTransportController {
                 ...(bridgeWypieBidirectional ? { bridgeIp: ctx.bridge.publicIpv4 } : {}),
                 transportPort,
                 ...commonWypieFields,
+                ...bridgeCarrierFields,
               });
               steps.push({ target: "bridge", action: "apply_wypie", ...bridgeApply });
               if (!bridgeApply.ok) {

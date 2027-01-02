@@ -77,6 +77,35 @@ is_port() {
   [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
+is_socket_addr() {
+  local val="$1" host port
+  if [[ "$val" =~ ^\[([0-9A-Fa-f:]+)\]:([0-9]+)$ ]]; then
+    host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}"
+    [[ "$host" == *:* ]] && is_port "$port"
+    return $?
+  elif [[ "$val" =~ ^([0-9.]+):([0-9]+)$ ]]; then
+    host="${BASH_REMATCH[1]}" port="${BASH_REMATCH[2]}"
+    is_ipv4 "$host" && is_port "$port"
+    return $?
+  fi
+  return 1
+}
+
+validate_l35_protos() {
+  local csv="$1" raw_p p
+  [ -n "$csv" ] || return 0
+  IFS=',' read -ra _items <<<"$csv"
+  for raw_p in "${_items[@]}"; do
+    p="$(printf '%s' "$raw_p" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    [ -n "$p" ] || continue
+    case "$p" in
+      esp|gre|l2tpv3|mpls|sit|ipip|udplite|sctp) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
+
 [ -e "$REQUEST" ] || exit 0
 
 mkdir -p "$LOCK_DIR"
@@ -398,6 +427,17 @@ case "$ACTION" in
     AUTO_FAILOVER_DELAY="$(json_number autoFailoverDelaySec)"
     AUTO_FAILBACK="$(json_bool autoFailback)"
     AUTO_FAILBACK_PROBE="$(json_number autoFailbackProbeSec)"
+    ENABLE_SYNAPSE="$(json_bool enableSynapse)"
+    L35_PROTOS="$(json_str_array l35Protos)"
+    ENABLE_ICMP_REPLY="$(json_bool enableIcmpReply)"
+    ENABLE_STUN_MORPH="$(json_bool enableStunMorph)"
+    TLS_LISTEN="$(json_string tlsListen)"
+    TLS_REMOTE="$(json_string tlsRemote)"
+    TLS_DECOY="$(json_string tlsDecoy)"
+    TLS_SNI="$(json_string tlsSni)"
+    QUIC_BIND="$(json_string quicBind)"
+    QUIC_REMOTE="$(json_string quicRemote)"
+    QUIC_DECOY="$(json_string quicDecoy)"
     VERSION="$(json_string version)"
     REPO="$(json_string repo)"
     is_ipv4 "$BRIDGE_IP" || fail_out "invalid bridgeIp"
@@ -416,6 +456,19 @@ case "$ACTION" in
     fi
     if [ -n "$AUTO_PREFERRED" ] && [ "$AUTO_PREFERRED" != "forward" ] && [ "$AUTO_PREFERRED" != "reverse" ]; then
       fail_out "invalid autoPreferredDirection"
+    fi
+    if [ -n "$L35_PROTOS" ] && ! validate_l35_protos "$L35_PROTOS"; then
+      fail_out "invalid l35Protos"
+    fi
+    for _pair in "tlsListen:${TLS_LISTEN}" "tlsRemote:${TLS_REMOTE}" "tlsDecoy:${TLS_DECOY}" "quicBind:${QUIC_BIND}" "quicRemote:${QUIC_REMOTE}" "quicDecoy:${QUIC_DECOY}"; do
+      _name="${_pair%%:*}"
+      _val="${_pair#*:}"
+      if [ -n "$_val" ] && ! is_socket_addr "$_val"; then
+        fail_out "invalid ${_name}"
+      fi
+    done
+    if [ -n "$TLS_SNI" ] && { [ "${#TLS_SNI}" -gt 253 ] || [[ ! "$TLS_SNI" =~ $SNI_RE ]]; }; then
+      fail_out "invalid tlsSni"
     fi
     mkdir -p "$WYPIE_ETC_DIR" || fail_out "failed to create ${WYPIE_ETC_DIR}"
     PSK_PATH="${WYPIE_ETC_DIR}/${ROUTE_ID}.psk"
@@ -459,6 +512,19 @@ case "$ACTION" in
       fi
       [ -n "$AUTO_FAILBACK_PROBE" ] && cmd+=(--auto-failback-probe "$AUTO_FAILBACK_PROBE")
     fi
+    [ "$ENABLE_SYNAPSE" = "true" ] && cmd+=(--enable-synapse)
+    [ -n "$L35_PROTOS" ] && cmd+=(--l35-protos "$L35_PROTOS")
+    [ "$ENABLE_ICMP_REPLY" = "true" ] && cmd+=(--enable-icmp-reply)
+    [ "$ENABLE_STUN_MORPH" = "true" ] && cmd+=(--enable-stun-morph)
+    [ -n "$TLS_LISTEN" ] && cmd+=(--tls-listen "$TLS_LISTEN")
+    [ -n "$TLS_REMOTE" ] && cmd+=(--tls-remote "$TLS_REMOTE")
+    [ -n "$TLS_DECOY" ] && cmd+=(--tls-decoy "$TLS_DECOY")
+    if [ -n "$TLS_SNI" ] && { [ -n "$TLS_LISTEN" ] || [ -n "$TLS_REMOTE" ]; }; then
+      cmd+=(--tls-sni "$TLS_SNI")
+    fi
+    [ -n "$QUIC_BIND" ] && cmd+=(--quic-bind "$QUIC_BIND")
+    [ -n "$QUIC_REMOTE" ] && cmd+=(--quic-remote "$QUIC_REMOTE")
+    [ -n "$QUIC_DECOY" ] && cmd+=(--quic-decoy "$QUIC_DECOY")
     [ -n "$VERSION" ] && cmd+=(--version "$VERSION")
     [ -n "$REPO" ] && cmd+=(--repo "$REPO")
     if ! "${cmd[@]}" >>"$LOG" 2>&1; then

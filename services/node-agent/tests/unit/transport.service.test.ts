@@ -294,10 +294,11 @@ describe("TransportService", () => {
     expect(stopped.action).toBe("stop_wypie");
   });
 
-  it("advertises wypie.bidirectional.v1 and validates bidirectional stage_wypie fields", async () => {
+  it("advertises wypie.bidirectional.v1 and wypie.synapse.v1 and validates bidirectional stage_wypie fields", async () => {
     const svc = new TransportService({ spoolDir });
     const st = await svc.getStatus();
     expect(st.capabilities).toContain("wypie.bidirectional.v1");
+    expect(st.capabilities).toContain("wypie.synapse.v1");
 
     const psk = "d".repeat(64);
     const staged = await svc.requestTransport({
@@ -344,6 +345,67 @@ describe("TransportService", () => {
         psk,
         connectMode: "reverse",
         reverseTransportPort: 70000,
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+  });
+
+  it("validates WyPie v1.4+ Synapse, L3.5, ICMP, STUN, and :443 stage_wypie fields", async () => {
+    const svc = new TransportService({ spoolDir });
+    const psk = "e".repeat(64);
+    const staged = await svc.requestTransport({
+      action: "stage_wypie",
+      routeId: ROUTE_ID,
+      bridgeIp: "198.51.100.10",
+      transportPort: 15104,
+      psk,
+      enableSynapse: true,
+      l35Protos: ["esp", "gre", "ipip", "sctp"],
+      enableIcmpReply: true,
+      enableStunMorph: true,
+      tlsListen: "0.0.0.0:443",
+      tlsDecoy: "127.0.0.1:8443",
+      tlsSni: "cdn.example.com",
+      quicBind: "0.0.0.0:443",
+      quicDecoy: "127.0.0.1:8443",
+      version: "v1.4.0",
+    });
+    expect(staged.action).toBe("stage_wypie");
+    await fs.unlink(path.join(spoolDir, "request.json"));
+    await fs.writeFile(
+      path.join(spoolDir, "result.json"),
+      JSON.stringify({ id: staged.id, action: "stage_wypie", ok: true, message: "ok" }),
+    );
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wypie",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk,
+        l35Protos: ["gre", "gre"],
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wypie",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk,
+        tlsSni: "invalid sni!",
+      }),
+    ).rejects.toBeInstanceOf(APIError);
+
+    await expect(
+      svc.requestTransport({
+        action: "stage_wypie",
+        routeId: ROUTE_ID,
+        bridgeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk,
+        quicBind: "bad-addr",
       }),
     ).rejects.toBeInstanceOf(APIError);
   });

@@ -154,9 +154,11 @@ describe("wypie status reader & transport schema", () => {
     };
     expect(identity(baseCtx).capabilities).not.toContain("wypie.v1");
     expect(identity(baseCtx).capabilities).not.toContain("wypie.bidirectional.v1");
+    expect(identity(baseCtx).capabilities).not.toContain("wypie.synapse.v1");
     const readyCaps = identity({ ...baseCtx, hasWypieRunDir: () => true }).capabilities;
     expect(readyCaps).toContain("wypie.v1");
     expect(readyCaps).toContain("wypie.bidirectional.v1");
+    expect(readyCaps).toContain("wypie.synapse.v1");
   });
 
   it("parses bidirectional WyPie telemetry and validates bidirectional apply_wypie fields", () => {
@@ -219,6 +221,150 @@ describe("wypie status reader & transport schema", () => {
         psk: "a".repeat(64),
         connectMode: "auto",
         autoFailoverDelaySec: 2,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("parses WyPie v1.4+ Synapse/L3.5/TLS telemetry and validates v1.4+ apply_wypie fields", () => {
+    const t = parseWypieTelemetry({
+      version: "1.4.0",
+      mode: "udp_relay",
+      handshakeComplete: true,
+      citadelAlive: 4,
+      workhorseAlive: 16,
+      halfOpenHandshakes: 2,
+      tlsStreamRotations: 5,
+      quarantineTransitionsTotal: 3,
+      activeUplinkCarrier: "DirectUdp",
+      activeDownlinkCarrier: "RawEsp",
+      aliveCarriersMask: 0b1011,
+      carrierSwitchesTotal: 4,
+      lastSwitchReason: "probing_loss",
+      antiFlapCooldownMs: 12000,
+      zeroHeaderFallbackActive: true,
+      peers: [
+        {
+          synapsePhase: "VerifiedOnline",
+          localRxCarrierMask: 3,
+          peerRxCarrierMask: 7,
+          pathDecision: "DirectBidirectional",
+          bidirectionalDirect: true,
+        },
+      ],
+    });
+    expect(t.synapsePhase).toBe("VerifiedOnline");
+    expect(t.localRxCarrierMask).toBe(3);
+    expect(t.peerRxCarrierMask).toBe(7);
+    expect(t.pathDecision).toBe("DirectBidirectional");
+    expect(t.bidirectionalDirect).toBe(true);
+    expect(t.halfOpenHandshakes).toBe(2);
+    expect(t.tlsStreamRotations).toBe(5);
+    expect(t.quarantineTransitionsTotal).toBe(3);
+    expect(t.activeUplinkCarrier).toBe("DirectUdp");
+    expect(t.activeDownlinkCarrier).toBe("RawEsp");
+    expect(t.aliveCarriersMask).toBe(0b1011);
+    expect(t.carrierSwitchesTotal).toBe(4);
+    expect(t.lastSwitchReason).toBe("probing_loss");
+    expect(t.antiFlapCooldownMs).toBe(12000);
+    expect(t.zeroHeaderFallbackActive).toBe(true);
+
+    // Peer-nested AdaptiveCarrierEngine fields are also supported, and v1.3.0 omits all 7 cleanly.
+    const tPeer = parseWypieTelemetry({
+      version: "1.4.0",
+      mode: "udp_relay",
+      peers: [
+        {
+          activeUplinkCarrier: "L35Gre",
+          activeDownlinkCarrier: "KernelTls443",
+          aliveCarriersMask: 5,
+          carrierSwitchesTotal: 1,
+          lastSwitchReason: "cooldown_clear",
+          antiFlapCooldownMs: 0,
+          zeroHeaderFallbackActive: false,
+        },
+      ],
+    });
+    expect(tPeer.activeUplinkCarrier).toBe("L35Gre");
+    expect(tPeer.activeDownlinkCarrier).toBe("KernelTls443");
+    expect(tPeer.aliveCarriersMask).toBe(5);
+    expect(tPeer.carrierSwitchesTotal).toBe(1);
+    expect(tPeer.lastSwitchReason).toBe("cooldown_clear");
+    expect(tPeer.antiFlapCooldownMs).toBe(0);
+    expect(tPeer.zeroHeaderFallbackActive).toBe(false);
+
+    const t130 = parseWypieTelemetry({
+      version: "1.3.0",
+      mode: "udp_relay",
+      handshakeComplete: true,
+      citadelAlive: 4,
+    });
+    expect(t130.activeUplinkCarrier).toBeUndefined();
+    expect(t130.activeDownlinkCarrier).toBeUndefined();
+    expect(t130.aliveCarriersMask).toBeUndefined();
+    expect(t130.carrierSwitchesTotal).toBeUndefined();
+    expect(t130.lastSwitchReason).toBeUndefined();
+    expect(t130.antiFlapCooldownMs).toBeUndefined();
+    expect(t130.zeroHeaderFallbackActive).toBeUndefined();
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        enableSynapse: true,
+        l35Protos: ["esp", "gre", "ipip", "sctp"],
+        enableIcmpReply: true,
+        enableStunMorph: true,
+        tlsListen: "0.0.0.0:443",
+        tlsRemote: "198.51.100.10:443",
+        tlsDecoy: "127.0.0.1:8443",
+        tlsSni: "cdn.example.com",
+        quicBind: "0.0.0.0:443",
+        quicRemote: "198.51.100.10:443",
+        quicDecoy: "127.0.0.1:8443",
+      }).success,
+    ).toBe(true);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        l35Protos: ["bogus"],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        l35Protos: ["gre", "gre"],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      transportRequestSchema.safeParse({
+        operationId: OP_ID,
+        action: "apply_wypie",
+        routeId: ROUTE_ID,
+        remotePort: 41004,
+        nodeIp: "198.51.100.10",
+        transportPort: 15104,
+        psk: "a".repeat(64),
+        tlsListen: "[:::]:443",
       }).success,
     ).toBe(false);
   });

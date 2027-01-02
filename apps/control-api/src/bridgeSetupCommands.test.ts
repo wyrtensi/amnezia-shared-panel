@@ -474,4 +474,165 @@ describe("bridge setup commands", () => {
     expect(bridgeOut).toContain("--auto-failback-probe-secs 180");
     expect(bridgeOut).toContain("--no-auto-failback");
   });
+
+  it("emits WyPie v1.4+ flags with role-split :443 endpoints and forwards --tls-sni to both Bridge and Exit", () => {
+    const fwdCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      transport: "wypie",
+      transportPort: 15109,
+      nodePublicIp: "45.10.20.99",
+      wypieConfig: {
+        connectMode: "forward",
+        enableSynapse: true,
+        l35Protos: ["esp", "gre", "ipip", "sit", "sctp"],
+        enableIcmpReply: true,
+        enableStunMorph: true,
+        tlsListen: "0.0.0.0:443",
+        tlsRemote: "45.10.20.99:443",
+        tlsDecoy: "127.0.0.1:8443",
+        tlsSni: "cdn.example.com",
+        quicBind: "0.0.0.0:443",
+        quicRemote: "45.10.20.99:443",
+        quicDecoy: "127.0.0.1:8443",
+      },
+    });
+    // Forward mode: Exit listens (+ decoy), Bridge dials (+ remote), BOTH get --tls-sni.
+    expect(fwdCmd.install).toContain("--tls-listen 0.0.0.0:443");
+    expect(fwdCmd.install).toContain("--tls-decoy 127.0.0.1:8443");
+    expect(fwdCmd.install).toContain("--quic-bind 0.0.0.0:443");
+    expect(fwdCmd.install).toContain("--quic-decoy 127.0.0.1:8443");
+    expect(fwdCmd.install).toContain("--tls-sni cdn.example.com");
+    expect(fwdCmd.install).not.toContain("--tls-remote");
+    expect(fwdCmd.install).not.toContain("--quic-remote");
+
+    expect(fwdCmd.bridgeInstall ?? "").toContain("--tls-remote 45.10.20.99:443");
+    expect(fwdCmd.bridgeInstall ?? "").toContain("--quic-remote 45.10.20.99:443");
+    expect(fwdCmd.bridgeInstall ?? "").toContain("--tls-sni cdn.example.com");
+    expect(fwdCmd.bridgeInstall ?? "").not.toContain("--tls-listen");
+    expect(fwdCmd.bridgeInstall ?? "").not.toContain("--tls-decoy");
+    expect(fwdCmd.bridgeInstall ?? "").not.toContain("--quic-bind");
+    expect(fwdCmd.bridgeInstall ?? "").not.toContain("--quic-decoy");
+
+    const revCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      transport: "wypie",
+      transportPort: 15109,
+      nodePublicIp: "45.10.20.99",
+      wypieConfig: {
+        connectMode: "reverse",
+        enableSynapse: true,
+        tlsListen: "0.0.0.0:443",
+        tlsRemote: "198.51.100.7:443",
+        tlsDecoy: "127.0.0.1:8443",
+        tlsSni: "cdn.example.com",
+      },
+    });
+    // Reverse mode: Bridge listens (+ decoy), Exit dials (+ remote), BOTH get --tls-sni.
+    expect(revCmd.bridgeInstall ?? "").toContain("--tls-listen 0.0.0.0:443");
+    expect(revCmd.bridgeInstall ?? "").toContain("--tls-decoy 127.0.0.1:8443");
+    expect(revCmd.bridgeInstall ?? "").toContain("--tls-sni cdn.example.com");
+    expect(revCmd.bridgeInstall ?? "").not.toContain("--tls-remote");
+    expect(revCmd.install).toContain("--tls-remote 198.51.100.7:443");
+    expect(revCmd.install).toContain("--tls-sni cdn.example.com");
+    expect(revCmd.install).not.toContain("--tls-listen");
+    expect(revCmd.install).not.toContain("--tls-decoy");
+
+    // Auto + preferred reverse: Bridge listens (+ decoy), Exit dials (+ remote).
+    const autoRevCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      transport: "wypie",
+      transportPort: 15109,
+      nodePublicIp: "45.10.20.99",
+      wypieConfig: {
+        connectMode: "auto",
+        autoPreferredDirection: "reverse",
+        enableSynapse: true,
+        tlsListen: "0.0.0.0:443",
+        tlsRemote: "198.51.100.7:443",
+        tlsDecoy: "127.0.0.1:8443",
+        tlsSni: "cdn.example.com",
+        quicBind: "0.0.0.0:443",
+        quicRemote: "198.51.100.7:443",
+        quicDecoy: "127.0.0.1:8443",
+      },
+    });
+    expect(autoRevCmd.bridgeInstall ?? "").toContain("--tls-listen 0.0.0.0:443");
+    expect(autoRevCmd.bridgeInstall ?? "").toContain("--tls-decoy 127.0.0.1:8443");
+    expect(autoRevCmd.bridgeInstall ?? "").toContain("--quic-bind 0.0.0.0:443");
+    expect(autoRevCmd.bridgeInstall ?? "").toContain("--quic-decoy 127.0.0.1:8443");
+    expect(autoRevCmd.bridgeInstall ?? "").not.toContain("--tls-remote");
+    expect(autoRevCmd.bridgeInstall ?? "").not.toContain("--quic-remote");
+    expect(autoRevCmd.install).toContain("--tls-remote 198.51.100.7:443");
+    expect(autoRevCmd.install).toContain("--quic-remote 198.51.100.7:443");
+    expect(autoRevCmd.install).not.toContain("--tls-listen");
+    expect(autoRevCmd.install).not.toContain("--quic-bind");
+
+    // Decoy flags must be omitted when TLS/QUIC carrier is disabled.
+    const decoyOnlyCmd = routeSetupCommands({
+      id: ROUTE_ID,
+      bridgeId: BRIDGE_ID,
+      publicUdpPort: 41009,
+      bridgePublicIpv4: "198.51.100.7",
+      bridgeControlTcpPort: 7000,
+      transport: "wypie",
+      transportPort: 15109,
+      nodePublicIp: "45.10.20.99",
+      wypieConfig: {
+        tlsDecoy: "127.0.0.1:8443",
+        quicDecoy: "127.0.0.1:8443",
+        tlsSni: "cdn.example.com",
+      },
+    });
+    for (const text of [decoyOnlyCmd.install, decoyOnlyCmd.bridgeInstall ?? ""]) {
+      expect(text).not.toContain("--tls-decoy");
+      expect(text).not.toContain("--quic-decoy");
+      expect(text).not.toContain("--tls-sni");
+    }
+
+    const unquote = (args: string[]) => args.map((a) => a.replace(/^'(.*)'$/, "$1"));
+    const nodeArgs = unquote(
+      splitArgsFromCommand(
+        fwdCmd.dryRun,
+        "/opt/amnezia-panel-node/scripts/install-wypie-node.sh",
+      ),
+    );
+    const nodeOut = execFileSync("bash", [NODE_WYPIE_SCRIPT, ...nodeArgs, "--wan-if", "eth0"], {
+      encoding: "utf8",
+    });
+    expect(nodeOut).toContain("enable_esp      = true");
+    expect(nodeOut).toContain("--enable-synapse");
+    expect(nodeOut).toContain("--l35-protos gre,ipip,sit,sctp");
+    expect(nodeOut).not.toContain("--l35-protos esp");
+    expect(nodeOut).toContain("--tls-sni cdn.example.com");
+
+    const bridgeArgs = unquote(
+      splitArgsFromCommand(
+        fwdCmd.bridgeDryRun ?? "",
+        "/opt/amnezia-bridge/scripts/install-wypie-bridge.sh",
+      ),
+    );
+    const bridgeOut = execFileSync(
+      "bash",
+      [BRIDGE_WYPIE_SCRIPT, ...bridgeArgs, "--wan-if", "eth0"],
+      { encoding: "utf8" },
+    );
+    expect(bridgeOut).toContain("enable_esp      = true");
+    expect(bridgeOut).toContain("--enable-synapse");
+    expect(bridgeOut).toContain("--l35-protos gre,ipip,sit,sctp");
+    expect(bridgeOut).not.toContain("--l35-protos esp");
+    expect(bridgeOut).toContain("--tls-sni cdn.example.com");
+    expect(bridgeOut).toContain("--mtu 1340");
+  });
 });

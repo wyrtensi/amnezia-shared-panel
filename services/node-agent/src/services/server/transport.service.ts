@@ -34,12 +34,39 @@ const SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const DOWNLOAD_BASE_URL_RE = /^https:\/\/[^\s"'<>]{1,500}$/;
 const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
 const WIRE_TRANSPORTS = new Set(["faketcp", "esp", "l2tpv3"]);
+const WYPIE_L35_PROTOS = new Set([
+  "esp",
+  "gre",
+  "l2tpv3",
+  "mpls",
+  "sit",
+  "ipip",
+  "udplite",
+  "sctp",
+]);
+
+const isSocketAddr = (value: string | undefined): value is string => {
+  if (typeof value !== "string" || value.length < 3 || value.length > 64) return false;
+  const v4 = /^((?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}):([1-9]\d{0,4})$/.exec(value);
+  if (v4) {
+    const octets = v4[1].split(".").map(Number);
+    const port = Number(v4[2]);
+    return octets.every((o) => o <= 255) && port >= 1 && port <= 65_535;
+  }
+  const v6 = /^\[([0-9A-Fa-f:]+)\]:([1-9]\d{0,4})$/.exec(value);
+  if (v6) {
+    const port = Number(v6[2]);
+    return isIP(v6[1]) === 6 && port >= 1 && port <= 65_535;
+  }
+  return false;
+};
 
 const NODE_TRANSPORT_CAPABILITIES = [
   "wytunnel.bidirectional.v1",
   "wytunnel.raw_transports.v1",
   "wypie.v1",
   "wypie.bidirectional.v1",
+  "wypie.synapse.v1",
 ] as const;
 
 const VALID_ACTIONS = new Set<NodeTransportAction>([
@@ -323,6 +350,45 @@ export class TransportService {
         throw invalid();
       }
       if (payload.repo !== undefined && !REPO_RE.test(payload.repo)) {
+        throw invalid();
+      }
+      if (payload.enableSynapse !== undefined && typeof payload.enableSynapse !== "boolean") {
+        throw invalid();
+      }
+      if (payload.l35Protos !== undefined) {
+        if (!Array.isArray(payload.l35Protos) || payload.l35Protos.length > 8) {
+          throw invalid();
+        }
+        const seen = new Set<string>();
+        for (const proto of payload.l35Protos) {
+          if (!WYPIE_L35_PROTOS.has(proto) || seen.has(proto)) {
+            throw invalid();
+          }
+          seen.add(proto);
+        }
+      }
+      if (payload.enableIcmpReply !== undefined && typeof payload.enableIcmpReply !== "boolean") {
+        throw invalid();
+      }
+      if (payload.enableStunMorph !== undefined && typeof payload.enableStunMorph !== "boolean") {
+        throw invalid();
+      }
+      for (const addr of [
+        payload.tlsListen,
+        payload.tlsRemote,
+        payload.tlsDecoy,
+        payload.quicBind,
+        payload.quicRemote,
+        payload.quicDecoy,
+      ]) {
+        if (addr !== undefined && !isSocketAddr(addr)) {
+          throw invalid();
+        }
+      }
+      if (
+        payload.tlsSni !== undefined &&
+        (payload.tlsSni.length > 253 || !SNI_RE.test(payload.tlsSni))
+      ) {
         throw invalid();
       }
       return;

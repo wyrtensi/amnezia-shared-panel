@@ -96,6 +96,14 @@ type RouteTelemetryView = {
   ratchetCount?: number;
   gf256Recoveries?: number;
   chiralShifts?: number;
+  synapsePhase?: string | null;
+  localRxCarrierMask?: number | null;
+  peerRxCarrierMask?: number | null;
+  pathDecision?: string | null;
+  bidirectionalDirect?: boolean | null;
+  halfOpenHandshakes?: number | null;
+  tlsStreamRotations?: number | null;
+  quarantineTransitionsTotal?: number | null;
   fecRecovered?: number;
   fecLostGroups?: number;
   keepaliveResets?: number;
@@ -667,9 +675,19 @@ function describeRoute(route: NodeRouteView): string {
               : "";
           const weather = tel?.weatherMode ? ` ${tel.weatherMode}` : "";
           const epoch = tel?.activeEpoch !== undefined ? ` E${tel.activeEpoch}` : "";
+          const syn = tel?.synapsePhase ? ` syn=${tel.synapsePhase}` : "";
+          const mask =
+            tel?.localRxCarrierMask != null || tel?.peerRxCarrierMask != null
+              ? ` mask=${tel.localRxCarrierMask ?? "-"}/${tel.peerRxCarrierMask ?? "-"}`
+              : "";
+          const dec = tel?.pathDecision ? ` dec=${tel.pathDecision}` : "";
+          const bidir = tel?.bidirectionalDirect ? " bidir" : "";
+          const ho = tel?.halfOpenHandshakes ? ` ho=${tel.halfOpenHandshakes}` : "";
+          const tlsRot = tel?.tlsStreamRotations ? ` tlsrot=${tel.tlsStreamRotations}` : "";
+          const qt = tel?.quarantineTransitionsTotal ? ` qt=${tel.quarantineTransitionsTotal}` : "";
           const fo = tel?.failoversTotal ? ` fo=${tel.failoversTotal}` : "";
           const fb = tel?.failbacksTotal ? ` fb=${tel.failbacksTotal}` : "";
-          return `wypie${portPart}${modePart}${dirPart}${slots}${weather}${epoch}${fo}${fb}`;
+          return `wypie${portPart}${modePart}${dirPart}${slots}${weather}${epoch}${syn}${mask}${dec}${bidir}${ho}${tlsRot}${qt}${fo}${fb}`;
         })()
       : route.transport === "wytunnel"
       ? (() => {
@@ -813,6 +831,17 @@ const WYTUNNEL_VALUE_FLAGS = [
   "transport-port",
   "enable-esp",
   "enable-tcp2",
+  "enable-synapse",
+  "l35-protos",
+  "enable-icmp-reply",
+  "enable-stun-morph",
+  "tls-listen",
+  "tls-remote",
+  "tls-decoy",
+  "tls-sni",
+  "quic-bind",
+  "quic-remote",
+  "quic-decoy",
   "tcp2-port-start",
   "tcp2-port-end",
   "citadel-slots",
@@ -854,6 +883,17 @@ const WYTUNNEL_VALUE_FLAGS = [
 type WypieConfigView = {
   enableEsp?: boolean;
   enableTcp2?: boolean;
+  enableSynapse?: boolean;
+  l35Protos?: string[];
+  enableIcmpReply?: boolean;
+  enableStunMorph?: boolean;
+  tlsListen?: string | null;
+  tlsRemote?: string | null;
+  tlsDecoy?: string | null;
+  tlsSni?: string | null;
+  quicBind?: string | null;
+  quicRemote?: string | null;
+  quicDecoy?: string | null;
   tcp2PortStart?: number;
   tcp2PortEnd?: number;
   citadelSlots?: number;
@@ -895,6 +935,62 @@ function parseWytunnelOptions(args: string[], usage: string): {
   if (rawEnableEsp !== undefined) wypieCfg.enableEsp = parseOnOffFlag(rawEnableEsp, "enable-esp", usage);
   const rawEnableTcp2 = flagOf(args, "enable-tcp2");
   if (rawEnableTcp2 !== undefined) wypieCfg.enableTcp2 = parseOnOffFlag(rawEnableTcp2, "enable-tcp2", usage);
+  const rawEnableSynapse = flagOf(args, "enable-synapse");
+  if (rawEnableSynapse !== undefined) {
+    wypieCfg.enableSynapse = parseOnOffFlag(rawEnableSynapse, "enable-synapse", usage);
+  }
+  const rawL35Protos = flagOf(args, "l35-protos");
+  if (rawL35Protos !== undefined) {
+    const lowered = rawL35Protos.trim().toLowerCase();
+    if (lowered === "none" || lowered === "off" || lowered === "clear" || lowered === "") {
+      wypieCfg.l35Protos = [];
+    } else {
+      const allowed = new Set(["esp", "gre", "l2tpv3", "mpls", "sit", "ipip", "udplite", "sctp"]);
+      const seen = new Set<string>();
+      const list: string[] = [];
+      for (const part of rawL35Protos.split(",")) {
+        const p = part.trim().toLowerCase();
+        if (!p) continue;
+        if (!allowed.has(p)) {
+          throw new Error(
+            `--l35-protos entry "${part}" invalid (allowed: esp,gre,l2tpv3,mpls,sit,ipip,udplite,sctp)\n${usage}`,
+          );
+        }
+        if (!seen.has(p)) {
+          seen.add(p);
+          list.push(p);
+        }
+      }
+      wypieCfg.l35Protos = list;
+    }
+  }
+  const rawEnableIcmpReply = flagOf(args, "enable-icmp-reply");
+  if (rawEnableIcmpReply !== undefined) {
+    wypieCfg.enableIcmpReply = parseOnOffFlag(rawEnableIcmpReply, "enable-icmp-reply", usage);
+  }
+  const rawEnableStunMorph = flagOf(args, "enable-stun-morph");
+  if (rawEnableStunMorph !== undefined) {
+    wypieCfg.enableStunMorph = parseOnOffFlag(rawEnableStunMorph, "enable-stun-morph", usage);
+  }
+  const clearableOpt = (raw: string | undefined): string | null | undefined => {
+    if (raw === undefined) return undefined;
+    const t = raw.trim();
+    return t === "" || t.toLowerCase() === "none" || t.toLowerCase() === "clear" ? null : t;
+  };
+  const tlsListenVal = clearableOpt(flagOf(args, "tls-listen"));
+  if (tlsListenVal !== undefined) wypieCfg.tlsListen = tlsListenVal;
+  const tlsRemoteVal = clearableOpt(flagOf(args, "tls-remote"));
+  if (tlsRemoteVal !== undefined) wypieCfg.tlsRemote = tlsRemoteVal;
+  const tlsDecoyVal = clearableOpt(flagOf(args, "tls-decoy"));
+  if (tlsDecoyVal !== undefined) wypieCfg.tlsDecoy = tlsDecoyVal;
+  const tlsSniVal = clearableOpt(flagOf(args, "tls-sni"));
+  if (tlsSniVal !== undefined) wypieCfg.tlsSni = tlsSniVal;
+  const quicBindVal = clearableOpt(flagOf(args, "quic-bind"));
+  if (quicBindVal !== undefined) wypieCfg.quicBind = quicBindVal;
+  const quicRemoteVal = clearableOpt(flagOf(args, "quic-remote"));
+  if (quicRemoteVal !== undefined) wypieCfg.quicRemote = quicRemoteVal;
+  const quicDecoyVal = clearableOpt(flagOf(args, "quic-decoy"));
+  if (quicDecoyVal !== undefined) wypieCfg.quicDecoy = quicDecoyVal;
   const tcp2PortStart = intFlag(args, "tcp2-port-start");
   if (tcp2PortStart !== undefined) wypieCfg.tcp2PortStart = tcp2PortStart;
   const tcp2PortEnd = intFlag(args, "tcp2-port-end");

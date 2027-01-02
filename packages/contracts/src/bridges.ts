@@ -83,10 +83,12 @@ export type BridgeRouteTransport = z.infer<typeof bridgeRouteTransportSchema>;
 
 export const BRIDGE_WYPIE_DEFAULT_PORT_BASE = 15100;
 export const WYPIE_DEFAULT_REPO = "wyrtensi/wypie";
-export const WYPIE_FALLBACK_TAG = "v1.0.1";
+export const WYPIE_FALLBACK_TAG = "v2.1.0";
 export const WYPIE_CAPABILITY = "wypie.v1";
 export const WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 export const WYPIE_BIDIRECTIONAL_MIN_VERSION = "1.3.0";
+export const WYPIE_V14_CAPABILITY = "wypie.synapse.v1" as const;
+export const WYPIE_V14_MIN_VERSION = "1.4.0";
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_START = 41100;
 export const BRIDGE_WYPIE_DEFAULT_TCP2_PORT_END = 41131;
 export const BRIDGE_WYPIE_DEFAULT_CITADEL_SLOTS = 4;
@@ -109,6 +111,63 @@ export type WypieAutoDirection = z.infer<typeof wypieAutoDirectionSchema>;
 export const WYPIE_ACTIVE_DIRECTIONS = ["forward", "reverse", "none"] as const;
 export const wypieActiveDirectionSchema = z.enum(WYPIE_ACTIVE_DIRECTIONS);
 export type WypieActiveDirection = z.infer<typeof wypieActiveDirectionSchema>;
+
+export const WYPIE_L35_PROTOS = [
+  "esp",
+  "gre",
+  "l2tpv3",
+  "mpls",
+  "sit",
+  "ipip",
+  "udplite",
+  "sctp",
+] as const;
+export const wypieL35ProtoSchema = z.enum(WYPIE_L35_PROTOS);
+export type WypieL35Proto = z.infer<typeof wypieL35ProtoSchema>;
+
+const WYPIE_TLS_SNI_RE =
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
+const WYPIE_SOCKET_ADDR_V4_RE =
+  /^((?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}):([1-9]\d{0,4})$/;
+const WYPIE_SOCKET_ADDR_V6_RE = /^\[([0-9A-Fa-f:]+)\]:([1-9]\d{0,4})$/;
+
+const isValidWypieSocketAddr = (value: string): boolean => {
+  const v4 = WYPIE_SOCKET_ADDR_V4_RE.exec(value);
+  if (v4) {
+    const octets = v4[1]!.split(".").map(Number);
+    const port = Number(v4[2]);
+    return octets.every((o) => o <= 255) && port >= 1 && port <= 65_535;
+  }
+  const v6 = WYPIE_SOCKET_ADDR_V6_RE.exec(value);
+  if (v6) {
+    const port = Number(v6[2]);
+    if (!(port >= 1 && port <= 65_535)) return false;
+    try {
+      const parsed = new URL(`http://[${v6[1]!}]/`);
+      return parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]");
+    } catch {
+      return false;
+    }
+  }
+  return false;
+};
+
+export const wypieSocketAddrSchema = z
+  .string()
+  .trim()
+  .min(3)
+  .max(64)
+  .refine(isValidWypieSocketAddr, {
+    message: "Must be IPv4:PORT or [IPv6]:PORT with port 1..65535",
+  });
+
+export const wypieTlsSniSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(253)
+  .regex(WYPIE_TLS_SNI_RE, "Must be a valid DNS hostname");
 
 const portSchema = z.int().min(1).max(65_535);
 
@@ -213,6 +272,28 @@ const wypieTransportConfigFields = {
   autoFailbackProbeSec: z.int().min(30).max(3600),
   /** Optional inbound UDP port on the bridge for `reverse`/`auto` (`null`/`undefined` = same as `transportPort`). */
   reverseTransportPort: portSchema.nullable().optional(),
+  /** Enable Chiral Rendezvous Protocol (64B Synapse multi-carrier handshake, WyPie v1.4+). */
+  enableSynapse: z.boolean(),
+  /** Plane 2 L3.5 carrier protocols (`esp` maps to `--enable-esp` on WyPie; others pass to `--l35-protos`). */
+  l35Protos: z.array(wypieL35ProtoSchema).max(8),
+  /** Enable stateless ICMP Echo Reply (Type 0 / Type 129) carrier (WyPie v1.4+). */
+  enableIcmpReply: z.boolean(),
+  /** Enable RFC 5389 STUN Binding morphing for UDP Synapse capsules (WyPie v1.4+). */
+  enableStunMorph: z.boolean(),
+  /** Optional passive TCP :443 listener address for KernelTlsCarrier. */
+  tlsListen: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional remote TCP :443 endpoint for KernelTlsCarrier. */
+  tlsRemote: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional local HTTPS decoy backend address for KernelTlsCarrier. */
+  tlsDecoy: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional SNI hostname for KernelTlsCarrier (passed to both Bridge and Exit when TLS is enabled). */
+  tlsSni: wypieTlsSniSchema.nullable().optional(),
+  /** Optional UDP :443 bind address for QuicShortHeaderCarrier. */
+  quicBind: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional remote UDP :443 endpoint for QuicShortHeaderCarrier. */
+  quicRemote: wypieSocketAddrSchema.nullable().optional(),
+  /** Optional local UDP HTTP/3 decoy backend address for QuicShortHeaderCarrier. */
+  quicDecoy: wypieSocketAddrSchema.nullable().optional(),
 };
 
 export const wypieTransportConfigBaseSchema = z.object({
@@ -251,6 +332,10 @@ export const wypieTransportConfigBaseSchema = z.object({
   autoFailbackProbeSec: wypieTransportConfigFields.autoFailbackProbeSec.default(
     BRIDGE_WYPIE_DEFAULT_AUTO_FAILBACK_PROBE_SEC,
   ),
+  enableSynapse: wypieTransportConfigFields.enableSynapse.default(false),
+  l35Protos: wypieTransportConfigFields.l35Protos.default([]),
+  enableIcmpReply: wypieTransportConfigFields.enableIcmpReply.default(false),
+  enableStunMorph: wypieTransportConfigFields.enableStunMorph.default(false),
 });
 
 export const wypieTransportConfigPatchSchema = z
@@ -273,6 +358,43 @@ export const wypieTransportConfigSchema = wypieTransportConfigBaseSchema.superRe
         message: "citadelSlots + workhorseSlots must be at most 20",
       });
     }
+    if (new Set(value.l35Protos).size !== value.l35Protos.length) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["l35Protos"],
+        message: "l35Protos must not contain duplicate entries",
+      });
+    }
+    const tlsEnabled = Boolean(value.tlsListen || value.tlsRemote);
+    const quicEnabled = Boolean(value.quicBind || value.quicRemote);
+    if (Boolean(value.tlsListen) !== Boolean(value.tlsRemote)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.tlsListen ? "tlsRemote" : "tlsListen"],
+        message: "TLS carrier requires both tlsListen and tlsRemote endpoints",
+      });
+    }
+    if (Boolean(value.quicBind) !== Boolean(value.quicRemote)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [value.quicBind ? "quicRemote" : "quicBind"],
+        message: "QUIC carrier requires both quicBind and quicRemote endpoints",
+      });
+    }
+    const hasV14Carriers =
+      value.l35Protos.length > 0 ||
+      value.enableIcmpReply ||
+      value.enableStunMorph ||
+      tlsEnabled ||
+      quicEnabled;
+    if (hasV14Carriers && !value.enableSynapse) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["enableSynapse"],
+        message:
+          "enableSynapse must be true when v1.4+ carriers (l35Protos, enableIcmpReply, enableStunMorph, TLS, or QUIC) are configured",
+      });
+    }
   },
 );
 export type WypieTransportConfig = z.infer<typeof wypieTransportConfigSchema>;
@@ -283,6 +405,34 @@ export const DEFAULT_WYPIE_TRANSPORT_CONFIG: WypieTransportConfig =
 export const wypieConfigNeedsReversePort = (
   cfg: Pick<WypieTransportConfig, "connectMode">,
 ): boolean => cfg.connectMode !== "forward";
+
+export const wypieTlsCarrierEnabled = (
+  cfg: Pick<WypieTransportConfig, "tlsListen" | "tlsRemote">,
+): boolean => Boolean(cfg.tlsListen || cfg.tlsRemote);
+
+export const wypieQuicCarrierEnabled = (
+  cfg: Pick<WypieTransportConfig, "quicBind" | "quicRemote">,
+): boolean => Boolean(cfg.quicBind || cfg.quicRemote);
+
+export const wypieConfigHasV14Features = (
+  cfg: Pick<
+    WypieTransportConfig,
+    | "enableSynapse"
+    | "l35Protos"
+    | "enableIcmpReply"
+    | "enableStunMorph"
+    | "tlsListen"
+    | "tlsRemote"
+    | "quicBind"
+    | "quicRemote"
+  >,
+): boolean =>
+  cfg.enableSynapse ||
+  cfg.l35Protos.length > 0 ||
+  cfg.enableIcmpReply ||
+  cfg.enableStunMorph ||
+  wypieTlsCarrierEnabled(cfg) ||
+  wypieQuicCarrierEnabled(cfg);
 
 export const normalizeWypieTransportConfig = (input: unknown): WypieTransportConfig => {
   const parsed = wypieTransportConfigSchema.safeParse(input ?? {});
@@ -742,6 +892,21 @@ export const bridgeRouteTelemetrySchema = z.object({
   seedCoordCount: z.int().nonnegative().optional(),
   silentDrops: z.int().nonnegative().optional(),
   carriers: wypieCarriersSchema.optional(),
+  synapsePhase: z.string().max(64).nullable().optional(),
+  localRxCarrierMask: z.int().nonnegative().nullable().optional(),
+  peerRxCarrierMask: z.int().nonnegative().nullable().optional(),
+  pathDecision: z.string().max(64).nullable().optional(),
+  bidirectionalDirect: z.boolean().nullable().optional(),
+  halfOpenHandshakes: z.int().nonnegative().nullable().optional(),
+  tlsStreamRotations: z.int().nonnegative().nullable().optional(),
+  quarantineTransitionsTotal: z.int().nonnegative().nullable().optional(),
+  activeUplinkCarrier: z.string().max(64).nullable().optional(),
+  activeDownlinkCarrier: z.string().max(64).nullable().optional(),
+  aliveCarriersMask: z.int().nonnegative().nullable().optional(),
+  carrierSwitchesTotal: z.int().nonnegative().nullable().optional(),
+  lastSwitchReason: z.string().max(128).nullable().optional(),
+  antiFlapCooldownMs: z.int().nonnegative().nullable().optional(),
+  zeroHeaderFallbackActive: z.boolean().nullable().optional(),
   connectMode: wytunnelConnectModeSchema.optional(),
   activeDirection: wytunnelActiveDirectionSchema.optional(),
   ebpfMode: z.enum(["nic", "userspace_fallback"]).optional(),

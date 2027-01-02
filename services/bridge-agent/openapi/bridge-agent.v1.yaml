@@ -160,7 +160,7 @@ components:
         bridgeId: { type: string, format: uuid }
         agentVersion: { type: string }
         apiVersion: { type: integer, enum: [1] }
-        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1", "wypie.v1", "wypie.bidirectional.v1"] }
+        capabilities: { type: array, items: { type: string }, example: ["status.v1", "update.v1", "wytunnel.v1", "wypie.v1", "wypie.bidirectional.v1", "wypie.synapse.v1"] }
     UpdateRequest:
       type: object
       required: [operationId, imageRepository, imageDigest, notAfter]
@@ -190,6 +190,17 @@ components:
         autoFailoverDelaySec: { type: integer, minimum: 5, maximum: 300 }
         autoFailback: { type: boolean }
         autoFailbackProbeSec: { type: integer, minimum: 30, maximum: 3600 }
+        enableSynapse: { type: boolean }
+        l35Protos: { type: array, maxItems: 8, items: { type: string, enum: [esp, gre, l2tpv3, mpls, sit, ipip, udplite, sctp] } }
+        enableIcmpReply: { type: boolean }
+        enableStunMorph: { type: boolean }
+        tlsListen: { type: string, minLength: 3, maxLength: 64 }
+        tlsRemote: { type: string, minLength: 3, maxLength: 64 }
+        tlsDecoy: { type: string, minLength: 3, maxLength: 64 }
+        tlsSni: { type: string, minLength: 1, maxLength: 253 }
+        quicBind: { type: string, minLength: 3, maxLength: 64 }
+        quicRemote: { type: string, minLength: 3, maxLength: 64 }
+        quicDecoy: { type: string, minLength: 3, maxLength: 64 }
     TransportStatus:
       type: object
       required: [operationId, state]
@@ -341,6 +352,21 @@ components:
                   failbacksTotal: { type: integer, minimum: 0 }
                   rxPackets: { type: integer, minimum: 0 }
                   txPackets: { type: integer, minimum: 0 }
+                  synapsePhase: { type: string, nullable: true, maxLength: 64 }
+                  localRxCarrierMask: { type: integer, nullable: true, minimum: 0 }
+                  peerRxCarrierMask: { type: integer, nullable: true, minimum: 0 }
+                  pathDecision: { type: string, nullable: true, maxLength: 64 }
+                  bidirectionalDirect: { type: boolean, nullable: true }
+                  halfOpenHandshakes: { type: integer, nullable: true, minimum: 0 }
+                  tlsStreamRotations: { type: integer, nullable: true, minimum: 0 }
+                  quarantineTransitionsTotal: { type: integer, nullable: true, minimum: 0 }
+                  activeUplinkCarrier: { type: string, nullable: true, maxLength: 64 }
+                  activeDownlinkCarrier: { type: string, nullable: true, maxLength: 64 }
+                  aliveCarriersMask: { type: integer, nullable: true, minimum: 0 }
+                  carrierSwitchesTotal: { type: integer, nullable: true, minimum: 0 }
+                  lastSwitchReason: { type: string, nullable: true, maxLength: 128 }
+                  antiFlapCooldownMs: { type: integer, nullable: true, minimum: 0 }
+                  zeroHeaderFallbackActive: { type: boolean, nullable: true }
         errors:
           type: array
           maxItems: 8

@@ -2,7 +2,7 @@
   "openapi": "3.0.0",
   "info": {
     "title": "Amnezia API",
-    "version": "1.6.0",
+    "version": "1.7.0",
     "description": "Self-hosted REST API for automating Amnezia VPN servers.",
     "license": {
       "name": "MIT"
@@ -5368,6 +5368,67 @@
                     "type": "integer",
                     "minimum": 100,
                     "maximum": 655350
+                  },
+                  "enableSynapse": {
+                    "type": "boolean"
+                  },
+                  "l35Protos": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "esp",
+                        "gre",
+                        "l2tpv3",
+                        "mpls",
+                        "sit",
+                        "ipip",
+                        "udplite",
+                        "sctp"
+                      ]
+                    }
+                  },
+                  "enableIcmpReply": {
+                    "type": "boolean"
+                  },
+                  "enableStunMorph": {
+                    "type": "boolean"
+                  },
+                  "tlsListen": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 64
+                  },
+                  "tlsRemote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 64
+                  },
+                  "tlsDecoy": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 64
+                  },
+                  "tlsSni": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                  },
+                  "quicBind": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 64
+                  },
+                  "quicRemote": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 64
+                  },
+                  "quicDecoy": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 64
                   }
                 }
               }

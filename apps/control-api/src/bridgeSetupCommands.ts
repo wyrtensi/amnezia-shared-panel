@@ -8,6 +8,8 @@ import {
   normalizeWypieTransportConfig,
   normalizeWytunnelTransportConfig,
   wypieConfigNeedsReversePort,
+  wypieQuicCarrierEnabled,
+  wypieTlsCarrierEnabled,
   wytunnelConfigNeedsReversePort,
   wytunnelConfigRequiresRawTransports,
   type BridgePanelDoorMode,
@@ -156,6 +158,27 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     if (cfg.enableCanary) {
       commonArgs.push(["--canary-interval-ms", cfg.canaryIntervalMs]);
     }
+    if (cfg.l35Protos.length > 0) {
+      commonArgs.push(["--l35-protos", cfg.l35Protos.join(",")]);
+    }
+    const tlsEnabled = wypieTlsCarrierEnabled(cfg);
+    const quicEnabled = wypieQuicCarrierEnabled(cfg);
+    const isReverse443 =
+      cfg.connectMode === "reverse" ||
+      (cfg.connectMode === "auto" && cfg.autoPreferredDirection === "reverse");
+    if (tlsEnabled && cfg.tlsSni) commonArgs.push(["--tls-sni", cfg.tlsSni]);
+    const listenerCarrierArgs: Array<[string, string | number]> = [
+      ...(tlsEnabled && cfg.tlsListen ? ([["--tls-listen", cfg.tlsListen]] as Array<[string, string]>) : []),
+      ...(tlsEnabled && cfg.tlsDecoy ? ([["--tls-decoy", cfg.tlsDecoy]] as Array<[string, string]>) : []),
+      ...(quicEnabled && cfg.quicBind ? ([["--quic-bind", cfg.quicBind]] as Array<[string, string]>) : []),
+      ...(quicEnabled && cfg.quicDecoy ? ([["--quic-decoy", cfg.quicDecoy]] as Array<[string, string]>) : []),
+    ];
+    const dialerCarrierArgs: Array<[string, string | number]> = [
+      ...(tlsEnabled && cfg.tlsRemote ? ([["--tls-remote", cfg.tlsRemote]] as Array<[string, string]>) : []),
+      ...(quicEnabled && cfg.quicRemote ? ([["--quic-remote", cfg.quicRemote]] as Array<[string, string]>) : []),
+    ];
+    const nodeCarrierArgs = isReverse443 ? dialerCarrierArgs : listenerCarrierArgs;
+    const bridgeCarrierArgs = isReverse443 ? listenerCarrierArgs : dialerCarrierArgs;
     if (wypieRepo && wypieRepo !== WYPIE_DEFAULT_REPO) {
       commonArgs.push(["--repo", wypieRepo]);
     }
@@ -165,6 +188,9 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
     const commonFlags: string[] = [
       ...(cfg.enableEsp ? ["--enable-esp"] : []),
       ...(cfg.enableTcp2 ? ["--enable-tcp2"] : []),
+      ...(cfg.enableSynapse ? ["--enable-synapse"] : []),
+      ...(cfg.enableIcmpReply ? ["--enable-icmp-reply"] : []),
+      ...(cfg.enableStunMorph ? ["--enable-stun-morph"] : []),
       ...(!cfg.enableCanary ? ["--no-canary"] : []),
       ...(isBidirectional && cfg.connectMode === "auto"
         ? [cfg.autoFailback ? "--auto-failback" : "--no-auto-failback"]
@@ -179,6 +205,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
         ? ([["--bind-ip", cfg.nodeTargetIp.trim()]] as Array<[string, string]>)
         : []),
       ...commonArgs,
+      ...nodeCarrierArgs,
     ];
     const bridgeArgs: Array<[string, string | number]> = [
       ["--route-id", route.id],
@@ -187,6 +214,7 @@ export const routeSetupCommands = (route: RouteSetupInput): RouteSetupCommands =
       ["--bridge-ip", route.bridgePublicIpv4],
       ["--psk-file", `/etc/amnezia-bridge/wypie/${route.id}.psk`],
       ...commonArgs,
+      ...bridgeCarrierArgs,
     ];
     const bridgeFlags: string[] = [
       ...commonFlags,
