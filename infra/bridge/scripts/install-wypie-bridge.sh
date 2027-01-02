@@ -10,7 +10,7 @@
 set -euo pipefail
 
 WYPIE_REPO="${WYPIE_REPO:-wyrtensi/wypie}"
-WYPIE_VERSION="${WYPIE_VERSION:-v1.0.1}"
+WYPIE_VERSION="${WYPIE_VERSION:-v2.1.0}"
 WYPIE_SHA256="${WYPIE_SHA256:-}"
 WYPIE_BIN="${WYPIE_BIN:-/usr/local/bin/wypie}"
 WYPIE_OPT_DIR="${WYPIE_OPT_DIR:-/opt/amnezia-wypie}"
@@ -133,7 +133,7 @@ Options:
   --quic-decoy <addr:port>        Local UDP HTTP/3 decoy backend for QuicShortHeaderCarrier
   --wan-if <iface>                Override detected outbound WAN interface
   --repo <owner/repo>             Private GitHub repository (default: wyrtensi/wypie)
-  --version <tag>                 Release tag (default: v1.0.1)
+  --version <tag>                 Release tag (default: v2.1.0)
   --sha256 <hex>                  Expected SHA-256 of release tarball
   --download-url <https://...>    Authenticated HTTPS URL to fetch release tarball (requires --sha256)
   --download-token-file <path>    0400/0600 file containing bearer token for --download-url

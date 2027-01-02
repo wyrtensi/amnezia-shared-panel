@@ -83,7 +83,7 @@ export type BridgeRouteTransport = z.infer<typeof bridgeRouteTransportSchema>;
 
 export const BRIDGE_WYPIE_DEFAULT_PORT_BASE = 15100;
 export const WYPIE_DEFAULT_REPO = "wyrtensi/wypie";
-export const WYPIE_FALLBACK_TAG = "v1.0.1";
+export const WYPIE_FALLBACK_TAG = "v2.1.0";
 export const WYPIE_CAPABILITY = "wypie.v1";
 export const WYPIE_BIDIRECTIONAL_CAPABILITY = "wypie.bidirectional.v1";
 export const WYPIE_BIDIRECTIONAL_MIN_VERSION = "1.3.0";
